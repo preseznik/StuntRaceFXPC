@@ -11,6 +11,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(SRF_BUNDLED_TOOLCHAIN AND MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # The launcher keys the build cache on the pinned toolchain manifests.
+    # Keep project dependencies without handing Ninja long system-header paths.
+    set(CMAKE_DEPFILE_FLAGS_CXX "-MMD -MT <DEP_TARGET> -MF <DEP_FILE>")
+endif()
+
 add_library(srf_core STATIC src/rom.cpp src/random.cpp src/mesh.cpp src/scene.cpp src/custom_content.cpp src/championship.cpp
     src/world.cpp src/streaming.cpp src/vehicle_math.cpp src/vehicle.cpp src/race.cpp src/course_walls.cpp src/native_race.cpp
     src/body_collision.cpp src/audio.cpp src/music_renderer.cpp src/race_audio.cpp src/presentation.cpp

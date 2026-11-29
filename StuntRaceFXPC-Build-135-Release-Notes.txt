@@ -1,0 +1,6 @@
+Stunt Race FX PC — Build 135
+Changes since Build 134
+
+Fixed the first build from a deeply nested portable install. You can keep the default user-builds folder.
+
+In Build 134, open Settings → Game files → Check for updates, install Build 135, and restart the launcher. If your first build failed, retry Build game with the same folder. Existing game builds remain playable, and the launcher keeps your settings and saves.

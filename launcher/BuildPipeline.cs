@@ -101,7 +101,7 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             FileAccess.ReadWrite, FileShare.None);
         var toolchain = Toolchain.Load(source);
         LogToolchain(toolchain);
-        var romTool = await EnsureRomToolAsync(toolchain, output, cancel);
+        var romTool = await EnsureRomToolAsync(toolchain, CompilerBuildDirectory(output), cancel);
         return await RunAsync(romTool, ["verify", "--rom", Path.GetFullPath(rom)], source, report, cancel);
     }
 
@@ -129,14 +129,16 @@ internal sealed class BuildPipeline(string source, Action<string> report)
         {
             Log("Native Stunt Race FX development build. Original courses, cars and opponents; the full game and VR are still in development.");
             Log($"Staging: {stage}");
-            var romTool = await EnsureRomToolAsync(toolchain, output, cancel, Log);
+            var compilerBuild = CompilerBuildDirectory(output);
+            var romTool = await EnsureRomToolAsync(toolchain, compilerBuild, cancel, Log);
             var manifest = await RunAsync(romTool, ["verify", "--rom", Path.GetFullPath(rom)], source, Log, cancel);
             using var verified = JsonDocument.Parse(manifest);
             var generated = Path.Combine(stage, "generated");
             await RunAsync(romTool, ["generate", "--rom", Path.GetFullPath(rom), "--output", generated], source, Log, cancel);
             var native = Path.Combine(stage, "native");
-            await ConfigureAsync(toolchain, native, generated, Log, cancel);
-            await RunAsync(toolchain.CMake, ["--build", native, "--target", "srf_preview", "--parallel", "4"], source, Log, cancel, toolchain);
+            // Keep CMake's nested compiler probes in the shorter shared build tree.
+            await ConfigureAsync(toolchain, compilerBuild, generated, native, Log, cancel);
+            await RunAsync(toolchain.CMake, ["--build", compilerBuild, "--target", "srf_preview", "--parallel", "4"], source, Log, cancel, toolchain);
             DesktopUpscaling.StageRuntimes(Path.Combine(source, ".tools", "upscalers"), native);
             var executable = Path.Combine(native, "srf_preview.exe");
             var replays = Path.Combine(source, "replays");
@@ -239,27 +241,31 @@ internal sealed class BuildPipeline(string source, Action<string> report)
     private void LogToolchain(Toolchain tools) => report(tools.Name +
         (tools.DevelopmentOnly ? " — DEVELOPMENT TOOLS: this package is not portable." : " — pinned portable compiler bundle."));
 
-    private async Task<string> EnsureRomToolAsync(Toolchain tools, string output, CancellationToken cancel, Action<string>? log = null)
+    private string CompilerBuildDirectory(string output)
     {
-        log ??= report;
-        // Always run CMake/build so source changes cannot leave a stale extractor in use.
         // CMake caches absolute paths: relocation needs a fresh cache even if source bytes match.
         var cacheKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            source + "\0" + Path.GetFullPath(output) + "\0" + SourceDigest(source))))[..16].ToLowerInvariant();
-        var native = Path.Combine(Path.GetFullPath(output), "extractor", cacheKey);
-        await ConfigureAsync(tools, native, null, log, cancel);
-        await RunAsync(tools.CMake, ["--build", native, "--target", "srf_romtool", "--parallel", "4"], source, log, cancel, tools);
-        return Path.Combine(native, "srf_romtool.exe");
+            source + "\0" + output + "\0" + SourceDigest(source))))[..16].ToLowerInvariant();
+        return Path.Combine(output, "extractor", cacheKey);
     }
 
-    private Task<string> ConfigureAsync(Toolchain tools, string build, string? generated, Action<string> log, CancellationToken cancel)
+    private async Task<string> EnsureRomToolAsync(Toolchain tools, string build, CancellationToken cancel, Action<string>? log = null)
+    {
+        log ??= report;
+        await ConfigureAsync(tools, build, null, null, log, cancel);
+        await RunAsync(tools.CMake, ["--build", build, "--target", "srf_romtool", "--parallel", "4"], source, log, cancel, tools);
+        return Path.Combine(build, "srf_romtool.exe");
+    }
+
+    private Task<string> ConfigureAsync(Toolchain tools, string build, string? generated, string? runtime, Action<string> log, CancellationToken cancel)
     {
         // The launcher configures before each build. Skip Ninja's redundant scan
         // of CMake's own module paths, which can exceed MAX_PATH after an update.
         List<string> args = ["-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF",
             "-DCMAKE_SUPPRESS_REGENERATION=ON",
-            "-DCMAKE_CXX_COMPILER=" + tools.Compiler, "-DCMAKE_MAKE_PROGRAM=" + tools.Ninja];
-        if (generated != null) args.Add("-DSRF_GENERATED_DATA=" + generated);
+            "-DSRF_BUNDLED_TOOLCHAIN=" + (tools.DevelopmentOnly ? "OFF" : "ON"),
+            "-DCMAKE_CXX_COMPILER=" + tools.Compiler, "-DCMAKE_MAKE_PROGRAM=" + tools.Ninja,
+            "-DSRF_GENERATED_DATA=" + generated, "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=" + runtime];
         return RunAsync(tools.CMake, args, source, log, cancel, tools);
     }
 
