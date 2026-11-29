@@ -254,7 +254,10 @@ internal sealed class BuildPipeline(string source, Action<string> report)
 
     private Task<string> ConfigureAsync(Toolchain tools, string build, string? generated, Action<string> log, CancellationToken cancel)
     {
+        // The launcher configures before each build. Skip Ninja's redundant scan
+        // of CMake's own module paths, which can exceed MAX_PATH after an update.
         List<string> args = ["-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF",
+            "-DCMAKE_SUPPRESS_REGENERATION=ON",
             "-DCMAKE_CXX_COMPILER=" + tools.Compiler, "-DCMAKE_MAKE_PROGRAM=" + tools.Ninja];
         if (generated != null) args.Add("-DSRF_GENERATED_DATA=" + generated);
         return RunAsync(tools.CMake, args, source, log, cancel, tools);

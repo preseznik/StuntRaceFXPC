@@ -1,0 +1,8 @@
+Stunt Race FX PC — Build 134
+Changes since Build 133
+
+Fixed a Windows path-length error that could stop the launcher from building or rebuilding the game after an update from a deeply nested folder.
+
+In Build 133, open Settings → Game files → Check for updates, then install Build 134 and restart the launcher. If you previously had a failed rebuild, try it again from Game files. A game already built successfully with Build 133 can still be played without another rebuild.
+
+The launcher keeps your settings, game files and saves during the update.
