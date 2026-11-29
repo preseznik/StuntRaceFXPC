@@ -12,9 +12,12 @@
 
 namespace srf {
 // Original player selection order, CPU03:B6F1. Keep 4WD as the default.
-enum class PlayerCar : std::uint8_t { coupe, four_wd, f_type, kestrel, cargo };
-constexpr bool custom_car(PlayerCar car) {return car==PlayerCar::kestrel || car==PlayerCar::cargo;}
-constexpr PlayerCar chassis(PlayerCar car) { return custom_car(car) ? PlayerCar::coupe : car; }
+enum class PlayerCar : std::uint8_t { coupe, four_wd, f_type, kestrel, cargo, lunar_rover };
+constexpr bool custom_car(PlayerCar car) { return car>=PlayerCar::kestrel && car<=PlayerCar::lunar_rover; }
+constexpr PlayerCar chassis(PlayerCar car) {
+    if(car==PlayerCar::lunar_rover)return PlayerCar::four_wd;
+    return custom_car(car) ? PlayerCar::coupe : car;
+}
 // One-based course grid slots, indexed by the stable actor order in racers().
 using GridOrder=std::array<std::uint16_t,4>;
 // One animation clock per physical deck. Rendering and wheel contacts use the same frame.
@@ -92,6 +95,8 @@ public:
     // The championship grid supplies locked scene updates until its own green signal.
     void release_start_signal() { countdown_stage_=6; }
     std::uint8_t countdown_stage() const { return countdown_stage_; }
+    // Display frame for the starting signal. An empty value retracts the HUD and blanks the gantry.
+    std::optional<unsigned> start_light_frame() const;
     struct TimeAward { std::uint64_t phase; std::uint16_t seconds; bool checkpoint; };
     std::optional<TimeAward> time_award() const {
         if(last_award_ && phase_-last_award_->phase<28 && !ended())return last_award_;

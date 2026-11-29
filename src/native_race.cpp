@@ -64,7 +64,7 @@ NativeRace::NativeRace(const Rom& rom, PlayerCar car, CourseId course, const Sce
     : course_(course),physics_(physics),championship_grid_(championship_grid),opponents_(extract_opponent_tuning(rom)),route_(extract_route(scene)),
       shapes_(extract_collision(rom,scene,physics==DrivingPhysics::enhanced?&walls_:nullptr)),initial_props_(extract_props(rom,scene)),
       streaming_(extract_streaming(rom,scene)),rocks_(scene),movable_props_(rom,scene,course) {
-    if(physics==DrivingPhysics::enhanced)add_visible_course_walls(walls_,rom,scene);
+    if(physics==DrivingPhysics::enhanced || course==CourseId::lunar_outpost)add_visible_course_walls(walls_,rom,scene);
     const auto player_type=static_cast<std::uint8_t>(chassis(car));
     if(player_type>2)throw std::invalid_argument("Unsupported player car");
     const auto bytes=rom.bytes();
@@ -100,13 +100,11 @@ NativeRace::NativeRace(const Rom& rom, PlayerCar car, CourseId course, const Sce
         pose[1]=signed_word(Word(pose[1]-(player?160:480)));
         initial_[index]=create_vehicle(bytes,definition,pose,yaw[slot],player?1:4,
                                        Word(identifier),surface_options_);
-        initial_[index].custom_shell=player ? (car==PlayerCar::cargo?cargo_shell:car==PlayerCar::kestrel?kestrel_shell:0) : 0;
         auto& body=initial_[index].body;
         if(player)body.word(0x1c)|=8; // CPU08:AF55.
         else {body.word(0x64)|=8;body.word(0x40)|=0x0200;} // CPU08:B208.
         tuning_[index]=extract_vehicle_tuning(bytes,body.word(0x6e));
-        if(initial_[index].custom_shell==kestrel_shell)tune_kestrel(tuning_[index]);
-        if(initial_[index].custom_shell==cargo_shell)tune_cargo(tuning_[index]);
+        if(player)configure_custom_car(car,initial_[index],tuning_[index]);
         wheel_tuning_[index]=extract_wheel_contact_tuning(rom,tuning_[index].contact_parameters);
     }
     clock_tuning_=championship_carry || course==CourseId::sea_breeze || course==CourseId::night_cruise || course==CourseId::lake_side || course==CourseId::big_ravine || course==CourseId::sky_ramp || course==CourseId::harbor_city
@@ -439,6 +437,16 @@ void NativeRace::advance_countdown(std::uint8_t ticks) {
     if(expired) {++countdown_stage_;countdown_ticks_=50;}
 }
 
+std::optional<unsigned> NativeRace::start_light_frame() const {
+    if(countdown_active()) {
+        if(course_!=CourseId::lunar_outpost)return countdown_stage_;
+        // The three red tones sound at stages 3, 4, and 5. Earlier stages settle the grid.
+        return countdown_stage_>2?countdown_stage_-2:0;
+    }
+    if(course_==CourseId::lunar_outpost && elapsed_centiseconds()<100)return 4;
+    return {};
+}
+
 void NativeRace::award_time(std::uint16_t seconds,bool checkpoint) {
     extend_race_clock(clock_,seconds);
     last_award_=TimeAward{phase_,seconds,checkpoint};
@@ -525,6 +533,7 @@ void NativeRace::step(std::uint16_t controls,std::uint8_t elapsed_clock_ticks,
         for(auto& wheel:racers_[i].wheels)wheel.word(0x1c)&=Word(~4U);
         VehicleStepEnvironment environment{};
         environment.physics=physics_;
+        environment.lunar_gravity=course_==CourseId::lunar_outpost;
         environment.walls=walls_;
         environment.course_shapes=shapes_;
         environment.kasumi_walls=course_==CourseId::kasumi_loop;

@@ -275,6 +275,12 @@ float3 detailed_road_material(float3 uv,float3 original,float across) {
 }
 #endif
 float3 scene_material(float3 uv,float3 original,float seconds,float across=0) {
+    if(uv.z < -50.5) {
+        // Broad variations in lunar dust and finer gravel share world-space coordinates across the crater rim.
+        float soil=grain(uv.xy*.083)-.5;
+        float gravel=grain(uv.xy*1.8)-.5;
+        return original*(1+.21*soil+.24*gravel);
+    }
 #if ROADSIDE_SCENERY
     if(uv.z < -49.5) {
         // A mineral tide mark separates the damp lower wall from dry concrete.

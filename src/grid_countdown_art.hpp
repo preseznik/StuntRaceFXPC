@@ -100,8 +100,9 @@ public:
         f.clock_visible=f.marker_visible=true;
         f.display_phase=48;f.clock_seconds=race.remaining_seconds();
         f.map_x=5;f.elapsed_x=148;f.boost_x=0;
-        f.signal_visible=race.countdown_active();
-        f.signal_x=72;f.light_stage=race.countdown_stage();
+        const auto signal=race.start_light_frame();
+        f.signal_visible=signal.has_value();
+        f.signal_x=72;f.light_stage=signal.value_or(0);
         draw(pixels,f,race,show);
         std::string message;
         if(paused)message="PAUSED";

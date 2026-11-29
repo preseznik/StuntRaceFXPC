@@ -206,7 +206,8 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             }
             foreach (var (course, car, fixture) in new[] {
                 (GameContent.CustomCourse, GameContent.CustomCar, "ember_mesa_kestrel_inputs.csv"),
-                (GameContent.CityCourse, GameContent.CargoCar, "kasumi_loop_cargo_inputs.csv") })
+                (GameContent.CityCourse, GameContent.CargoCar, "kasumi_loop_cargo_inputs.csv"),
+                (GameContent.LunarCourse, "4wd", "lunar_outpost_4wd_inputs.csv") })
             {
                 var replay = await RunAsync(executable, ["--world", Path.Combine(generated, "world.srfworld"),
                     "--race", "--rom", Path.GetFullPath(rom), "--custom-content", "--course", course.Id,
@@ -334,7 +335,7 @@ internal sealed class BuildPipeline(string source, Action<string> report)
     {
         if (GameContent.IsCustom(course, car) && (!customContent || record.ContentVersion < GameContent.RequiredCustomVersion(course, car)))
             throw new InvalidOperationException("Enable Custom content and rebuild from Game files to race on this course or with this car.");
-        if (car is not ("4wd" or "coupe" or "f-type" or GameContent.CustomCar or GameContent.CargoCar)) throw new ArgumentException("Unsupported car.");
+        if (!GameContent.IsCar(car)) throw new ArgumentException("Unsupported car.");
         var selected = GameContent.Course(course);
         if (record.ContentVersion < selected.MinimumContentVersion)
             throw new InvalidOperationException($"Rebuild from Game files to enable {selected.Name}.");

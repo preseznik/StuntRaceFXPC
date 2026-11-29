@@ -42,6 +42,78 @@ std::vector<Input> load(const std::filesystem::path& path) {
     }
     require(!inputs.empty(),"Empty input fixture");return inputs;
 }
+void lunar_start_lights(const srf::Rom& rom) {
+    using namespace srf;
+    NativeRace race(rom,PlayerCar::four_wd,CourseId::lunar_outpost);
+    for(unsigned run=0;run<2;++run) {
+        race.reset();
+        unsigned reds=0;
+        require(race.start_light_frame()==0,"Restart did not blank the lunar lights");
+        while(race.countdown_active()) {
+            const auto before=race.countdown_stage();
+            race.step(0x10);
+            RaceAudioOutput sounds;
+            append_countdown_audio(before,race.countdown_stage(),sounds);
+            if(sounds.effects==std::vector<std::uint8_t>{0x49})++reds;
+            if(race.countdown_active()) {
+                require(race.start_light_frame()==reds,"Lunar red lights differed from countdown tones");
+                require(!(race.racers()[3].body.word(0x42)&0x10),"Lunar grid released on red");
+            } else {
+                require(reds==3 && sounds.effects==std::vector<std::uint8_t>{0x4a} &&
+                        race.start_light_frame()==4,"Lunar green missed the release tone");
+            }
+        }
+        // Restart once while green. On the second run, let the driving clock extinguish it.
+        if(run==0)continue;
+        while(race.elapsed_centiseconds()<100) {
+            require(race.start_light_frame()==4,"Lunar green went dark early");
+            race.step(0x10);
+            require(race.racers()[3].body.word(0x42)&0x10,"Lunar green held the driver's throttle");
+        }
+        require(!race.start_light_frame(),"Lunar lights stayed on after the start");
+    }
+}
+void lunar_crater_jumps(const srf::Rom& rom) {
+    using namespace srf;
+    NativeRace race(rom,PlayerCar::four_wd,CourseId::lunar_outpost);
+    RaceAudioState audio{};
+    enum class Jump { approach, airborne, landed };
+    std::array<std::array<Jump,2>,3> jumps{};
+    std::array<bool,3> climbed_ridge{},drove_underground{};
+    // The first node is the crater centre, the second is the last node on the straight.
+    constexpr std::array<std::array<unsigned,2>,2> crossings{{{16,32},{104,120}}};
+    for(const auto input:load(std::filesystem::path(SRF_TEST_FIXTURES)/"lunar_outpost_4wd_inputs.csv")) {
+        RaceAudioOutput events;
+        const auto& car=race.racers()[race.player_index()].body;
+        race.step(prepare_player_input(audio,car,input.buttons,race.countdown_active(),events),input.ticks);
+        const unsigned lap=car.word(0x7a);
+        if(lap>=jumps.size())continue;
+        const int x=std::int16_t(car.word(0x1e)),z=std::int16_t(car.word(0x22));
+        const int y=std::int16_t(car.word(0x20)),node=car.word(0x86);
+        if(node>=75 && node<=80 && y < -2400)climbed_ridge[lap]=true;
+        if(node>=145 && node<=149 && y > 2000 && car.word(0x44)==0)drove_underground[lap]=true;
+        for(unsigned i=0;i<crossings.size();++i) {
+            const auto centre=race.route()[crossings[i][0]].position;
+            auto& jump=jumps[lap][i];
+            if(jump==Jump::approach && car.word(0x44)==4 &&
+               std::abs(x-centre[0])<600 && std::abs(z-centre[2])<600 &&
+               y < -500)jump=Jump::airborne;
+            if(jump==Jump::airborne && car.word(0x44)==0) {
+                const int bend=race.route()[crossings[i][1]].position[2];
+                const int direction=bend>centre[2]?1:-1;
+                require(std::abs(x-centre[0])<1600 && (z-centre[2])*direction>1800 &&
+                        (bend-z)*direction>6000,"Crater landing left too little road before the turn");
+                jump=Jump::landed;
+            }
+        }
+    }
+    require(race.completion().finished,"Lunar Outpost replay did not finish");
+    for(unsigned lap=0;lap<jumps.size();++lap) {
+        require(jumps[lap][0]==Jump::landed && jumps[lap][1]==Jump::landed,"4WD missed a lunar crater landing");
+        require(climbed_ridge[lap] && drove_underground[lap],"4WD missed the lunar ridge or tunnel");
+    }
+}
+
 void championship_grid_and_retry(const srf::Rom& rom) {
     using namespace srf;
     ChampionshipProgress progress;
@@ -368,6 +440,8 @@ int wmain() {
         const auto path=_wgetenv(L"SRF_ROM");
         if(!path) {std::cout<<"Set SRF_ROM to the supplied ROM\n";return 77;}
         const auto rom=srf::Rom::load(path);
+        lunar_start_lights(rom);
+        lunar_crater_jumps(rom);
         starting_slot_permutations(rom);
         fourth_course_slots(rom);
         race_three_time_over(rom);

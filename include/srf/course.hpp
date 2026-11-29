@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 namespace srf {
-enum class CourseId : std::uint8_t { easy_ride, aqua_tunnel, sunset_valley, night_owl, kings_forest, sea_breeze, white_land, night_cruise, lake_side, big_ravine, sky_ramp, harbor_city, ember_mesa, kasumi_loop };
+enum class CourseId : std::uint8_t { easy_ride, aqua_tunnel, sunset_valley, night_owl, kings_forest, sea_breeze, white_land, night_cruise, lake_side, big_ravine, sky_ramp, harbor_city, ember_mesa, kasumi_loop, lunar_outpost };
 struct CourseDefinition {
     CourseId id;
     std::string_view slug, name;
@@ -29,21 +29,24 @@ inline constexpr std::array<CourseDefinition,12> courses{{
 }};
 inline constexpr CourseDefinition ember_mesa{CourseId::ember_mesa,"ember-mesa","Ember Mesa",0,0,64};
 inline constexpr CourseDefinition kasumi_loop{CourseId::kasumi_loop,"kasumi-loop","Kasumi Inner Loop",0,0,112};
-constexpr bool custom_course(CourseId course) {return course==ember_mesa.id || course==kasumi_loop.id;}
+inline constexpr CourseDefinition lunar_outpost{CourseId::lunar_outpost,"lunar-outpost","Lunar Outpost",0,0,168};
+inline constexpr std::array custom_courses{ember_mesa,kasumi_loop,lunar_outpost};
+constexpr bool custom_course(CourseId course) {
+    for(const auto& entry:custom_courses)if(entry.id==course)return true;
+    return false;
+}
 constexpr CourseId asset_course(CourseId course) {
     return custom_course(course) ? CourseId::easy_ride : course;
 }
 inline const CourseDefinition& course_definition(CourseId id) {
-    if(id==kasumi_loop.id)return kasumi_loop;
-    if(id==ember_mesa.id)return ember_mesa;
+    for(const auto& entry:custom_courses)if(entry.id==id)return entry;
     const auto index=static_cast<unsigned>(id);
     if(index>=courses.size())throw std::invalid_argument("Unsupported original course");
     return courses[index];
 }
 inline CourseId parse_course(std::string_view slug) {
-    if(slug==kasumi_loop.slug)return kasumi_loop.id;
-    if(slug==ember_mesa.slug)return ember_mesa.id;
+    for(const auto& course:custom_courses)if(course.slug==slug)return course.id;
     for(const auto& course:courses)if(course.slug==slug)return course.id;
-    throw std::invalid_argument("Supported courses: easy-ride, aqua-tunnel, sunset-valley, night-owl, kings-forest, sea-breeze, white-land, night-cruise, lake-side, big-ravine, sky-ramp, harbor-city");
+    throw std::invalid_argument("Supported courses: easy-ride, aqua-tunnel, sunset-valley, night-owl, kings-forest, sea-breeze, white-land, night-cruise, lake-side, big-ravine, sky-ramp, harbor-city, ember-mesa, kasumi-loop, lunar-outpost");
 }
 }

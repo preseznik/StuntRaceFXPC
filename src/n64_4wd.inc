@@ -2,14 +2,20 @@
 // The chassis follows the body pose. Each tire follows its own suspension attachment.
 namespace n64 {
 using Vec = std::array<float,3>;
+constexpr Vec rover_bonnet_eye{0.f,-32.f,67.f};
 struct Face { std::array<Vec,4> corners; Vec color; SurfaceFinish finish=SurfaceFinish::none; };
 using Mesh = std::vector<Face>;
 constexpr unsigned f_type_player_shell=0xa200, f_type_rival_shell=0xa7e8;
 constexpr unsigned coupe_player_shell=0xa2a8, coupe_rival_shell=0xa804;
 bool original_player_shell(unsigned descriptor) {
-    return descriptor==srf::cargo_shell || descriptor==srf::kestrel_shell || descriptor==coupe_player_shell || descriptor==f_type_player_shell;
+    return descriptor==srf::lunar_rover_shell || descriptor==srf::cargo_shell || descriptor==srf::kestrel_shell || descriptor==coupe_player_shell || descriptor==f_type_player_shell;
 }
-float tire_radius(const RenderSprite& wheel) {return wheel.diameter*.43f;}
+constexpr float tire_image_radius=.43f; // Visible tread inside the original square tire sprite.
+constexpr float rover_tire_radius=50.f;
+float visual_tire_diameter(const srf::Vehicle& car,unsigned wheel) {
+    return car.custom_shell==srf::lunar_rover_shell ? rover_tire_radius/tire_image_radius : float(car.tire_diameters[wheel]);
+}
+float tire_radius(const RenderSprite& wheel) {return wheel.diameter*tire_image_radius;}
 
 // Support of the rotating tread and rounded shoulders against y = dx*x + dz*z + h.
 float tire_contact_extent(const RenderVehicle& car,const RenderSprite& tire,float dx,float dz) {
@@ -18,6 +24,8 @@ float tire_contact_extent(const RenderVehicle& car,const RenderSprite& tire,floa
     const float forward=axes[7]-dx*axes[6]-dz*axes[8];
     const float axial=std::abs(std::cos(tire.steer)*side-std::sin(tire.steer)*forward);
     const float radial=std::sqrt(std::max(0.f,1+dx*dx+dz*dz-axial*axial));
+    if(car.descriptor==srf::lunar_rover_shell)
+        return tire_radius(tire)*std::max(radial+.18f*axial,.86f*radial+.28f*axial);
     // The Classic billboard keeps its full screen-facing radius as the chassis rolls.
     return tire_radius(tire)*std::max({1.f,1.012f*radial+.33f*axial,radial+.36f*axial,
                                        .88f*radial+.47f*axial,.49f*radial+.50f*axial,.17f*radial+.51f*axial});
@@ -98,6 +106,60 @@ Mesh rally_wheel() {
                 mesh.push_back({{point(side*.50f,.13f,i),point(side*.50f,.13f,i+2),
                                  point(side*.50f,.49f,i+1),point(side*.50f,.49f,i)},metal});
         }
+    }
+    return mesh;
+}
+
+// Wire tires, pressed hubs and separate dust guards on the four suspension mounts.
+Mesh rover_wheel() {
+    Mesh mesh;
+    constexpr unsigned sectors=24;
+    const Vec wire{.56f,.58f,.57f}, weave{.50f,.52f,.51f}, cleat{.70f,.71f,.66f};
+    const Vec rim{.79f,.78f,.69f}, hub{.59f,.60f,.55f};
+    const auto point=[](float x,float radius,float step) -> Vec {
+        const float angle=step*(6.2831853f/sectors);
+        return {x,radius*std::cos(angle),radius*std::sin(angle)};
+    };
+    for(unsigned i=0;i<sectors;++i) {
+        const auto strip=[&](float x0,float r0,float x1,float r1,Vec color) {
+            mesh.push_back({{point(x0,r0,i),point(x0,r0,i+1),point(x1,r1,i+1),point(x1,r1,i)},color});
+        };
+        strip(-.18f,.985f,.18f,.985f,weave);
+        for(float side:{-1.f,1.f}) {
+            const auto metal=i%2?wire:weave;
+            strip(side*.18f,.985f,side*.276f,.86f,metal);
+            strip(side*.276f,.86f,side*.27f,.59f,metal);
+            strip(side*.27f,.59f,side*.24f,.53f,rim);
+            strip(side*.24f,.53f,side*.19f,.28f,hub);
+            strip(side*.19f,.28f,side*.26f,.22f,rim);
+            strip(side*.26f,.22f,side*.27f,0,hub);
+            // Two crossing strands pick out the metal mesh on the sidewalls.
+            for(float slant:{-.46f,.46f})
+                mesh.push_back({{point(side*.273f,.60f,i),point(side*.273f,.60f,i+.09f),
+                                 point(side*.28f,.85f,i+.09f+slant),point(side*.28f,.85f,i+slant)},cleat});
+            // Angled traction strips over the wire carcass. The travel direction
+            // and the visible period of the V pattern both follow the wheel spin.
+            mesh.push_back({{point(0,1,i),point(0,1,i+.22f),
+                             point(side*.18f,1,i+.62f),point(side*.18f,1,i+.40f)},cleat});
+        }
+    }
+    return mesh;
+}
+
+Mesh rover_fender() {
+    Mesh mesh;
+    constexpr unsigned segments=12;
+    const Vec copper{.61f,.43f,.29f},edge{.76f,.60f,.43f};
+    const auto point=[](float x,float r,unsigned i) -> Vec {
+        const float angle=-1.38f+2.9f*i/segments;
+        return {x,-r*std::cos(angle),r*std::sin(angle)};
+    };
+    for(unsigned i=0;i<segments;++i) {
+        mesh.push_back({{point(-.31f,1.10f,i),point(.31f,1.10f,i),
+                         point(.31f,1.10f,i+1),point(-.31f,1.10f,i+1)},copper});
+        for(float side:{-1.f,1.f})
+            mesh.push_back({{point(side*.31f,1.10f,i),point(side*.33f,1.05f,i),
+                             point(side*.33f,1.05f,i+1),point(side*.31f,1.10f,i+1)},edge});
     }
     return mesh;
 }
@@ -291,7 +353,7 @@ void draw_car(std::vector<GpuVertex>& triangles,const RenderVehicle& car,bool n6
     if(interior && car.descriptor==f_type_player_shell) {
         static const Mesh dash=single_seat_dash();
         draw(dash,car.position,1,car.orientation);
-    } else if(interior) {
+    } else if(interior && car.descriptor!=srf::lunar_rover_shell) {
         static const Mesh cockpit=rally_cockpit(),coupe_cockpit=rally_cockpit(true);
         draw((car.descriptor==coupe_player_shell || car.descriptor==srf::kestrel_shell)?coupe_cockpit:cockpit,car.position,1,car.orientation);
         return;
@@ -309,23 +371,26 @@ void draw_car(std::vector<GpuVertex>& triangles,const RenderVehicle& car,bool n6
         if(car.descriptor==coupe_rival_shell || car.descriptor==coupe_player_shell)draw(coupe,car.position,1,car.orientation);
         if(car.descriptor==0xa820)draw(pickup,car.position,1,car.orientation);
     }
+    const bool rover=car.descriptor==srf::lunar_rover_shell;
+    static const Mesh wire_wheel=rover_wheel(),dust_guard=rover_fender();
     for(const auto& sprite:car.sprites) if(sprite.wheel) {
-        auto axes=car.orientation;
+        auto axes=car.orientation,steered=car.orientation;
         const float c=std::cos(sprite.steer),s=std::sin(sprite.steer);
         const float roll_c=std::cos(sprite.spin),roll_s=std::sin(sprite.spin);
         for(unsigned a=0;a<3;++a) {
-            axes[a]=c*car.orientation[a]-s*car.orientation[6+a];
-            const float forward=s*car.orientation[a]+c*car.orientation[6+a];
+            steered[a]=axes[a]=c*car.orientation[a]-s*car.orientation[6+a];
+            const float forward=steered[6+a]=s*car.orientation[a]+c*car.orientation[6+a];
             axes[3+a]=roll_c*car.orientation[3+a]+roll_s*forward;
             axes[6+a]=-roll_s*car.orientation[3+a]+roll_c*forward;
         }
         const float radius=tire_radius(sprite);
-        draw(wheel,sprite.position,radius,axes);
+        draw(rover?wire_wheel:wheel,sprite.position,radius,axes);
+        if(rover)draw(dust_guard,sprite.position,radius,steered);
         auto mounting=car.orientation;
         float lateral=0;
         for(unsigned a=0;a<3;++a)lateral+=(sprite.position[a]-car.position[a])*mounting[a];
         if(lateral>0)for(unsigned a=0;a<3;++a)mounting[a]=-mounting[a];
-        draw(rally_player?fender:axle,sprite.position,radius,mounting);
+        draw(rally_player?fender:axle,sprite.position,rover?radius*.58f:radius,mounting);
     }
 }
 } // namespace n64

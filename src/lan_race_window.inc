@@ -47,7 +47,7 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
     std::vector<Vehicle> previous(grid.size());
     const auto snapshot=[&]{for(unsigned i=0;i<grid.size();++i)previous[i]=race.car(i);};
     snapshot();
-    constexpr unsigned countdown=42;
+    constexpr unsigned ticks_per_light=14,countdown=3*ticks_per_light;
     unsigned tick=0;
     DriftInput drift;
     std::optional<unsigned> test_drift_start;
@@ -66,10 +66,12 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
         const float phase=float(race.phase())+fraction;
         renderer.set_environment(sky);
         renderer.set_race_phase(phase);
-        renderer.load_world(world,0,poses,&rom,actors,rocks,props,decks,scenery.sprites(),nullptr,{},particles,bonus);
+        const bool signal_visible=tick<countdown || (course==CourseId::lunar_outpost && tick<countdown+ticks_per_light);
+        const unsigned light_frame=signal_visible?1+tick/ticks_per_light:0;
+        renderer.load_world(world,0,poses,&rom,actors,rocks,props,decks,scenery.sprites(),nullptr,{},particles,bonus,light_frame);
         if(wet)renderer.load_spray(spray,phase);
         if(drift_trails)renderer.load_drift(*drift_trails,phase-1);
-        if(race_hud_visible || tick<countdown){
+        if(race_hud_visible || signal_visible){
             std::fill(overlay.begin(),overlay.end(),0);
             std::span<const std::uint32_t> panel;
             if(race_hud_visible){
@@ -80,8 +82,8 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
                 draw_race_stopwatch(overlay,148,race.phase()*100/14,tiles,palette);
                 panel=dashboard.draw(std::int16_t(b.word(0x4a)),b.word(0x82),0,race.standings()[slot]);
             }
-            if(tick<countdown)draw_start_signal(overlay,72,1+tick/14,signal,palette);
-            renderer.set_bonus_overlay(overlay,15,1,40,panel,0,224,tick<countdown);
+            if(signal_visible)draw_start_signal(overlay,72,light_frame,signal,palette);
+            renderer.set_bonus_overlay(overlay,15,1,40,panel,0,224,signal_visible);
         }else renderer.clear_bonus_overlay();
         renderer.render();
     };
@@ -112,7 +114,8 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
             const auto phase=race.phase();
             const auto& local=previous[slot].body;
             environment.advance_video((phase+1)*60/14-phase*60/14);
-            if(course==CourseId::sky_ramp)scenery.step(previous[0].body,previous[0].body.word(0x7a),std::span(previous).subspan(1));
+            if(course==CourseId::sky_ramp || course==CourseId::lunar_outpost)
+                scenery.step(previous[0].body,previous[0].body.word(0x7a),std::span(previous).subspan(1));
             else scenery.step(local,local.word(0x7a));
             environment.step(local,local.word(0x7a),(phase+1)*100/14);
             const bool gate_open=cruise_test && std::ranges::any_of(race.bonus_poses(),[](const auto& p){return p.command_offset && p.pitch;});

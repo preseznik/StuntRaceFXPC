@@ -101,14 +101,102 @@ void forest_paint_support(const srf::Rom& rom) {
     const auto support=road_at(road.triangles,float(center[0]),float(center[2]),float(center[1]));
     require(support && support->y>center[1]+20,"The crest dash must not become a tire-support surface");
 }
+
+void lunar_rover_wheels(const srf::Rom& rom) {
+    using namespace srf;
+    NativeRace race(rom,PlayerCar::lunar_rover,CourseId::lunar_outpost);
+    PresentationRoad flat;
+    flat.level_ground=true;
+    float rest_height=0;
+    bool steered=false,compressed=false;
+    for(unsigned phase=0;phase<84;++phase) {
+        const auto previous=race.racers().back();
+        race.step(phase<65?0:0x11);
+        if(phase<63)continue;
+        const auto& rover=race.racers().back();
+        // LAN passes player=false when building the other driver's pose.
+        for(bool player:{true,false}) {
+            auto pose=vehicle_pose(rom,previous,rover,player,.5f,0);
+            require(pose.sprites.size()==4,"Lunar Rover must show all four wheels");
+            flat.seat_vehicles(std::span(&pose,1),{});
+            const auto& front=pose.sprites[0];
+            const auto& rear=pose.sprites[3];
+            const float wheelbase=std::hypot(front.position[0]-rear.position[0],front.position[2]-rear.position[2]);
+            const float radius=n64::tire_radius(front);
+            require(2*radius/wheelbase>.35f && 2*radius/wheelbase<.37f,
+                    "Lunar Rover tire diameter is out of proportion to its wheelbase");
+            const float height=front.position[1]-pose.position[1];
+            if(phase==63)rest_height=height;
+            compressed|=std::abs(height-rest_height)>2;
+            for(const auto& wheel:pose.sprites) {
+                steered|=std::abs(wheel.steer)>.05f;
+                if(!wheel.grounded)continue;
+                require(std::abs(wheel.position[1]+n64::tire_contact_extent(pose,wheel,0,0))<4,
+                        "Lunar Rover tire floated or sank on the starting straight");
+            }
+        }
+    }
+    require(steered && compressed,"Lunar Rover test missed steering or suspension movement");
+
+    float half_width=0,outer_radius=0;
+    for(const auto& face:n64::rover_wheel())for(const auto& point:face.corners) {
+        half_width=std::max(half_width,std::abs(point[0]));
+        outer_radius=std::max(outer_radius,std::hypot(point[1],point[2]));
+    }
+    require(half_width>.25f*outer_radius && half_width<.31f*outer_radius,
+            "Lunar Rover wire tire is out of proportion across its tread");
+
+    // Compare the real rotating mesh against a bank, including its rounded shoulders.
+    auto car=wheel_at(-18);
+    car.descriptor=lunar_rover_shell;
+    auto& wheel=car.sprites.front();
+    wheel.diameter=n64::visual_tire_diameter(race.racers().back(),0);
+    for(float steer:{-.45f,.45f})for(float spin:{0.f,.19f}) {
+        wheel.position[1]=-18;
+        wheel.steer=steer;
+        wheel.spin=spin;
+        const std::array<RoadTriangle,1> bank{plane(-12,.3f)};
+        flat.seat_vehicles(std::span(&car,1),bank);
+        std::vector<GpuVertex> vertices;
+        n64::draw_car(vertices,car,false,[](const auto& point){return point;});
+        require(!vertices.empty(),"Lunar Rover tire mesh missing");
+        float penetration=-1000;
+        for(const auto& vertex:vertices)penetration=std::max(penetration,vertex.y-(-12+.3f*vertex.x));
+        require(penetration<.05f && penetration> -2,"Steered Lunar Rover tire lost contact on a bank");
+    }
+}
+void lunar_tunnel_clearance() {
+    using namespace srf;
+    World world;
+    add_custom_models(world,CourseId::lunar_outpost);
+    const auto road=presentation_surfaces(world,CourseId::lunar_outpost);
+    const auto walls=road.camera_surface(CourseId::lunar_outpost);
+    for(unsigned i=lunar_tunnel_entry;i<lunar_tunnel_exit;++i) {
+        const auto a=world.route_points.at(i).position,b=world.route_points.at(i+1).position;
+        const std::array<float,3> car{(a.x+b.x)*.5f,(a.y+b.y)*.5f-160.f,(a.z+b.z)*.5f};
+        const auto floor=road_at(road.triangles,car[0],car[2],0);
+        require(floor && floor->y>1700,"Tunnel road must sit below the plain, without ceiling support");
+        const auto roof=road_at(walls,car[0],car[2],-1000);
+        require(roof && roof->y<0,"Tunnel roof is missing its rock cover above the plain");
+        const float yaw=std::atan2(float(a.x-b.x),float(b.z-a.z));
+        require(unobstructed_chase_distance(car,yaw,-.25f,1450.f,walls)==1450.f,
+                "Standard far chase cannot fit under the tunnel roof");
+        const auto ceiling=unobstructed_chase_distance(car,0,-1.5707963f,4000.f,walls);
+        require(ceiling>1150 && ceiling<1550,"Orbit camera could pass through the underground ceiling");
+        const auto side=unobstructed_chase_distance(car,yaw+1.5707963f,0,4000.f,walls);
+        require(side>1550 && side<2050,"Orbit camera could pass through a tunnel side wall");
+    }
+}
 }
 int wmain() {
     try {
         clearance();
+        lunar_tunnel_clearance();
         const auto path=_wgetenv(L"SRF_ROM");
         if(!path)return 77;
         const auto rom=srf::Rom::load(path);
         forest_paint_support(rom);
+        lunar_rover_wheels(rom);
         starting_straights(rom);
         std::cout<<"Wheel clearance, overlapping decks and all stock starting straights passed\n";
         return 0;

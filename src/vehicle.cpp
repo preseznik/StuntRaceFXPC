@@ -490,7 +490,7 @@ void update_vehicle_recovery(VehicleState& state,VehicleForces& forces,
 
 void integrate_vehicle_velocity(VehicleState& state, VehicleForces& forces,
                                 const std::array<Word,9>& orientation,bool advance_timing,
-                                bool advance_motion_rules) {
+                                bool advance_motion_rules,bool lunar_gravity) {
     // The original limits force Y and all three torques, not force X/Z.
     for (const unsigned index : {1u,3u,4u,5u})
         forces.words[index] = wrap(std::clamp(signed_word(forces.words[index]),-3000,3000));
@@ -512,6 +512,8 @@ void integrate_vehicle_velocity(VehicleState& state, VehicleForces& forces,
     if (advance_motion_rules && !(state.word(0x64)&8)) {
         if (!(state.word(0x42)&0x0430) && !(state.word(0x2c)&0x0400)) {
             for (const unsigned axis : {0u,1u,2u}) {
+                // Lunar acceleration is below the original rest threshold.
+                if(axis==1 && lunar_gravity && state.word(0x44)==4)continue;
                 auto& value=state.word(0x2e + axis*2);
                 const int threshold=axis==1 ? 50 : 200;
                 const int speed=signed_word(value);
@@ -660,17 +662,24 @@ void update_native_prop(NativeProp& prop,std::uint8_t player_lap,
 }
 
 // Fixed-point corrections at the existing wheel solver cadence. Y increases downwards.
-static void enhanced_contact_forces(const VehicleState& body,VehicleStepResult& result,bool was_airborne) {
+static void course_contact_forces(const VehicleState& body,VehicleStepResult& result,bool was_airborne,
+                                  const VehicleStepEnvironment& environment) {
     auto& forces=result.forces.words;
     const int supported=4-int(body.word(0x44));
     if(!supported) {
         // A ballistic arc has constant gravity regardless of road speed.
         const Word gravity=(body.word(0x1c)&8)?120:180;
-        forces[1]=add(gravity,result.forces.impulses[1]);
-        for(const unsigned axis:{4u,5u})
-            forces[axis]=sub(forces[axis],wrap(signed_word(body.word(0x2e + 2*axis))/12));
+        forces[1]=add(environment.lunar_gravity ? gravity/6 : gravity,result.forces.impulses[1]);
+        // Bleed launch rotation on the long lunar arc, including residual
+        // steering yaw, so the tires meet the far rim facing down the track.
+        const int damping=environment.lunar_gravity?5:12;
+        for(unsigned axis=environment.lunar_gravity?3:4;axis<6;++axis)
+            forces[axis]=sub(forces[axis],wrap(signed_word(body.word(0x2e + 2*axis))/damping));
         return;
     }
+    // Preserve the wheel solver's tuned spring load and available steering
+    // grip while supported. Free flight uses the course's ballistic gravity.
+    if(environment.physics!=DrivingPhysics::enhanced)return;
     const int descent=signed_word(body.word(0x30));
     if(was_airborne && descent>0) {
         // The dampers absorb part of the approach velocity on touchdown.
@@ -784,7 +793,7 @@ VehicleStepResult update_vehicle(Vehicle& vehicle,const VehicleTuning& tuning,
         const auto previous=position();
         integrate_vehicle_pose(body);
         result.orientation=vehicle_orientation(body,tuning);
-        if(environment.physics==DrivingPhysics::enhanced)
+        if(environment.physics==DrivingPhysics::enhanced || !environment.walls.empty())
             wall_impulse=resolve_course_walls(vehicle,previous,result.orientation,environment.walls,environment.course_shapes);
         else if(environment.kasumi_walls)resolve_kasumi_wall(body,previous,result.orientation);
         if(body.word(0x64)&8)run_physics=run_ai();
@@ -821,7 +830,8 @@ VehicleStepResult update_vehicle(Vehicle& vehicle,const VehicleTuning& tuning,
             body.word(0x92)|=wheel.word(0x2c);
         }
         update_vehicle_contact_state(body,tuning,result.forces);
-        if(enhanced)enhanced_contact_forces(body,result,was_airborne);
+        if(enhanced || environment.lunar_gravity)
+            course_contact_forces(body,result,was_airborne,environment);
         BodyCollisionWork contact_work;
         update_body_collisions(body,result.forces,environment.body_candidates,
                                {context.damage_mode,environment.difficulty,environment.physics},contact_work);
@@ -850,7 +860,7 @@ VehicleStepResult update_vehicle(Vehicle& vehicle,const VehicleTuning& tuning,
         }
         if(enhanced && context.damage_mode)update_drift_boost(vehicle,result,environment.drift_held);
         integrate_vehicle_velocity(body,result.forces,result.orientation,context.advance_timing,
-                                   context.advance_motion_rules);
+                                   context.advance_motion_rules,environment.lunar_gravity);
     }
     // Stunt courses have section triggers and no ordered lap route.
     if(environment.route.empty())return result;

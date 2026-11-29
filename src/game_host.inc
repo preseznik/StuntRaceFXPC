@@ -145,12 +145,12 @@ bool game_result(GameHost& host,srf::GameResultPage page,
     return accept && !game_closing;
 }
 bool quick_board(GameHost& host,srf::CourseId& course,srf::PlayerCar& car,bool custom){
-    const unsigned count=unsigned(srf::courses.size())+(custom?2u:0u),car_count=custom?5:3;
+    constexpr std::array names{L"Coupe",L"4WD",L"F-Type",L"HILLY",L"CARGO",L"LUNAR ROVER"};
+    const unsigned count=unsigned(srf::courses.size()+(custom?srf::custom_courses.size():0)),car_count=custom?unsigned(names.size()):3;
     unsigned index=0,vehicle=unsigned(car);
     const auto selected=[&]{return static_cast<srf::CourseId>(index);};
     while(index+1<count && selected()!=course)++index;
     if(selected()!=course)index=0;
-    constexpr std::array names{L"Coupe",L"4WD",L"F-Type",L"HILLY",L"CARGO"};
     const auto select=[&](unsigned edge,srf::GameResultPage& page){
         if(edge&0x0100)index=(index+1)%count;
         if(edge&0x0200)index=(index+count-1)%count;

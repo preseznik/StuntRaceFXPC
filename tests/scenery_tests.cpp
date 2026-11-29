@@ -1,4 +1,5 @@
 #include "srf/scenery.hpp"
+#include "srf/custom_content.hpp"
 #include "srf/native_race.hpp"
 #include "srf/random.hpp"
 
@@ -25,6 +26,60 @@ srf::VehicleState player(int x=-24128,int z=-17408) {
 }
 std::vector<srf::SceneryPose> snapshot(const srf::CourseScenery& scenery) {
     return {scenery.poses().begin(),scenery.poses().end()};
+}
+void lunar_module_flights(const srf::Rom& rom) {
+    srf::CourseScenery scenery(rom,srf::CourseId::lunar_outpost);
+    const auto start=snapshot(scenery);
+    require(start.size()==3 && start[0].command_offset!=start[1].command_offset,"Two survey flights and one launch vehicle required");
+    const auto body=player();
+    auto previous=start;
+    for(unsigned phase=1;phase<=1024;++phase) {
+        scenery.step(body,phase<512?0:1);
+        require(scenery.poses().back()==start.back(),"Rocket left the pad before the final lap");
+        for(unsigned i=0;i<2;++i) {
+            const auto& pose=scenery.poses()[i];
+            const auto p=pose.position,q=previous[i].position;
+            require(pose.visible && pose.visual_descriptor==srf::lunar_module && p.y< -1800,
+                    "Lunar module disappeared or descended into the course");
+            require(p!=q && std::abs(p.x-q.x)<70 && std::abs(p.z-q.z)<70 && std::abs(p.y-q.y)<12,
+                    "Lunar module stopped or jumped between phases");
+            previous[i]=pose;
+        }
+    }
+    require(previous==start,"Lunar flight paths must close smoothly");
+    scenery.step(body);
+    scenery.reset();
+    require(snapshot(scenery)==start,"Restart must restore both lunar flights");
+}
+void lunar_launch(const srf::Rom& rom) {
+    srf::CourseScenery solo(rom,srf::CourseId::lunar_outpost),lan(rom,srf::CourseId::lunar_outpost);
+    const auto start=solo.poses().back();
+    require(start.visible && start.visual_descriptor==srf::lunar_rocket && start.position==srf::lunar_rocket_berth &&
+            start.frame==0,"Launch vehicle missing from its berth");
+    auto host=player();
+    std::array<srf::Vehicle,1> guests{};
+    guests[0].body.word(0x7a)=2;
+    auto previous=start;
+    int moving=0;
+    for(unsigned i=0;i<240;++i) {
+        solo.step(host,2);
+        lan.step(host,1,guests);
+        const auto& rocket=solo.poses().back();
+        require(rocket==lan.poses().back(),"Guest reaching lap three must trigger the shared launch");
+        if(rocket.visible) {
+            require(rocket.frame>0 && rocket.position.y<=previous.position.y,"Rocket failed to ignite or descended");
+            if(rocket.position.y<previous.position.y)++moving;
+        } else require(previous.position.y < -18000,"Rocket vanished too close to the pad");
+        require(previous.visible || !rocket.visible,"Rocket launched twice");
+        previous=rocket;
+    }
+    require(!previous.visible && moving>50,"Incomplete rocket ascent");
+    solo.reset();
+    require(solo.poses().back()==start,"Race restart failed to return rocket to launch pad");
+    solo.step(host,1);
+    require(solo.poses().back()==start,"Restart retained the final-lap ignition latch");
+    solo.step(host,2);
+    require(solo.poses().back().frame>0,"Rocket failed to ignite after restart");
 }
 void original_capture(const srf::Rom& rom) {
     // Original Snes9x callbacks, natural button-only drive from course1 state.
@@ -295,6 +350,8 @@ int wmain() {
         const auto rom_path=_wgetenv(L"SRF_ROM");
         if (!rom_path) { std::cout<<"Set SRF_ROM to the supplied ROM\n"; return 77; }
         const auto rom=srf::Rom::load(rom_path);
+        lunar_module_flights(rom);
+        lunar_launch(rom);
         forest_trees(rom);
         forest_orbit(rom);
         sea_breeze_scenery(rom);

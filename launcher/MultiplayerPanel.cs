@@ -72,7 +72,7 @@ internal sealed class MultiplayerPanel : UserControl
         }
     }
     private bool busy;
-    private string Car => car.Text == GameContent.CustomCarName ? GameContent.CustomCar : car.Text.ToLowerInvariant();
+    private string Car => GameContent.CustomCars.FirstOrDefault(id => GameContent.DisplayCar(id) == car.Text) ?? car.Text.ToLowerInvariant();
 
     internal MultiplayerPanel(Func<LanGrid, RaceStyle, Process> launch)
     {

@@ -65,7 +65,7 @@ std::vector<std::uint8_t> read_file(const std::filesystem::path& path) {
     if (!stream.read(reinterpret_cast<char*>(bytes.data()), length)) throw std::runtime_error("Incomplete package read");
     return bytes;
 }
-enum class SurfaceFinish : std::uint32_t { none, paint, rubber, glass, steel_grating, foliage, barrier_paint, cloud_bank, lamp_lens };
+enum class SurfaceFinish : std::uint32_t { none, paint, rubber, glass, steel_grating, foliage, barrier_paint, cloud_bank, lamp_lens, rocket_exhaust, illuminated_sign };
 struct GpuVertex {
     float x,y,z,r,g,b,u=0,v=0,texture=0,painter_depth=0;
     std::array<float,4> road_origin_bias{};
@@ -140,6 +140,7 @@ struct Constants {
                     -(eye.right+eye.left)/(eye.right-eye.left),-(eye.up+eye.down)/(eye.up-eye.down)};
     }
 };
+enum class PanoramaStyle : unsigned { standard, harbor_windows, lunar };
 struct BackdropConstants {
     float left{},top{},span_x{},span_y{};
     unsigned layer{},blank{},fixed_rgb555{},color_math_layers{};
@@ -153,7 +154,7 @@ struct BackdropConstants {
     float night_lighting=-1; // 0..1 from sunset to night, negative outside the night courses
     float panorama_fog=-1; // negative for courses without a daylight panorama
     std::array<float,3> panorama_fog_color{1,1,1};
-    unsigned harbor_windows{};
+    PanoramaStyle panorama_style{};
     std::array<std::array<float,4>,8> city_lamps{};
     std::array<float,4> city_light{};
 };
@@ -385,6 +386,7 @@ class Renderer {
     std::vector<GpuVertex> ray_landscape;
     std::vector<std::uint32_t> classic_frame;
     std::array<float,4> sun{};
+    const RaceWeather configured_weather;
     RaceWeather weather;
     ComPtr<ID3D11Buffer> atmosphere;
     ComPtr<ID3D11PixelShader> weather_rain_ps;
@@ -612,6 +614,7 @@ public:
         check(device->CreateShaderResourceView(volume.Get(),nullptr,probe_view.ReleaseAndGetAddressOf()),"Irradiance sample view");
     }
     bool forest_course=false;
+    bool lunar_course=false;
     void select_course(std::optional<srf::CourseId> course,std::optional<srf::StuntCourse> stunt={}) {
         reset_temporal_history();
         road_offsets.clear();
@@ -626,6 +629,8 @@ public:
         sunset_style=enhanced_scene && course==srf::CourseId::sunset_valley;
         night_style=enhanced_scene && (course==srf::CourseId::night_owl || course==srf::CourseId::night_cruise || course==srf::CourseId::harbor_city);
         cruise_style=enhanced_scene && course==srf::CourseId::night_cruise;
+        lunar_course=course==srf::CourseId::lunar_outpost;
+        weather=lunar_course?RaceWeather{}:configured_weather;
         forest_course=course==srf::CourseId::kings_forest;
         forest_style=enhanced_scene && forest_course;
         city_style=enhanced_scene && course==srf::kasumi_loop.id;
@@ -655,7 +660,7 @@ public:
         output_window(window),frame_limit(fps),enhanced_scene(graphics.look!=RaceLook::classic),n64_mode(graphics.look==RaceLook::n64),
         start_hour(graphics.hour),low_raster(graphics.low_raster),trace_sun(graphics.ray_shadows),trace_reflections(graphics.ray_reflections),trace_indirect(graphics.indirect_light),
         roughness(graphics.material_roughness),clear_coat(graphics.clear_coat),high_detail_road(graphics.high_detail_road),high_detail_scenery(graphics.high_detail_scenery),
-        weather(graphics.weather),upscaler(graphics.upscaler),temporal_debug(graphics.temporal_debug),upscaler_quality(graphics.upscaler_quality) {
+        configured_weather(graphics.weather),upscaler(graphics.upscaler),temporal_debug(graphics.temporal_debug),upscaler_quality(graphics.upscaler_quality) {
         select_course(course);
         headset_output=headset_device!=nullptr;
         D3D_FEATURE_LEVEL level;
@@ -702,7 +707,7 @@ cbuffer View : register(b0) { float cy,sy,cp,sp,aspect,zoom,distance,road_pass; 
 #ifdef TEMPORAL_CAPTURE
 cbuffer Temporal : register(b3) { float4 old_angles,old_target_distance,old_projection,old_viewport,current_viewport,jitter_clip; };
 #endif
-cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,texture_weight; float rows_per_pixel; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float4 panorama_fog_color; float4 city_lamps[8]; float4 city_light; };
+cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,texture_weight; float rows_per_pixel; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float3 panorama_fog_color; uint panorama_style; float4 city_lamps[8]; float4 city_light; };
 Texture2DArray<float4> tiles:register(t0);
 #if ROADSIDE_SCENERY
 Texture2D<float4> filtered_leaves:register(t15);
@@ -842,7 +847,7 @@ Pixel vertex_main(Vertex v) {
     float3 offset=(v.position-shadow_origin.xyz)*shadow_origin.w;
     o.shadow=float3(dot(offset.xz,shadow_axis.xy),dot(offset.xz,shadow_axis.zw),offset.y);
     o.view_pos=p;
-    o.fog=.68*smoothstep(85,340,p.z*shadow_origin.w);
+    o.fog=panorama_style==2 ? 0 : .68*smoothstep(85,340,p.z*shadow_origin.w);
 #endif
 #ifdef TEMPORAL_CAPTURE
     float3 old_p=(v.previous.w>0?v.previous.xyz:v.position)-old_target_distance.xyz;
@@ -1200,6 +1205,8 @@ float4 pixel_main(Pixel p):SV_TARGET {
     if(p.finish==1 || (MATERIAL_ROUGHNESS && p.finish==2))
         rgb=car_finish(rgb,normal,finish_view(p.world_pos),p.finish,ambient*light,direct*light);
 #endif
+    if(p.finish==9)rgb=1.9*p.color;
+    if(p.finish==10)rgb=p.color; // Backlit lettering on the unlit side of the gantry.
 #endif
 #endif
 #ifdef ENHANCED_SCENE
@@ -1312,7 +1319,7 @@ cbuffer View : register(b0) { float cy,sy,cp,sp,aspect,zoom,distance,road_pass; 
 #ifdef UPSCALE_CAPTURE
 cbuffer Temporal : register(b3) { float4 old_angles,old_target_distance,old_projection,old_viewport,current_viewport,jitter_clip; };
 #endif
-cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,pad2a,pad2b; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float3 panorama_fog_color; uint harbor_windows; };
+cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,pad2a,pad2b; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float3 panorama_fog_color; uint panorama_style; };
 Texture2DArray<uint> indices:register(t1);
 Texture2D<uint> colors:register(t2);
 Texture2D<uint> rain_mask:register(t5);
@@ -1334,7 +1341,7 @@ float4 background_pixel(Pixel p):SV_TARGET {
     }
     float z=cp*camera_ray.z-sp*camera_ray.y;
     float3 direction=normalize(float3(cy*camera_ray.x-sy*z,cp*camera_ray.y+sp*camera_ray.z,sy*camera_ray.x+cy*z));
-    if(!aqua_meters && !sunset_valley && night_lighting<0 && panorama_fog<0) {
+    if(panorama_style!=2 && !aqua_meters && !sunset_valley && night_lighting<0 && panorama_fog<0) {
 #ifdef REMASTERED_LIGHT
         return float4(coastal_sky(direction,sun.xyz),1);
 #else
@@ -1410,7 +1417,7 @@ float4 background_pixel(Pixel p):SV_TARGET {
     }
     rgb/=31;
 #if ROADSIDE_SCENERY
-    if(harbor_windows && index==15 && !blank) {
+    if(panorama_style==1 && index==15 && !blank) {
         // Work inside the animated window texel, keeping its palette and timing.
         float2 size=crop.zw*fwidth(p.uv);
         float2 edge=abs(frac(crop.xy+p.uv*crop.zw)-.5);
@@ -1474,7 +1481,7 @@ float4 rain_pixel(Pixel p):SV_TARGET {
             desc_atmosphere.ByteWidth=sizeof(RaceWeather);desc_atmosphere.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             check(device->CreateBuffer(&desc_atmosphere,nullptr,&atmosphere),"Weather constants");
             ComPtr<ID3DBlob> code;
-            if(weather.rain>0 || ravine_style) {
+            if(configured_weather.rain>0 || ravine_style) {
                 check(D3DCompile(background_shader,sizeof(background_shader),nullptr,scene_macros,nullptr,"weather_rain_pixel","ps_5_0",0,0,&code,&errors),"Rain streak shader");
                 check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&weather_rain_ps),"Rain streak pass");
                 code.Reset();
@@ -2240,7 +2247,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                     std::span<const srf::SceneryPose> cones={}, std::span<const srf::SceneryPose> bridges={},
                     std::span<const srf::ScenerySprite> scene_sprites={},const srf::NativeRace* race=nullptr,
                     std::span<const srf::SceneryPose> geometric_actors={},std::span<const srf::ScenerySprite> water_sprites={},
-                    std::span<const srf::SceneryPose> local_bonus={}) {
+                    std::span<const srf::SceneryPose> local_bonus={},unsigned local_start_light_frame=0) {
         const auto props=race ? race->prop_poses() : std::span<const srf::SceneryPose>{};
         const auto bonus=race ? race->bonus_poses() : local_bonus;
         const auto pickups=race ? race->pickup_poses() : std::span<const srf::SceneryPose>{};
@@ -2312,7 +2319,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
             // Harbor's two water crossings bottom out at Y=-160.
             else if(harbor_style)n64::level_terrain(landscape,-152,-10,normalize);
             else if(sea_style)n64::level_terrain(landscape,8,-10,normalize);
-            else if(!models.contains(srf::mesa_land) && !models.contains(srf::city_land) && !stunt_style && !aqua_style && !sunset_style && !night_style && !ravine_style && !sky_ramp_style)n64::coastal_terrain(landscape,world,models,normalize,edges,foliage_layer);
+            else if(!lunar_course && !models.contains(srf::mesa_land) && !models.contains(srf::city_land) && !stunt_style && !aqua_style && !sunset_style && !night_style && !ravine_style && !sky_ramp_style)n64::coastal_terrain(landscape,world,models,normalize,edges,foliage_layer);
         }
         const auto draw_model=[&](const srf::WorldModel& model,const auto& transform,std::uint8_t opcode=0,std::int16_t descriptor_bias=0,float painter_depth=0,bool static_model=false,
                                   std::optional<std::size_t> animation_frame=std::nullopt, unsigned sign_phase=0, bool open_cockpit=false,std::span<const float> lane_offsets={}) {
@@ -2324,7 +2331,8 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                 // Authored courses use edge-to-edge tiles. The legacy decal heuristic uses
                 // projected bounding boxes, which overlap on neighbouring bends.
                 const bool tiled=model.descriptor_address==srf::mesa_land || model.descriptor_address==srf::mesa_road ||
-                                 model.descriptor_address==srf::city_land || model.descriptor_address==srf::city_road;
+                                 model.descriptor_address==srf::city_land || model.descriptor_address==srf::city_road ||
+                                 model.descriptor_address==srf::lunar_land || model.descriptor_address==srf::lunar_road;
                 offsets=surface_offsets.emplace(key,tiled?std::vector<srf::SurfaceOffset>(model.primitives.size()):
                     srf::coplanar_surface_offsets(model,pose_index,textured_materials)).first;
             }
@@ -2422,6 +2430,10 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                     continue;
                 }
                 const float intensity=.55f+.35f*std::abs(float(static_cast<std::int8_t>(face.attributes[4]))/127.f);
+                const bool illuminated_sign=(descriptor==srf::lunar_land &&
+                    material>=srf::lunar_sign_white && material<=srf::lunar_sign_teal) ||
+                    (descriptor==srf::lunar_start_lights &&
+                     (material==srf::lunar_light_red || material==srf::lunar_light_green));
                 float r=.7f*intensity,g=.25f*intensity,b=.7f*intensity;
                 int palette_index=-1;
                 if(srf::generated::world_material_kinds[material]) {
@@ -2433,16 +2445,20 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                     r=float(color&31)/31; g=float((color>>5)&31)/31; b=float((color>>10)&31)/31;
                 }
                 if(srf::authored_model(descriptor)) {
-                    constexpr std::array<std::array<float,3>,26> colors{{
+                    constexpr std::array<std::array<float,3>,34> colors{{
                         {},{}, {.09f,.12f,.14f}, {.96f,.88f,.65f}, {.04f,.67f,.65f},
                         {.83f,.24f,.10f}, {.70f,.35f,.19f}, {.43f,.22f,.19f}, {.82f,.60f,.38f},
                         {.96f,.65f,.12f}, {.29f,.44f,.79f}, {.62f,.23f,.43f}, {.52f,.30f,.20f}, {},
                         {.32f,.42f,.51f},{.53f,.60f,.63f},{.16f,.23f,.30f},{.29f,.56f,.65f},
                         {.99f,.79f,.48f},{.76f,.78f,.73f},{.09f,.39f,.30f},{.68f,.39f,.28f},
-                        {.68f,.78f,.82f},{.16f,.26f,.37f},{1.f,.09f,.045f},{1.f,.81f,.49f}}};
+                        {.68f,.78f,.82f},{.16f,.26f,.37f},{1.f,.09f,.045f},{1.f,.81f,.49f},
+                        {.56f,.55f,.54f},{.65f,.64f,.62f},{.44f,.43f,.43f},
+                        {.92f,.96f,1.f},{1.f,.68f,.16f},{.18f,.84f,.83f},
+                        {1.f,.12f,.10f},{.20f,1.f,.36f}}};
                     const auto tint=material==13?std::array{.10f,.24f,.31f}:material==0x2a?
                         std::array{.30f,.31f,.32f}:colors.at(material);
-                    r=tint[0]*intensity;g=tint[1]*intensity;b=tint[2]*intensity;palette_index=-1;
+                    const float shade=illuminated_sign?1.f:intensity;
+                    r=tint[0]*shade;g=tint[1]*shade;b=tint[2]*shade;palette_index=-1;
                 }
                 const bool course_sign=material==0xc5 && sign_phase!=0;
                 if(ravine_style && high_detail_scenery && static_model && !landscape_buffer &&
@@ -2523,7 +2539,15 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                         if(material==4 || material==3 || (descriptor==srf::cargo_shell && (material==19 || material==5)))out.finish=SurfaceFinish::paint;
                         else if(material==13)out.finish=SurfaceFinish::glass;
                     }
-                    if(descriptor==srf::city_land && material==25)out.finish=SurfaceFinish::lamp_lens;
+                    if(descriptor==srf::lunar_rover_shell) {
+                        if(material==19 || material==22 || material==9)out.finish=SurfaceFinish::paint;
+                        else if(material==13)out.finish=SurfaceFinish::glass;
+                    }
+                    if((descriptor==srf::city_land || descriptor==srf::lunar_land || descriptor==srf::lunar_rover_shell) && material==25)
+                        out.finish=SurfaceFinish::lamp_lens;
+                    if(descriptor==srf::lunar_rocket && (material==9 || material==25))
+                        out.finish=SurfaceFinish::rocket_exhaust;
+                    if(illuminated_sign)out.finish=SurfaceFinish::illuminated_sign;
                     out.painter_depth=support_depth;
                     if(support_depth!=0)out.road_origin_bias={road_origin[0],road_origin[1],road_origin[2],road_bias};
                     if((detailed_forest_deck && descriptor==0xfa0c) ||
@@ -2582,7 +2606,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                             out.finish=SurfaceFinish::steel_grating;
                     } else if(enhanced_scene && static_model && face.indices.size()>=3) {
                         // Easy Ride's alternating asphalt, concrete barriers and hillside greens.
-                        if(((descriptor==srf::mesa_road || descriptor==srf::city_road) && material==0x2a) ||
+                        if((srf::authored_road_sections(descriptor) && material==0x2a) ||
                            (aqua_style ? n64::aqua_driving_surface(descriptor,opcode,material) : n64::asphalt_material(descriptor,material))) out.texture=-1;
                         if((sunset_style || night_style || forest_style || white_land_style || lake_style || ravine_style || sky_ramp_style) && n64::graded_road(opcode,material))out.texture=-21;
                         if(detailed_forest_deck)out.texture=-21; // fixed bridge approaches
@@ -2610,6 +2634,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                         if(high_detail_scenery && (descriptor==srf::mesa_land || descriptor==srf::mesa_road) &&
                            material>=6 && material<=8)
                             out.texture=std::abs(int(std::int8_t(face.attributes[4])))>94?-42:-41;
+                        if(lunar_course && material>=26 && material<=28)out.texture=-51;
                         if(barrier) out.texture=-2;
                         if(material>=0x55 && material<=0x59)out.texture=white_land_style?-23:-3;
                         if(material==0xa8 && !white_land_style)out.texture=-3;
@@ -2768,6 +2793,8 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                 auto bridge=std::find_if(bridges.begin(),bridges.end(),replaces_instance);
                 std::optional<std::size_t> instance_frame;
                 if(bridge!=bridges.end())instance_frame=bridge->frame;
+                else if(instance.visual_descriptor==srf::lunar_start_lights)
+                    instance_frame=race?race->start_light_frame().value_or(0):local_start_light_frame;
                 else if(instance.visual_descriptor==srf::mesa_wheel)
                     instance_frame=enhanced_scene && !n64_mode ? std::size_t(std::max(0.f,weather.seconds)*6) : 0;
                 if(course_shadow_depth || trace_course())
@@ -2925,11 +2952,15 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         }
         if(mesh_rivals && rendered_camera()==RaceCamera::cockpit)
             for(const auto& vehicle:vehicles)if(vehicle.player && !vehicle.source_model) {
+                if(vehicle.descriptor==srf::lunar_rover_shell)draw_shell(vehicle);
                 if(vehicle.descriptor==n64::f_type_player_shell)draw_shell(vehicle,true);
                 draw_car(vehicle,true);
             }
-        for(const auto& vehicle:vehicles)if(vehicle.source_model || (!rival_mesh(vehicle) && (!enhanced_scene || !vehicle.player)))
-            draw_car_sprites(vehicle,true);
+        for(const auto& vehicle:vehicles)if(vehicle.source_model || (!rival_mesh(vehicle) && (!enhanced_scene || !vehicle.player))) {
+            if(vehicle.descriptor==srf::lunar_rover_shell)
+                n64::draw_car(triangles,vehicle,n64_mode,[this](const auto& p){return normalize_world(p);});
+            else draw_car_sprites(vehicle,true);
+        }
         if(!landscape.empty()) {
             upload_vertices(landscape,landscape_buffer);
             landscape_vertex_count=static_cast<UINT>(landscape.size());
@@ -3366,21 +3397,23 @@ private:
             context->PSSetSamplers(1,1,car_shadow_sampler.GetAddressOf());
         }
         BackdropConstants surroundings{};
-        if(city_style && !n64_mode && sun[1]<.14f) {
-            // Fade over twilight. Only nearby lamps need per-pixel evaluation;
-            // distant lenses still glow. Distance fading hides changes of slot.
-            const float dusk=std::clamp((.14f-sun[1])/.21f,0.f,1.f);
-            surroundings.city_light[0]=dusk;
+        if(lunar_course)surroundings.panorama_style=PanoramaStyle::lunar;
+        if(!n64_mode && ((city_style && sun[1]<.14f) || (enhanced_scene && lunar_course))) {
+            // The tunnel lights stay on throughout the lunar day. The city
+            // streetlights fade in at dusk. Both use the nearest eight bulbs.
+            const float power=lunar_course?1.f:std::clamp((.14f-sun[1])/.21f,0.f,1.f);
+            const auto lamps=lunar_course?srf::lunar_tunnel_lamps():srf::kasumi_lamps();
+            surroundings.city_light[0]=power;
             std::array<float,8> distances;
             distances.fill(1e20f);
-            for(auto bulb:srf::kasumi_lamps()) {
+            for(auto bulb:lamps) {
                 const auto p=normalize_world({float(bulb.x),float(bulb.y),float(bulb.z)});
                 const float meters=float(std::hypot(p[0]-controls.target_x,p[2]-controls.target_z)*world_radius/90.);
                 auto slot=std::max_element(distances.begin(),distances.end());
                 if(meters>=*slot || meters>=180)continue;
                 const auto index=slot-distances.begin();
                 *slot=meters;
-                surroundings.city_lamps[index]={p[0],p[1],p[2],dusk*std::clamp((180-meters)/70.f,0.f,1.f)};
+                surroundings.city_lamps[index]={p[0],p[1],p[2],power*std::clamp((180-meters)/70.f,0.f,1.f)};
             }
         }
         if(night_style) {
@@ -3393,7 +3426,7 @@ private:
             surroundings.panorama_fog=environment.fog_weight/32.f;
             const auto fog=environment.fog_rgb555;
             surroundings.panorama_fog_color={float(fog&31)/31,float((fog>>5)&31)/31,float((fog>>10)&31)/31};
-            surroundings.harbor_windows=harbor_style && high_detail_scenery;
+            if(harbor_style && high_detail_scenery)surroundings.panorama_style=PanoramaStyle::harbor_windows;
         }
         if(sunset_style) {
             surroundings.sunset_valley=1;
@@ -3778,7 +3811,7 @@ RenderVehicle vehicle_pose(const srf::Rom& rom,const srf::Vehicle& before,const 
         if(wheel.word(0x46)&0x200) continue; // Original08:BA70 skips hidden wheel definitions.
         const auto data=0x48000+wheel.word(0x12);
         const auto diameter_addition=rom.u16(data+4);
-        const float diameter=float(after.tire_diameters[wheel_index]);
+        const float diameter=n64::visual_tire_diameter(after,wheel_index);
         RenderSprite sprite;
         sprite.wheel=true;
         sprite.grounded=WetTireSpray::grounded(prior) || WetTireSpray::grounded(wheel);
@@ -3835,6 +3868,13 @@ RenderVehicle vehicle_pose(const srf::Rom& rom,const srf::Vehicle& before,const 
         sprite.position[1]-=float(diameter_addition+20);
         out.sprites.push_back(sprite);
     }
+    if(after.custom_shell==srf::lunar_rover_shell) {
+        // The 4WD physics places the hubs for its original tires. Lower the
+        // entire display pose by the lost radius, retaining each spring offset.
+        const float drop=float(after.tire_diameters.front())*n64::tire_image_radius-n64::rover_tire_radius;
+        out.position[1]+=drop;
+        for(auto& wheel:out.sprites)wheel.position[1]+=drop;
+    }
     // CPU08:DCB4..DD89 reads the original attachment list. The eye callback
     // rotates its signed-byte XYZ and doubles it (08:E7E7..E890).
     if(!exterior_eyes || after.custom_shell)return out;
@@ -3876,6 +3916,7 @@ struct PresentationRoad {
     bool level_ground{};
     std::vector<RoadTriangle> camera_faces;
     std::span<const RoadTriangle> camera_surface(srf::CourseId course) const {
+        if(course==srf::CourseId::lunar_outpost)return camera_faces;
         if(course==srf::CourseId::white_land || srf::custom_course(course))return triangles;
         return camera_faces;
     }
@@ -3899,6 +3940,7 @@ struct PresentationRoad {
 };
 bool driving_surface(srf::CourseId course,const srf::WorldInstance& instance,unsigned material) {
     switch(course) {
+    case srf::CourseId::lunar_outpost:return instance.visual_descriptor==srf::lunar_road;
     case srf::CourseId::kasumi_loop:return instance.visual_descriptor==srf::city_road && (material==0x2a || material==3 || material==9);
     case srf::CourseId::ember_mesa:return instance.visual_descriptor==srf::mesa_road && (material==2 || material==0x2a || material==3 || material==5);
     case srf::CourseId::big_ravine:
@@ -3956,8 +3998,10 @@ PresentationRoad presentation_surfaces(const srf::World& world,std::optional<srf
                 const auto point=[&](std::size_t i) {return srf::world_position(vertices.at(face.indices[i]),instance);};
                 for(std::size_t i=2;i<face.indices.size();++i)triangles.push_back({point(0),point(i-1),point(i)});
             };
-            // The chase camera also needs the ravine walls and Lake Side's banked descent.
-            if((course==srf::CourseId::sky_ramp && instance.opcode==2 && material>=0x2b && material<=0x2d) ||
+            // The lunar camera can hit either side of the tunnel as well as
+            // the road. Tire support below includes only the driving surface.
+            if((course==srf::CourseId::lunar_outpost && (descriptor==srf::lunar_land || descriptor==srf::lunar_road)) ||
+               (course==srf::CourseId::sky_ramp && instance.opcode==2 && material>=0x2b && material<=0x2d) ||
                (course==srf::CourseId::harbor_city && instance.opcode==2 && ((material>=0x29 && material<=0x2f) || material==0xdf)) ||
                (course==srf::CourseId::big_ravine && descriptor==0xd54c && (material==0x5b || material==0x5c)) ||
                (course==srf::CourseId::lake_side && (descriptor==0xf1d8 || descriptor==0xf1bc) && (material==44 || material==45)))
@@ -4075,6 +4119,34 @@ void clear_cliff_camera(const Renderer& renderer,const std::array<float,3>& posi
         controls.distance=renderer.normalized_distance(std::hypot(horizontal,lift));
     }
 }
+// Shorten the camera boom at the first surface between the car and the eye.
+// A height lookup cannot distinguish the road from the ceiling of a tunnel.
+float unobstructed_chase_distance(const std::array<float,3>& car,float yaw,float pitch,float distance,
+                                  std::span<const RoadTriangle> surfaces) {
+    using Vec=std::array<double,3>;
+    const Vec origin{car[0],car[1]-30.,car[2]};
+    const Vec ray{std::sin(yaw)*std::cos(pitch),std::sin(pitch),-std::cos(yaw)*std::cos(pitch)};
+    const auto difference=[](Vec a,Vec b)->Vec {return {a[0]-b[0],a[1]-b[1],a[2]-b[2]};};
+    const auto cross=[](Vec a,Vec b)->Vec {return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};};
+    const auto dot=[](Vec a,Vec b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
+    const double end_x=origin[0]+ray[0]*(distance+40.),end_z=origin[2]+ray[2]*(distance+40.);
+    const auto [left,right]=std::minmax(origin[0],end_x);
+    const auto [back,front]=std::minmax(origin[2],end_z);
+    for(const auto& [a,b,c]:surfaces) {
+        if(std::max({a[0],b[0],c[0]})<left || std::min({a[0],b[0],c[0]})>right ||
+           std::max({a[2],b[2],c[2]})<back || std::min({a[2],b[2],c[2]})>front)continue;
+        const auto ab=difference(b,a),ac=difference(c,a),p=cross(ray,ac);
+        const auto det=dot(ab,p);
+        if(std::abs(det)<1.e-6)continue;
+        const auto offset=difference(origin,a),q=cross(offset,ab);
+        const auto u=dot(offset,p)/det,v=dot(ray,q)/det;
+        if(u<0 || v<0 || u+v>1)continue;
+        const auto hit=dot(ac,q)/det;
+        if(hit>0 && hit<distance+40.)distance=float(std::max(0.,hit-40.));
+    }
+    return distance;
+}
+
 void chase_camera(const Renderer& renderer,const RenderVehicle& vehicle,float yaw,std::span<const RoadTriangle> road,
                   srf::CourseId course) {
     // Let the exterior chase camera follow the simulated suspension through water and over bumps.
@@ -4098,6 +4170,8 @@ void chase_camera(const Renderer& renderer,const RenderVehicle& vehicle,float ya
                 eye=cockpit?std::array{0.f,-80.f,-2.f}:std::array{0.f,-63.f,65.f};
             if(vehicle.descriptor==srf::cargo_shell)
                 eye=cockpit?std::array{-18.f,-101.f,38.f}:std::array{0.f,-90.f,88.f};
+            if(vehicle.descriptor==srf::lunar_rover_shell)
+                eye=cockpit?std::array{-35.f,-61.f,-17.f}:n64::rover_bonnet_eye;
             auto mount=vehicle.position;
             for(unsigned axis=0;axis<3;++axis)for(unsigned local=0;local<3;++local)
                 mount[axis]+=eye[local]*vehicle.orientation[local*3+axis];
@@ -4118,9 +4192,14 @@ void chase_camera(const Renderer& renderer,const RenderVehicle& vehicle,float ya
             }
         }
         // Chase views need the same ramp clearance at the selected orbit and zoom.
-        if((course!=srf::CourseId::sky_ramp && course!=srf::CourseId::harbor_city) || race_camera.mounted() || race_camera.view==RaceCamera::isometric)return;
+        if((course!=srf::CourseId::sky_ramp && course!=srf::CourseId::harbor_city && course!=srf::CourseId::lunar_outpost) ||
+           race_camera.mounted() || race_camera.view==RaceCamera::isometric)return;
     }
     if(road.empty())return;
+    if(course==srf::CourseId::lunar_outpost) {
+        controls.distance=renderer.normalized_distance(unobstructed_chase_distance(chase,controls.yaw,controls.pitch,distance,road));
+        return;
+    }
     if(course==srf::CourseId::big_ravine){clear_cliff_camera(renderer,chase,yaw,road);return;}
     const float behind=distance*std::cos(controls.pitch);
     const float x=vehicle.position[0]+behind*std::sin(controls.yaw),z=vehicle.position[2]-behind*std::cos(controls.yaw);
@@ -4235,6 +4314,17 @@ std::wstring race_status(const srf::NativeRace& race,double simulation_hz,bool c
 #include "bonnet_drive.inc"
 #include "speed_finish_window.inc"
 
+static srf::PlayerCar parse_player_car(std::wstring_view id) {
+    using srf::PlayerCar;
+    if(id==L"4wd")return PlayerCar::four_wd;
+    if(id==L"coupe")return PlayerCar::coupe;
+    if(id==L"f-type")return PlayerCar::f_type;
+    if(id==L"kestrel" || id==L"hilly")return PlayerCar::kestrel;
+    if(id==L"cargo")return PlayerCar::cargo;
+    if(id==L"lunar-rover")return PlayerCar::lunar_rover;
+    throw std::invalid_argument("Supported cars: 4wd, coupe, f-type, kestrel (hilly), cargo, lunar-rover");
+}
+
 int wmain(int argc,wchar_t** argv) {
     bool launch_game=false,vr=false,native_vr_motion=false,n64_low_raster=false,classic_snes=false,validate=false;
     RaceLook look=RaceLook::classic;
@@ -4278,13 +4368,7 @@ int wmain(int argc,wchar_t** argv) {
             else if(arg==L"--lan-host" || arg==L"--lan-guest")lan_slot=arg==L"--lan-host"?0:1;
             else if(arg==L"--lan-seat" && i+1<argc)lan_slot=std::stoi(argv[++i]);
             else if((arg==L"--peer-car" || arg==L"--grid-car") && i+1<argc){
-                const std::wstring value=argv[++i];
-                if(value==L"4wd")other_car=srf::PlayerCar::four_wd;
-                else if(value==L"coupe")other_car=srf::PlayerCar::coupe;
-                else if(value==L"f-type")other_car=srf::PlayerCar::f_type;
-                else if(value==L"cargo")other_car=srf::PlayerCar::cargo;
-                else if(value==L"hilly" || value==L"kestrel")other_car=srf::PlayerCar::kestrel;
-                else throw std::invalid_argument("Unknown peer car");
+                other_car=parse_player_car(argv[++i]);
                 if(arg==L"--grid-car")lan_grid.push_back(other_car);
             }
             else if(arg==L"--race") controls.race=true;
@@ -4380,15 +4464,7 @@ int wmain(int argc,wchar_t** argv) {
                 const std::wstring value=argv[++i];
                 course=srf::parse_course(std::string(value.begin(),value.end()));
             }
-            else if(arg==L"--car" && i+1<argc) {
-                const std::wstring car=argv[++i];
-                if(car==L"4wd")player_car=srf::PlayerCar::four_wd;
-                else if(car==L"f-type")player_car=srf::PlayerCar::f_type;
-                else if(car==L"cargo")player_car=srf::PlayerCar::cargo;
-                else if(car==L"hilly" || car==L"kestrel")player_car=srf::PlayerCar::kestrel;
-                else if(car==L"coupe")player_car=srf::PlayerCar::coupe;
-                else throw std::runtime_error("Supported cars: 4wd, f-type, coupe");
-            }
+            else if(arg==L"--car" && i+1<argc)player_car=parse_player_car(argv[++i]);
             else if(arg==L"--borderless")borderless=true;
             else if(arg==L"--exclusive-fullscreen")controls.exclusive_fullscreen=true;
             else if(arg==L"--hide-race-hud")race_hud_visible=false;
@@ -4427,7 +4503,7 @@ int wmain(int argc,wchar_t** argv) {
             else if(arg==L"--width" && i+1<argc) controls.width=std::stoul(argv[++i]);
             else if(arg==L"--height" && i+1<argc) controls.height=std::stoul(argv[++i]);
             else if(arg==L"--validate-assets") validate=true;
-            else throw std::runtime_error("Usage: srf_preview --assets <models.srfmesh> [--world <world.srfworld>] [--game | --practice | --race] [--enhanced-physics] [--remastered [--upscaler off|bilinear|fsr1|dlss|fsr] [--upscaler-quality quality|balanced|performance] [--temporal-debug depth|motion] [--time-of-day 0..23] [--ray-traced-shadows [--shadow-rays 1|2|4]] [--ray-traced-reflections] [--ray-traced-indirect] [--material-roughness] [--car-clear-coat] [--high-detail-road] [--high-detail-scenery] [--wet-tire-spray] [--volumetric-lighting] [--msaa 0|2|4|8] [--weather preset] | --n64 [--n64-240p] [--classic-snes]] [--rom <original.sfc> --course easy-ride|aqua-tunnel|sunset-valley|night-owl|kings-forest|sea-breeze|white-land|night-cruise|lake-side|big-ravine|sky-ramp|harbor-city --car 4wd|coupe|f-type] [--borderless | --exclusive-fullscreen] [--validate-assets | --screenshot <new.png>] [--steps count --control native_word --trace new.jsonl] [--replay-input controls.csv] [--restart-check] [--simulation-hz 14] [--controller-config path] [--model index --descriptor address --yaw radians --pitch radians --zoom factor --width pixels --height pixels]");
+            else throw std::runtime_error("Usage: srf_preview --assets <models.srfmesh> [--world <world.srfworld>] [--game | --practice | --race] [--enhanced-physics] [--remastered [--upscaler off|bilinear|fsr1|dlss|fsr] [--upscaler-quality quality|balanced|performance] [--temporal-debug depth|motion] [--time-of-day 0..23] [--ray-traced-shadows [--shadow-rays 1|2|4]] [--ray-traced-reflections] [--ray-traced-indirect] [--material-roughness] [--car-clear-coat] [--high-detail-road] [--high-detail-scenery] [--wet-tire-spray] [--volumetric-lighting] [--msaa 0|2|4|8] [--weather preset] | --n64 [--n64-240p] [--classic-snes]] [--rom <original.sfc> --course <course-id> [--custom-content] --car 4wd|coupe|f-type|kestrel|cargo|lunar-rover] [--borderless | --exclusive-fullscreen] [--validate-assets | --screenshot <new.png>] [--steps count --control native_word --trace new.jsonl] [--replay-input controls.csv] [--restart-check] [--simulation-hz 14] [--controller-config path] [--model index --descriptor address --yaw radians --pitch radians --zoom factor --width pixels --height pixels]");
         }
         // Validation and screenshots use offscreen surfaces regardless of the
         // caller's desktop window preference, including borderless mode.
@@ -4780,7 +4856,7 @@ int wmain(int argc,wchar_t** argv) {
         std::optional<DriftTrails> drift_trails;
         if(graphics.drift_effects)drift_trails.emplace(world,course,race->bridge_poses());
         std::optional<WetTireSpray> spray;
-        if(graphics.wet_tire_spray && (graphics.weather.rain>0 || course==srf::CourseId::big_ravine))spray.emplace();
+        if(graphics.wet_tire_spray && course!=srf::CourseId::lunar_outpost && (graphics.weather.rain>0 || course==srf::CourseId::big_ravine))spray.emplace();
         const auto step_race=[&](std::uint16_t input,std::optional<std::int16_t> steering=std::nullopt,
                                  std::optional<std::uint8_t> locked_grid_ticks=std::nullopt,
                                  std::array<srf::Vehicle,4>* halfway=nullptr) {

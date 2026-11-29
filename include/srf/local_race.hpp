@@ -10,7 +10,7 @@ struct LocalCourse { unsigned index; std::wstring_view name; };
 inline constexpr std::array battle_courses{
     LocalCourse{16,L"Cotton Farm"},LocalCourse{17,L"Toxic Desert"},
     LocalCourse{18,L"Marine Pipe"},LocalCourse{19,L"Port Arena"}};
-inline constexpr std::array lan_courses{LocalCourse{0,L"Easy Ride"},LocalCourse{1,L"Aqua Tunnel"},LocalCourse{2,L"Sunset Valley"},LocalCourse{3,L"Night Owl"},LocalCourse{4,L"King's Forest"},LocalCourse{5,L"Sea Breeze"},LocalCourse{6,L"White Land"},LocalCourse{7,L"Night Cruise"},LocalCourse{8,L"Lake Side"},LocalCourse{9,L"Big Ravine"},LocalCourse{10,L"Sky Ramp"},LocalCourse{11,L"Harbor City"},LocalCourse{12,L"Ember Mesa"},LocalCourse{13,L"Kasumi Inner Loop"}};
+inline constexpr std::array lan_courses{LocalCourse{0,L"Easy Ride"},LocalCourse{1,L"Aqua Tunnel"},LocalCourse{2,L"Sunset Valley"},LocalCourse{3,L"Night Owl"},LocalCourse{4,L"King's Forest"},LocalCourse{5,L"Sea Breeze"},LocalCourse{6,L"White Land"},LocalCourse{7,L"Night Cruise"},LocalCourse{8,L"Lake Side"},LocalCourse{9,L"Big Ravine"},LocalCourse{10,L"Sky Ramp"},LocalCourse{11,L"Harbor City"},LocalCourse{12,L"Ember Mesa"},LocalCourse{13,L"Kasumi Inner Loop"},LocalCourse{14,L"Lunar Outpost"}};
 constexpr bool supports_lan_course(unsigned index) { return index < lan_courses.size(); }
 inline constexpr LocalCourse practice_course{27,L"Test Run"};
 

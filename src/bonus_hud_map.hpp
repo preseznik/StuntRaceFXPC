@@ -29,7 +29,7 @@ public:
         :CourseHudMap(rom,static_cast<unsigned>(asset_course(course)),palette_offset) {
         if(!custom_course(course))return;
         custom=true;
-        const auto scene=course==kasumi_loop.id?kasumi_scene():mesa_scene();
+        const auto scene=extract_course_scene(rom,course);
         for(unsigned i=0;i<scene.points.size();++i) {
             const auto a=scene.points[i].position,b=scene.points[(i+1)%scene.points.size()].position;
             for(int t=0;t<=16;++t) {

@@ -4,6 +4,7 @@
 #include "srf/stunt_course.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace srf {
@@ -177,7 +178,60 @@ static CourseBackdrop extract_indexed_backdrop(const Rom& rom,unsigned index,Cou
     return result;
 }
 
+static CourseBackdrop lunar_backdrop() {
+    CourseBackdrop sky;
+    constexpr int width=CourseBackdrop::width, height=CourseBackdrop::height;
+    constexpr auto rgb=[](int r,int g,int b){return std::uint16_t(r|(g<<5)|(b<<10));};
+    sky.palettes[0]={0,0,rgb(5,6,8),rgb(9,10,12),rgb(13,14,15),rgb(21,23,25),
+        rgb(29,30,31),rgb(4,5,9),rgb(3,8,18),rgb(5,13,24),rgb(13,18,12),rgb(24,27,30)};
+    sky.palettes[1]=sky.palettes[0];
+    // Beyond the bottom of the panorama the backdrop sampler returns the scanline gradient.
+    for(auto& gradient:sky.gradients)std::fill(gradient.begin()+height+32,gradient.end(),sky.palettes[0][3]);
+    auto& pixels=sky.indices[0];
+    pixels.assign(width*height,1);
+    std::uint32_t stars=0x19690720;
+    for(int i=0;i<480;++i) {
+        stars=1664525u*stars+1013904223u;
+        const int x=(stars>>8)%width, y=(stars>>18)%210;
+        pixels[y*width+x]=i%7==0?6:5;
+    }
+    // Atlantic-facing Earth above the first straight. A small indexed map
+    // keeps the continents and cloud banks legible at the original resolution.
+    constexpr int radius=10;
+    constexpr std::array<std::string_view,21> earth{
+        ".....................","........##.#.........","....###~~~##..##.....",
+        "...#~~###.#~~~#.##...","...~~#####..~~###.##.","..######.#....###.##.",
+        "..#####~~~~~.######..","....#~~~#..~~.######.","...~~##.##..########.",
+        "......#.....#######..","..~~...##.~~.####~~~.","...~~...~~#...#~~~#..",
+        ".....~~~#####..###...","........####...##....",".........###...#.....",
+        "....~~...##..~~~.....","......~~~##.~~.......",".........#...........",
+        "........~~~~~........","..........~~~~.......","....................."};
+    for(int y=-radius;y<=radius;++y)for(int x=-radius;x<=radius;++x) {
+        const int depth=radius*radius-x*x-y*y;
+        if(depth<0)continue;
+        const auto z=std::sqrt(double(depth));
+        const auto light=z-.82*x-.42*y;
+        const char terrain=earth[y+radius][x+radius];
+        pixels[(195+y)*width+71+x]=light<0?7:terrain=='~'?11:terrain=='#'?10:light<5?8:9;
+    }
+    // Interpolate a repeating, faceted rim across the panorama seam.
+    constexpr std::array<int,32> ridge{212,206,210,200,211,214,204,201,210,214,207,212,203,198,209,212,
+        214,205,211,215,208,201,205,212,210,199,206,214,212,203,209,215};
+    for(int x=0;x<width;++x) {
+        const int edge=x/32, local=x%32;
+        const int horizon=(ridge[edge]*(32-local)+ridge[(edge+1)%ridge.size()]*local)/32;
+        for(int y=horizon;y<height;++y) {
+            const bool sunward=ridge[edge]<ridge[(edge+1)%ridge.size()];
+            const int facet_depth=std::min(local,32-local)/2;
+            pixels[y*width+x]=y>219?3:(sunward && y-horizon<facet_depth?4:2);
+        }
+    }
+    sky.indices[1]=pixels;
+    return sky;
+}
+
 CourseBackdrop extract_course_backdrop(const Rom& rom,CourseId course) {
+    if(course==CourseId::lunar_outpost)return lunar_backdrop();
     const auto index=static_cast<unsigned>(course_definition(asset_course(course)).id);
     if(course==CourseId::easy_ride)return {};
     auto sky=extract_indexed_backdrop(rom,index,course);

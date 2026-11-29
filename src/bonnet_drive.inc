@@ -7,8 +7,9 @@ void bonnet_camera(const Renderer& renderer,const RenderVehicle& vehicle,float y
     const bool coupe=vehicle.descriptor==n64::coupe_player_shell || vehicle.descriptor==srf::kestrel_shell;
     const bool f_type=vehicle.descriptor==n64::f_type_player_shell;
     const bool van=vehicle.descriptor==srf::cargo_shell;
-    const float eye_height=van?142.f:coupe?78.f:f_type?66.f:114.f;
-    const float forward=van?88.f:coupe?41.f:f_type?65.f:51.f;
+    const bool rover=vehicle.descriptor==srf::lunar_rover_shell;
+    const float eye_height=rover?-n64::rover_bonnet_eye[1]:van?142.f:coupe?78.f:f_type?66.f:114.f;
+    const float forward=rover?n64::rover_bonnet_eye[2]:van?88.f:coupe?41.f:f_type?65.f:51.f;
     auto mount=vehicle.position;
     for(unsigned axis=0;axis<3;++axis)
         mount[axis]+=-eye_height*vehicle.orientation[3+axis]+forward*vehicle.orientation[6+axis];

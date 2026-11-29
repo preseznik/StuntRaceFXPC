@@ -17,7 +17,7 @@ LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar
     :scene_(supports_lan_course(course.index)?extract_course_scene(rom,static_cast<CourseId>(course.index)):read_local_scene(rom,course.index)),route_(extract_route(scene_)),shapes_(extract_collision(rom,scene_,physics==DrivingPhysics::enhanced?&walls_:nullptr)),
      opponents_(extract_opponent_tuning(rom)),count_(course.index==practice_course.index?1:2+unsigned(extra.size())),cpu_(cpu && count_==2),lan_(supports_lan_course(course.index)),physics_(physics) {
     if(count_>max_lan_drivers || (!lan_ && !extra.empty()))throw std::invalid_argument("Invalid local grid size");
-    if(physics==DrivingPhysics::enhanced)add_visible_course_walls(walls_,rom,scene_);
+    if(physics==DrivingPhysics::enhanced || scene_.authored==CourseId::lunar_outpost)add_visible_course_walls(walls_,rom,scene_);
     grid_.resize(count_);
     ravine_=course.index==static_cast<unsigned>(CourseId::big_ravine);
     if(course.index==static_cast<unsigned>(CourseId::kings_forest) || course.index==static_cast<unsigned>(CourseId::lake_side) || ravine_){
@@ -84,13 +84,11 @@ LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar
         const RacePosition start{std::int16_t(spawn.position.x),std::int16_t(spawn.position.y-(ai?480:160)),std::int16_t(spawn.position.z)};
         const auto color=rom.bytes()[Rom::lorom_offset(0x03b7b1)+type]&3;
         grid_[i]=create_vehicle(rom.bytes(),definition,start,spawn.orientation<<8,ai?4:1,color,scene_.surface_flags);
-        grid_[i].custom_shell=car==PlayerCar::cargo?cargo_shell:car==PlayerCar::kestrel?kestrel_shell:0;
         auto& b=grid_[i].body;
         if(ai){b.word(0x64)|=8;b.word(0x40)|=0x0200;}
         else b.word(0x1c)|=8;
         tuning_[i]=extract_vehicle_tuning(rom.bytes(),b.word(0x6e));
-        if(grid_[i].custom_shell==kestrel_shell)tune_kestrel(tuning_[i]);
-        if(grid_[i].custom_shell==cargo_shell)tune_cargo(tuning_[i]);
+        configure_custom_car(car,grid_[i],tuning_[i]);
         wheels_[i]=extract_wheel_contact_tuning(rom,tuning_[i].contact_parameters);
     }
     if(course.index==static_cast<unsigned>(CourseId::sea_breeze))spray_.emplace(rom,grid_);
@@ -279,6 +277,7 @@ void LocalRace::step(const std::array<std::uint16_t,max_lan_drivers>& buttons,co
         refresh_vehicle_contact_candidates(car,shapes_,contacts);
         VehicleStepEnvironment env{};
         env.physics=physics_;
+        env.lunar_gravity=scene_.authored==CourseId::lunar_outpost;
         env.drift_held=!computer_[i] && (buttons[i]&drift_button);
         env.walls=walls_;
         env.course_shapes=shapes_;

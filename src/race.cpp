@@ -11,6 +11,7 @@ RaceClockTuning extract_easy_ride_clock(const Rom& rom) {
     return extract_course_clock(rom,CourseId::easy_ride);
 }
 RaceClockTuning extract_course_clock(const Rom& rom, CourseId id,std::uint16_t vehicle_definition) {
+    if(id==CourseId::lunar_outpost)return {99,{80,80},0,extract_easy_ride_clock(rom).units_per_tick};
     if(custom_course(id))return {90,{40,40},0,extract_easy_ride_clock(rom).units_per_tick};
     const auto decimal=[](std::uint16_t packed) {
         unsigned result=0,multiplier=1;
@@ -670,9 +671,10 @@ WheelContactWork update_wheel_contact(VehicleState& body, VehicleState& wheel,
     };
     bool fallback = !candidate;
     std::optional<MesaSurface> mesa;
-    if (candidate && (candidate->descriptor_address==mesa_road || candidate->descriptor_address==city_road)) {
+    const unsigned count=candidate?authored_road_sections(candidate->descriptor_address):0;
+    if (count) {
         const RacePosition p{wrap(wheel.word(0x1e)),wrap(wheel.word(0x20)),wrap(wheel.word(0x22))};
-        const unsigned i=candidate->command_offset-1, count=candidate->descriptor_address==mesa_road?ember_mesa.route_points:kasumi_loop.route_points;
+        const unsigned i=candidate->command_offset-1;
         mesa=custom_surface(candidate->descriptor_address,i,p);
         // The contact list is refreshed once per phase, before both substeps.
         if(!mesa)mesa=custom_surface(candidate->descriptor_address,(i+1)%count,p);
@@ -754,7 +756,7 @@ void refresh_vehicle_contact_candidates(const Vehicle& vehicle,
                 !collision_bounds_overlap(p, extents, shape.position, shape.extents)) continue;
             // Adjacent mesa strips have overlapping boxes at bends. Only the
             // strip containing this wheel may select the pavement material.
-            if ((shape.descriptor_address==mesa_road || shape.descriptor_address==city_road) && !custom_surface(shape.descriptor_address,shape.command_offset-1,p)) continue;
+            if (authored_road_sections(shape.descriptor_address) && !custom_surface(shape.descriptor_address,shape.command_offset-1,p)) continue;
             overlaps.push_back(shape.command_offset);
         }
         update_contact_candidates(candidates[i], overlaps);

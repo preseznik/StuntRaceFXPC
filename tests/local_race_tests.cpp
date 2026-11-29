@@ -1,4 +1,6 @@
 #include "srf/local_race.hpp"
+#include "srf/custom_content.hpp"
+#include "srf/custom_content.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -223,7 +225,7 @@ void check_drift(const srf::Rom& rom) {
                 side_speed(slide)>side_speed(ordinary)+80 && std::int16_t(slide.body.word(0x4a))>70,
                 "Drift failed to sustain a moving, directional slide");
     }
-    for(auto model:{PlayerCar::four_wd,PlayerCar::coupe,PlayerCar::f_type,PlayerCar::kestrel,PlayerCar::cargo}) {
+    for(auto model:{PlayerCar::four_wd,PlayerCar::coupe,PlayerCar::f_type,PlayerCar::kestrel,PlayerCar::cargo,PlayerCar::lunar_rover}) {
         NativeRace race(rom,model,CourseId::easy_ride,{},{},DrivingPhysics::enhanced);
         const auto turn=[&](bool countersteer) {
             race.reset();
@@ -247,6 +249,16 @@ void check_drift(const srf::Rom& rom) {
     require(lan.car(1).drift_direction==1,"Held drift failed to change direction");
     for(unsigned i=0;i<4;++i)lan.step({0,0x10});
     require(!lan.car(1).drift_ticks,"Released drift did not regain grip");
+}
+
+void check_lunar_rover_guest(const srf::Rom& rom) {
+    using namespace srf;
+    LocalRace race(rom,lan_courses[unsigned(CourseId::lunar_outpost)],PlayerCar::four_wd,PlayerCar::lunar_rover,false);
+    require(race.car(0).custom_shell==0 && race.car(1).custom_shell==lunar_rover_shell &&
+            race.car(0).body.word(0x66)==race.car(1).body.word(0x66),"LAN assigned the wrong rover shell or chassis");
+    for(unsigned i=0;i<36;++i)race.step({0,0x10});
+    require(std::int16_t(race.car(1).body.word(0x4a))>100 && std::int16_t(race.car(0).body.word(0x4a))<10,
+            "LAN rover did not drive independently of the host");
 }
 
 void check_drift_boost(const srf::Rom& rom) {
@@ -308,6 +320,63 @@ void check_drift_boost(const srf::Rom& rom) {
     require(guest_exit(true)-guest_exit(false)>=36,"LAN guest drift release");
 }
 
+void check_lunar_boost_runout(const srf::Rom& rom) {
+    using namespace srf;
+    const auto scene=lunar_scene();
+    const auto shapes=custom_collision(scene);
+    const auto opponents=extract_opponent_tuning(rom);
+    const auto f_type=rom.u16(Rom::lorom_offset(0x03b6f1)+2*unsigned(PlayerCar::f_type));
+    for(auto physics:{DrivingPhysics::original,DrivingPhysics::enhanced})for(unsigned center:{16u,104u}) {
+        const auto p=scene.points[center].position;
+        const int direction=scene.points[center+1].position.z>p.z?1:-1;
+        const int near_lip=direction*(scene.points[center-2].position.z-p.z);
+        const int far_lip=direction*(scene.points[center+2].position.z-p.z);
+        unsigned end=center;
+        while(end+1<scene.points.size() && scene.points[end+1].position.x==p.x)++end;
+        const int runout=direction*(scene.points[end].position.z-p.z);
+        auto car=create_vehicle(rom.bytes(),f_type,{std::int16_t(p.x),-160,std::int16_t(p.z-direction*8700)},
+                                direction>0?0:0x8000,1,0,scene.surface_flags);
+        const auto tuning=extract_vehicle_tuning(rom.bytes(),car.body.word(0x6e));
+        const auto wheels=extract_wheel_contact_tuning(rom,tuning.contact_parameters);
+        car.body.word(0x1c)|=8;
+        VehicleDriveContext drive{};
+        drive.boost_options=scene.surface_flags;
+        VehicleStepEnvironment env{};
+        env.physics=physics;env.lunar_gravity=true;env.course_shapes=shapes;
+        VehicleContactCandidates contacts{};
+        bool cleared=false;
+        unsigned grounded=0;
+        for(unsigned phase=0;phase<200 && grounded<4;++phase) {
+            // Settle the suspension first, then enter the real takeoff grade at full boost.
+            if(phase==60) {
+                car.body.word(0x32)=std::uint16_t(direction*560*8);
+                car.body.word(0x4a)=560;car.body.word(0x4e)=6;
+                for(auto& wheel:car.wheels)wheel.word(0x32)=car.body.word(0x32);
+            }
+            car.body.word(0x42)=phase<60?0:0x410;
+            drive.update_phase=phase;
+            refresh_vehicle_contact_candidates(car,shapes,contacts);
+            for(unsigned w=0;w<contacts.size();++w)
+                env.wheel_candidates[w]=contacts[w].empty()?nullptr:&shapes.at(contacts[w].front()-1);
+            for(unsigned half:{0u,1u}) {
+                drive.damage_mode=half;
+                update_player_vehicle(car,tuning,wheels,opponents,drive,env);
+            }
+            const auto& body=car.body;
+            const int along=direction*(std::int16_t(body.word(0x22))-p.z);
+            if(along>near_lip+450 && along<far_lip) {
+                require(body.word(0x44)==4 && body.word(0x4a)>=540,"Boosted F-Type failed to clear the lunar crater");
+                cleared=true;
+            }
+            if(cleared && along>=far_lip) {
+                require(runout-along>=4500,"Boosted F-Type used up its straight before settling");
+                grounded=body.word(0x44)==0?grounded+1:0;
+            }
+        }
+        require(cleared && grounded==4,"Boosted F-Type failed to settle beyond the far rim");
+    }
+}
+
 void check_enhanced_physics(const srf::Rom& rom) {
     using namespace srf;
     auto measure=[&](DrivingPhysics physics) {
@@ -361,6 +430,26 @@ void check_enhanced_physics(const srf::Rom& rom) {
     require(std::int16_t(jumping.body.word(0x30))>0 && std::abs(std::int16_t(jumping.body.word(0x36)))<600,
             "Jump did not descend with damped pitch");
 
+    for(const auto physics:{DrivingPhysics::original,DrivingPhysics::enhanced}) {
+        auto lunar_car=create_4wd(rom.bytes(),{0,-800,0});
+        lunar_car.body.word(0x1c)|=8;
+        lunar_car.body.word(0x30)=std::uint16_t(-600);
+        lunar_car.body.word(0x32)=1800;
+        VehicleStepEnvironment moon{};
+        moon.physics=physics;
+        moon.lunar_gravity=true;
+        VehicleDriveContext drive{};
+        for(int step=1;step<=60;++step) {
+            update_player_vehicle(lunar_car,tune,wheels,opponent,drive,moon);
+            require(lunar_car.body.word(0x44)==4 &&
+                    std::int16_t(lunar_car.body.word(0x30))==-600+20*step,
+                    "Lunar free fall lost acceleration across the coasting apex");
+        }
+        for(int step=0;step<70 && lunar_car.body.word(0x44)==4;++step)
+            update_player_vehicle(lunar_car,tune,wheels,opponent,drive,moon);
+        require(lunar_car.body.word(0x44)<4,"Lunar jump never regained wheel contact");
+    }
+
     LocalRace ground(rom,practice_course,PlayerCar::four_wd,PlayerCar::four_wd,false);
     for(int i=0;i<28;++i)ground.step({});
     auto touchdown=[&](DrivingPhysics physics) {
@@ -394,7 +483,9 @@ int wmain(){
         check(rom,srf::practice_course);
         check(rom,srf::practice_course,srf::DrivingPhysics::enhanced);
         check_enhanced_physics(rom);
+        check_lunar_boost_runout(rom);
         check_drift(rom);
+        check_lunar_rover_guest(rom);
         check_drift_boost(rom);
         check_racer_contacts(rom);
         check_walls(rom);

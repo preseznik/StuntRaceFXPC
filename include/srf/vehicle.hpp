@@ -116,6 +116,7 @@ struct VehicleStepEnvironment {
     bool drift_held{};
     std::span<const CourseWall> walls{};
     std::span<const CollisionShape> course_shapes{};
+    bool lunar_gravity{};
 };
 struct VehicleStepResult {
     VehicleForces forces;
@@ -166,5 +167,6 @@ void vehicle_drivetrain(VehicleState&, const VehicleTuning&, const VehicleDriveC
 void integrate_vehicle_pose(VehicleState&, bool include_angles = true);
 // Original04:B6C1..B98F. Contact routines must already have populated force words.
 void integrate_vehicle_velocity(VehicleState&, VehicleForces&, const std::array<std::uint16_t, 9>& orientation,
-                                 bool advance_timing = true, bool advance_motion_rules = true);
+                                 bool advance_timing = true, bool advance_motion_rules = true,
+                                 bool lunar_gravity = false);
 }

@@ -1,4 +1,5 @@
 #include "srf/custom_content.hpp"
+#include "srf/native_race.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -96,15 +97,18 @@ bool raised(const Section& row) {
 WorldModel model(std::uint16_t id) {
     WorldModel m{};m.descriptor_address=id;m.frames.emplace_back();return m;
 }
-void quad(WorldModel& mesh,Vertex a,Vertex b,Vertex c,Vertex d,std::uint8_t color) {
-    auto& vertices=mesh.frames.front();
-    const auto n=std::uint32_t(vertices.size());
-    vertices.insert(vertices.end(),{a,b,c,d});
+std::array<std::uint8_t,6> face_attributes(Vertex a,Vertex b,Vertex c,std::uint8_t color) {
     const double ux=b.x-a.x,uy=b.y-a.y,uz=b.z-a.z,vx=c.x-a.x,vy=c.y-a.y,vz=c.z-a.z;
     const double x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx;
     const double length=std::max(1.,std::hypot(x,y,z));
     const auto normal=[&](double v){return std::uint8_t(int(std::lround(127*v/length)));};
-    mesh.primitives.push_back({{n,n+1,n+2,n+3},{0,0,color,normal(x),normal(y),normal(z)}});
+    return {0,0,color,normal(x),normal(y),normal(z)};
+}
+void quad(WorldModel& mesh,Vertex a,Vertex b,Vertex c,Vertex d,std::uint8_t color) {
+    auto& vertices=mesh.frames.front();
+    const auto n=std::uint32_t(vertices.size());
+    vertices.insert(vertices.end(),{a,b,c,d});
+    mesh.primitives.push_back({{n,n+1,n+2,n+3},face_attributes(a,b,c,color)});
 }
 using Ring=std::array<Vertex,4>;
 Ring ring(int x,int y,int z,int w,int l) {
@@ -116,7 +120,7 @@ void band(WorldModel& mesh,const Ring& base,const Ring& top,std::uint8_t color) 
 void cap(WorldModel& mesh,const Ring& r,std::uint8_t color){quad(mesh,r[0],r[1],r[2],r[3],color);}
 // Fill the plain in horizontal slabs between the inside and outside edges of
 // the circuit. Sand and pavement meet at their boundary even at grazing angles.
-void desert_floor(WorldModel& land,const Scene& scene) {
+void fill_plain(WorldModel& land,const Scene& scene,Section (*section)(const Scene&,unsigned),std::uint8_t material) {
     constexpr int extent=36000;
     struct Edge { Vertex a,b; double x(int z) const {
         return a.x+double(z-a.z)*(b.x-a.x)/(b.z-a.z);
@@ -124,7 +128,7 @@ void desert_floor(WorldModel& land,const Scene& scene) {
     std::vector<Edge> edges;
     std::vector<int> levels{-extent,extent};
     for(unsigned i=0;i<scene.points.size();++i) {
-        const auto a=cross_section(scene,i),b=cross_section(scene,(i+1)%scene.points.size());
+        const auto a=section(scene,i),b=section(scene,(i+1)%scene.points.size());
         for(unsigned k:{0u,unsigned(a.size()-1)}) {
             levels.push_back(a[k].z);
             if(a[k].z!=b[k].z)edges.push_back({a[k],b[k]});
@@ -141,7 +145,7 @@ void desert_floor(WorldModel& land,const Scene& scene) {
         for(unsigned j=1;j<cuts.size();j+=2) {
             auto left=cuts[j-1],right=cuts[j];
             quad(land,{left[0],surface,lo},{right[0],surface,lo},
-                      {right[1],surface,hi},{left[1],surface,hi},8);
+                      {right[1],surface,hi},{left[1],surface,hi},material);
         }
     }
 }
@@ -397,6 +401,9 @@ Vertex pumping_station(WorldModel& land,const Scene& scene) {
 }
 
 #include "custom_city.inc"
+#include "lunar_scenery.inc"
+#include "custom_lunar.inc"
+#include "lunar_rover.inc"
 
 WorldModel kestrel() {
     auto m=model(kestrel_shell);
@@ -416,7 +423,7 @@ WorldModel kestrel() {
     return m;
 }
 }
-void tune_kestrel(VehicleTuning& tuning) {
+static void tune_kestrel(VehicleTuning& tuning) {
     // A shorter launch pull for the light sprint chassis. Byte zero is the
     // speed-to-bucket scale; the sixteen following bytes are torque samples.
     for(unsigned gear:{1U,2U})for(unsigned sample=1;sample<=16;++sample) {
@@ -425,20 +432,25 @@ void tune_kestrel(VehicleTuning& tuning) {
     }
 }
 template<std::size_t N>
-static Scene loop_scene(const std::array<Point,N>& route,CourseId course) {
+static Scene loop_scene(const std::array<Point,N>& route,CourseId course,int (*grade)(int),int grid_offset) {
     Scene scene{};scene.authored=course;scene.surface_flags=0x108;
     for(unsigned i=0;i<route.size();++i)for(int t=0;t<samples;++t) {
         auto coord=[&](int axis){return cubic(route[(i+route.size()-1)%route.size()][axis],
             route[i][axis],route[(i+1)%route.size()][axis],route[(i+2)%route.size()][axis],t);};
         const int section=int(scene.points.size());
-        scene.points.push_back({std::uint32_t(section*8),{coord(0),course==kasumi_loop.id?city_grade(section):wash_depth(section)-rim_height(section),coord(1)},605});
+        scene.points.push_back({std::uint32_t(section*8),{coord(0),grade(section),coord(1)},605});
     }
     for(unsigned i=0;i<4;++i)
-        scene.grid[i]=GridSlot{{route[0][0]+(i%2?1:-1)*(course==kasumi_loop.id?560:780),course==kasumi_loop.id?deck_y:surface,1400-int(i)*1000},0};
+        scene.grid[i]=GridSlot{{route[0][0]+(i%2?1:-1)*grid_offset,grade(0),route[0][1]+1400-int(i)*1000},0};
     return scene;
 }
-Scene mesa_scene() {return loop_scene(rim,ember_mesa.id);}
-Scene kasumi_scene() {return loop_scene(city_route,kasumi_loop.id);}
+Scene mesa_scene() {return loop_scene(rim,ember_mesa.id,[](int i){return wash_depth(i)-rim_height(i);},780);}
+Scene kasumi_scene() {return loop_scene(city_route,kasumi_loop.id,city_grade,560);}
+Scene lunar_scene() {return loop_scene(lunar_route,lunar_outpost.id,lunar_route_grade,650);}
+std::span<const Vertex> lunar_tunnel_lamps() {
+    static const auto lamps=tunnel_lamps(lunar_scene());
+    return lamps;
+}
 std::span<const Vertex> kasumi_lamps() {
     static const auto bulbs=[] {
         const auto scene=kasumi_scene();
@@ -492,13 +504,15 @@ void resolve_kasumi_wall(VehicleState& body,RacePosition previous,const std::arr
     }
 }
 void add_custom_course_walls(std::vector<CourseWall>& walls,const Scene& scene) {
-    if(scene.authored==kasumi_loop.id) {
+    if(scene.authored==lunar_outpost.id) {
+        add_lunar_tunnel_walls(walls,scene);
+    } else if(scene.authored==kasumi_loop.id) {
         for(unsigned i=0;i<scene.points.size();++i) {
             const auto a=city_section(scene,i),b=city_section(scene,(i+1)%scene.points.size());
             for(auto [foot,top]:{std::pair{2,1},std::pair{7,8}})
                 walls.push_back({a[foot],b[foot],a[top].y,b[top].y});
         }
-    } else {
+    } else if(scene.authored==ember_mesa.id) {
         constexpr int rail=-width-235;
         for(unsigned i=21;i<26;++i) {
             const auto a=side(scene,i,rail,130),b=side(scene,i+1,rail,130);
@@ -506,19 +520,42 @@ void add_custom_course_walls(std::vector<CourseWall>& walls,const Scene& scene) 
         }
     }
 }
-void tune_cargo(VehicleTuning& tuning) {
+static void tune_cargo(VehicleTuning& tuning) {
     for(unsigned gear:{1U,2U,3U})for(unsigned n=1;n<=16;++n) {
         auto& torque=tuning.gear_curves[gear][n];
         torque=std::uint8_t(std::min(255u,unsigned(torque)*(gear==1?17:14)/16));
     }
 }
+void configure_custom_car(PlayerCar car,Vehicle& vehicle,VehicleTuning& tuning) {
+    switch(car) {
+    case PlayerCar::kestrel:
+        vehicle.custom_shell=kestrel_shell;
+        tune_kestrel(tuning);
+        break;
+    case PlayerCar::cargo:
+        vehicle.custom_shell=cargo_shell;
+        tune_cargo(tuning);
+        break;
+    case PlayerCar::lunar_rover:
+        vehicle.custom_shell=lunar_rover_shell;
+        // Byte zero sets the speed scale. Positive drivetrain samples fit a signed byte.
+        for(unsigned gear:{1U,2U}) {
+            const unsigned eighths=gear==1?10:9;
+            for(auto& torque:std::span(tuning.gear_curves[gear]).subspan(1))
+                torque=std::uint8_t(std::min(127u,(unsigned(torque)*eighths+4)/8));
+        }
+        break;
+    default: break;
+    }
+}
 std::vector<CollisionShape> custom_collision(const Scene& scene) {
     std::vector<CollisionShape> shapes;
+    const bool lunar=scene.authored==lunar_outpost.id;
+    const auto section=lunar?lunar_section:(scene.authored==kasumi_loop.id?city_section:cross_section);
     for(unsigned i=0;i<scene.points.size();++i) {
         const auto j=(i+1)%scene.points.size();
-        const auto section=scene.authored==kasumi_loop.id?city_section:cross_section;
         const auto from=section(scene,i),to=section(scene,j);
-        const bool slopes=raised(from) || raised(to);
+        const bool slopes=lunar || raised(from) || raised(to);
         const unsigned first=slopes?0:1,last=unsigned(from.size()-1)-first;
         const Ring road{from[first],from[last],to[last],to[first]};
         auto a=scene.points[i].position,b=scene.points[j].position;
@@ -526,7 +563,7 @@ std::vector<CollisionShape> custom_collision(const Scene& scene) {
         CollisionShape shape{};shape.command_offset=i+1;shape.position={std::int16_t(x),surface,std::int16_t(z)};
         // Broadphase around the whole earthwork. Precise wheel support uses
         // the same triangles as the visible road, shoulder and fill slope.
-        shape.descriptor_address=scene.authored==kasumi_loop.id?city_road:mesa_road;
+        shape.descriptor_address=lunar?lunar_road:(scene.authored==kasumi_loop.id?city_road:mesa_road);
         shape.extents[1]=3600;shape.object_flags=0x181|0x40;
         for(unsigned k=0;k<4;++k) {
             const auto p=road[k],q=road[(k+1)%4];
@@ -548,10 +585,11 @@ std::optional<MesaSurface> custom_surface(unsigned descriptor,unsigned section,R
     };
     static const auto mesa_rows=cache(mesa_scene(),cross_section);
     static const auto city_rows=cache(kasumi_scene(),city_section);
-    const auto& rows=descriptor==city_road?city_rows:mesa_rows;
+    static const auto lunar_rows=cache(lunar_scene(),lunar_section);
+    const auto& rows=descriptor==lunar_road?lunar_rows:(descriptor==city_road?city_rows:mesa_rows);
     const auto& from=rows.at(section);
     const auto& to=rows[(section+1)%rows.size()];
-    const unsigned first=descriptor==city_road?2:(raised(from) || raised(to)?0:1);
+    const unsigned first=descriptor==city_road?2:(descriptor==lunar_road || raised(from) || raised(to)?0:1);
     for(unsigned k=first;k+1<from.size()-first;++k) {
         const Vertex a=from[k],c=to[k+1];
         for(const auto b:{from[k+1],to[k]}) {
@@ -576,6 +614,8 @@ std::optional<MesaSurface> custom_surface(unsigned descriptor,unsigned section,R
 }
 void add_custom_models(World& world,CourseId course) {
     world.models.push_back(kestrel());world.models.push_back(cargo_van());
+    world.models.push_back(lunar_rover());
+    if(course==lunar_outpost.id){lunar_world(world);return;}
     if(course==kasumi_loop.id){city_world(world);return;}
     if(course!=CourseId::ember_mesa)return;
     const auto scene=mesa_scene();
@@ -627,7 +667,7 @@ void add_custom_models(World& world,CourseId course) {
             if(k>0 && k+1<foot.size())quad(land,top[0],top[k],top[j],top[j],8);
         }
     }
-    desert_floor(land,scene);
+    fill_plain(land,scene,cross_section,8);
     start_area(land);
     const auto hub=pumping_station(land,scene);
     world.models.push_back(pump_wheel());

@@ -54,7 +54,7 @@ $replayNames = foreach ($course in @('easy_ride', 'aqua_tunnel', 'sunset_valley'
                                      'white_land', 'night_cruise', 'lake_side', 'big_ravine', 'sky_ramp', 'harbor_city')) {
     foreach ($driver in @('clean', 'coupe', 'f_type')) { "${course}_${driver}_inputs.csv" }
 }
-foreach ($name in ($replayNames + 'ember_mesa_kestrel_inputs.csv' + 'kasumi_loop_cargo_inputs.csv')) {
+foreach ($name in ($replayNames + 'ember_mesa_kestrel_inputs.csv' + 'kasumi_loop_cargo_inputs.csv' + 'lunar_outpost_4wd_inputs.csv')) {
     Copy-Item -LiteralPath (Join-Path $root "tests/fixtures/$name") -Destination $replays.FullName
 }
 

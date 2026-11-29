@@ -18,6 +18,8 @@ Use **WASD** or the arrow keys to drive, **Space** to boost, and **P** to pause.
 
 Custom courses and vehicles are enabled by default for Quick Race and LAN. You can turn them off in **Settings → Content**.
 
+Choose **Lunar Outpost** under **Custom add-ons** in Quick Race to drive its low-gravity jumps and underground tunnel. The **Lunar Rover** appears in the custom vehicle section.
+
 The portable launcher checks for stable GitHub releases at startup. Use **Settings → Game files → Check for updates** to check manually. Accept the download to install a verified copy under `.launcher-updates`. Your usual shortcut opens the new version. When an update changes the game, **Play → Rebuild game** uses your saved ROM and build folder. If you moved the ROM, choose its new location. You can keep playing the existing build and rebuild later.
 
 ## Build from source

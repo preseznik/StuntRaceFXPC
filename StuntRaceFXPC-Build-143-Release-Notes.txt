@@ -1,0 +1,7 @@
+Stunt Race FX PC — Build 143
+
+Lunar Outpost is available in Quick Race and LAN. The circuit crosses two low-gravity crater jumps, climbs past a ridge observatory, and descends through a lit underground tunnel. Watch the three lights on the smaller gantry for the start and the LUNAR OUTPOST banner for the finish.
+
+The Lunar Rover joins the custom vehicle lineup for Quick Race and LAN. The launcher lists official cars and tracks first, with custom add-ons below. Either track section can be collapsed independently in the gallery.
+
+After updating, choose Rebuild game, then select Lunar Outpost and Lunar Rover with Custom content enabled.

@@ -18,6 +18,110 @@ bool equal(const std::array<srf::Vehicle,4>& a,const std::array<srf::Vehicle,4>&
     }
     return true;
 }
+
+void check_lunar_rover(const srf::Rom& rom) {
+    using namespace srf;
+    const auto stock=extract_4wd_tuning(rom.bytes());
+    auto tuning=stock;
+    Vehicle rover{};
+    configure_custom_car(PlayerCar::lunar_rover,rover,tuning);
+    auto drive_force=[](const VehicleTuning& tune,unsigned speed) {
+        VehicleState body{};
+        body.word(0x4a)=std::uint16_t(speed);
+        vehicle_drivetrain(body,tune,{},0x10);
+        return std::int16_t(body.word(0x3c));
+    };
+    bool stronger=false;
+    for(unsigned speed=0;speed<=stock.gear_limits[1];++speed) {
+        const auto pull=drive_force(tuning,speed),baseline=drive_force(stock,speed);
+        require(pull>=baseline && pull>0,"Lunar Rover lost forward drive in its low gears");
+        stronger|=pull>baseline;
+    }
+    require(stronger,"Lunar Rover low gears use the stock 4WD torque");
+    for(auto course:{CourseId::easy_ride,CourseId::lunar_outpost}) {
+        World world;
+        add_custom_models(world,course);
+        NativeRace race(rom,PlayerCar::lunar_rover,course);
+        const auto& player=race.racers()[race.player_index()];
+        require(player.custom_shell==lunar_rover_shell && player.body.word(0x66)==0x8411,
+                "Lunar Rover did not start with its own shell and 4WD chassis");
+        const auto shell=std::ranges::find(world.models,player.custom_shell,&WorldModel::descriptor_address);
+        require(shell!=world.models.end() && !shell->frames.empty() && !shell->primitives.empty(),
+                "Lunar Rover model is missing from the course");
+        for(const auto& face:shell->primitives) {
+            require(face.indices.size()>=2 && std::ranges::all_of(face.indices,[&](auto index) {
+                return index<shell->frames.front().size();
+            }),"Lunar Rover model contains an invalid face");
+        }
+        const auto initial=race.racers();
+        for(int tick=0;tick<95;++tick)race.step(0x10);
+        const auto& start=initial[race.player_index()].body;
+        const int dx=std::int16_t(player.body.word(0x1e)-start.word(0x1e));
+        const int dz=std::int16_t(player.body.word(0x22)-start.word(0x22));
+        require(std::hypot(dx,dz)>1000 && !race.ended(),"Lunar Rover did not leave the grid under throttle");
+        race.reset();
+        require(player.custom_shell==lunar_rover_shell && equal(initial,race.racers()),
+                "Restart lost the Lunar Rover or its starting grid");
+    }
+}
+
+void check_lunar_surface() {
+    const auto scene=srf::lunar_scene();
+    const auto strips=srf::custom_collision(scene);
+    require(strips.size()==srf::lunar_outpost.route_points,"Lunar Outpost collision loop is incomplete");
+    srf::World world;
+    srf::add_custom_models(world,srf::lunar_outpost.id);
+    const auto road=std::ranges::find(world.models,srf::lunar_road,&srf::WorldModel::descriptor_address);
+    require(road!=world.models.end(),"Lunar Outpost road mesh missing");
+    for(const auto& face:road->primitives) {
+        const auto& v=road->frames.front();
+        const auto a=v[face.indices[0]];
+        for(unsigned t=2;t<face.indices.size();++t) {
+            const auto b=v[face.indices[t-1]],c=v[face.indices[t]];
+            const int area=(b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x);
+            require(area>0,"Lunar Outpost road or crater wall folded over");
+            const srf::RacePosition p{std::int16_t((a.x+b.x+c.x)/3),std::int16_t((a.y+b.y+c.y)/3),
+                                      std::int16_t((a.z+b.z+c.z)/3)};
+            require(std::ranges::any_of(strips,[&](const auto& strip) {
+                const auto hit=srf::custom_surface(strip.descriptor_address,strip.command_offset-1,p);
+                return hit && hit->normal[1]<0 && std::abs(hit->y-p[1])<=3;
+            }),"Lunar Outpost visible surface and wheel contact disagree");
+        }
+    }
+    auto height=[&](unsigned i) {
+        const auto p=scene.points[i].position;
+        const auto hit=srf::custom_surface(srf::lunar_road,i,{std::int16_t(p.x),0,std::int16_t(p.z)});
+        require(hit.has_value(),"Lunar Outpost route center has no wheel support");
+        return hit->y;
+    };
+    double lap_length=0;
+    for(unsigned i=0;i<scene.points.size();++i) {
+        const auto a=scene.points[i].position,b=scene.points[(i+1)%scene.points.size()].position;
+        lap_length+=std::hypot(b.x-a.x,b.z-a.z);
+    }
+    require(lap_length>215000,"Lunar Outpost extended lap is incomplete");
+    for(unsigned center:{16u,104u}) {
+        const int lip=height(center-2),bowl=height(center),landing=height(center+6);
+        require(lip<height(center-5)-300 && bowl>lip+850 && landing<bowl-350,
+                "Lunar Outpost crossing lost its takeoff ramp, recessed bowl or landing");
+        for(unsigned i=center;i<center+6;++i) {
+            const double climb=height(i)-height(i+1);
+            const auto a=scene.points[i].position,b=scene.points[i+1].position;
+            require(climb>=0 && climb<=.21*std::hypot(b.x-a.x,b.z-a.z),"Lunar crater escape grade is too steep");
+        }
+        const auto p=scene.points[center].position;
+        unsigned end=center;
+        while(end+1<scene.points.size() && scene.points[end+1].position.x==p.x)++end;
+        require(std::abs(p.z-scene.points[end].position.z)>=23500,"Lunar jump has insufficient straight runout");
+        const auto landing_mark=scene.points[center+6].position;
+        const srf::RacePosition wide{std::int16_t(landing_mark.x+2500),0,std::int16_t(landing_mark.z)};
+        require(srf::custom_surface(srf::lunar_road,center+6,wide).has_value(),"Lunar landing lost its wide shoulders");
+    }
+    require(height(51)<-1500 && height(59)>-250 && height(77)<-2250,
+            "Lunar Outpost is missing a ridge climb or its intervening descent");
+    for(unsigned i=srf::lunar_tunnel_entry;i<=srf::lunar_tunnel_exit;++i)
+        require(height(i)>1800 && height(i)==scene.points[i].position.y,"Lunar tunnel driving surface is above ground");
+}
 }
 int wmain(int argc,wchar_t** argv) {
     try {
@@ -298,6 +402,8 @@ int wmain(int argc,wchar_t** argv) {
             legacy.step(input,4);explicit_default.step(input,4);
             require(equal(legacy.racers(),explicit_default.racers()),"Default 4WD trajectory changed");
         }
+        check_lunar_rover(rom);
+        check_lunar_surface();
         const auto city=srf::kasumi_scene();
         const auto city_strips=srf::custom_collision(city);
         require(city_strips.size()==srf::kasumi_loop.route_points,"Incomplete city road collision");
@@ -446,10 +552,11 @@ int wmain(int argc,wchar_t** argv) {
         }
         std::cout<<"PASS Ember Mesa seam coverage, asphalt contact and infield\n";
         bool rejected=false;
-        try {srf::NativeRace invalid(rom,static_cast<srf::PlayerCar>(5));} catch(const std::invalid_argument&) {rejected=true;}
+        try {srf::NativeRace invalid(rom,static_cast<srf::PlayerCar>(0xff));} catch(const std::invalid_argument&) {rejected=true;}
         require(rejected,"Unsupported car accepted");
         rejected=false;
-        try {srf::NativeRace invalid(rom,srf::PlayerCar::four_wd,static_cast<srf::CourseId>(unsigned(srf::kasumi_loop.id)+1));} catch(const std::invalid_argument&) {rejected=true;}
+        const auto unsupported=static_cast<srf::CourseId>(unsigned(srf::custom_courses.back().id)+1);
+        try {srf::NativeRace invalid(rom,srf::PlayerCar::four_wd,unsupported);} catch(const std::invalid_argument&) {rejected=true;}
         require(rejected,"Unsupported course accepted");
         std::cout<<"PASS default compatibility and invalid selection\n";
         return 0;

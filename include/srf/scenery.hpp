@@ -20,7 +20,7 @@ class CourseScenery {
 public:
     CourseScenery(const Rom& rom, CourseId course, bool easy_ride_demo=false);
     void reset();
-    void step(const VehicleState& player,std::uint16_t acknowledged_laps=0,std::span<const Vehicle> other_sky_drivers={});
+    void step(const VehicleState& player,std::uint16_t acknowledged_laps=0,std::span<const Vehicle> other_drivers={});
     std::span<const SceneryPose> poses() const { return poses_; }
     // Each ROM tree contributes a screen-facing trunk and crown, phase zero.
     std::span<const ScenerySprite> sprites() const { return sprites_; }
@@ -87,6 +87,8 @@ private:
     std::vector<CollisionShape> tree_surfaces_;
     std::vector<SceneryPose> poses_;
     std::vector<std::uint8_t> effects_;
+    bool lunar_outpost_{};
+    std::uint8_t launch_ticks_{};
     std::array<std::int8_t,256> sine_{}, cosine_{};
     ActivationMask activation_;
     Vertex trigger_{};

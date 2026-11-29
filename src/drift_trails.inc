@@ -118,13 +118,13 @@ public:
             const bool continuous=WetTireSpray::grounded(old) && distance<=speed*2+256 && std::abs(delta[1])<=speed+128;
             if(car.drift_charge_ticks>=srf::drift_boost_min_ticks) {
                 spark_wheels.push_back({continuous?start:end,end,yaw,signed_word(wheel.word(0x3c))<0?-1.f:1.f,
-                    car.tire_diameters[i]*.5f,float((actor*11+i*7)%13)/13,car.drift_charge_ticks>=srf::drift_boost_full_ticks});
+                    n64::visual_tire_diameter(car,i)*.5f,float((actor*11+i*7)%13)/13,car.drift_charge_ticks>=srf::drift_boost_full_ticks});
             }
             if(!continuous || distance<3)continue;
             const float slip=std::abs(delta[0]*std::cos(yaw)+delta[2]*std::sin(yaw))/distance;
             if(!car.drift_direction && slip<.06f)continue;
             const float strength=std::clamp(.32f+slip,.32f,1.f)*car.drift_ticks/4.f;
-            const float half=std::max(6.f,car.tire_diameters[i]*.13f);
+            const float half=std::max(6.f,n64::visual_tire_diameter(car,i)*.13f);
             const auto edge=[&](Vec p,const srf::VehicleState& body,float side) {
                 // Keep the strip tire-width even when the car is sliding sideways.
                 const float vx=float(signed_word(body.word(0x2e))),vz=float(signed_word(body.word(0x32)));

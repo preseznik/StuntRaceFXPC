@@ -308,6 +308,21 @@ internal static class CommandLine
             }
         }
         if (!RaceLaunch.Read(path).CustomContent) throw new InvalidDataException("Custom content should default on in a new profile.");
+        var build = new BuildRecord("test", "{}", "test", "test", true, DateTimeOffset.UtcNow);
+        foreach (var version in new[] { GameContent.LunarRoverVersion - 1, GameContent.LunarRoverVersion })
+        {
+            bool available = version >= GameContent.LunarRoverVersion;
+            bool accepted = false;
+            try
+            {
+                var args = BuildPipeline.ContentArguments(build with { ContentVersion = version }, GameContent.LunarRover,
+                    false, GameContent.LunarCourse.Id, customContent: true);
+                accepted = args.SequenceEqual(["--car", "lunar-rover", "--custom-content", "--course", "lunar-outpost"]);
+            }
+            catch (InvalidOperationException) when (!available) { }
+            if (accepted != available || GameContent.SupportsVr(GameContent.LunarCourse, GameContent.LunarRover, version) != available)
+                throw new InvalidDataException($"Incorrect Lunar Rover availability for content version {version}.");
+        }
         using (var form = new MainForm(path)) {
             _ = form.Handle;
             CheckChoices(form, true);
@@ -317,11 +332,13 @@ internal static class CommandLine
             CheckChoices(form, true);
             var course = Field<ComboBox>(form, "Course"); course.SelectedIndex = course.FindStringExact("Kasumi Inner Loop");
             var car = Field<ComboBox>(form, "PlayerCar"); car.SelectedIndex = car.FindStringExact("CARGO");
+            var vrCar = Field<ComboBox>(form, "VrCar"); vrCar.SelectedIndex = vrCar.FindStringExact("LUNAR ROVER");
             form.Close();
         }
         using var restored = new MainForm(path);
         CheckChoices(restored, true);
-        if (Field<ComboBox>(restored, "PlayerCar").Text != "CARGO" || Field<ComboBox>(restored, "Course").Text != "Kasumi Inner Loop")
+        if (Field<ComboBox>(restored, "PlayerCar").Text != "CARGO" || Field<ComboBox>(restored, "Course").Text != "Kasumi Inner Loop" ||
+            Field<ComboBox>(restored, "VrCar").Text != "LUNAR ROVER" || RaceLaunch.Read(path).VrCar != GameContent.LunarRover)
             throw new InvalidDataException("Custom Quick Race selections did not persist.");
         Field<CheckBox>(restored, "CustomContent").Checked = false;
         CheckChoices(restored, false);

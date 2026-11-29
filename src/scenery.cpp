@@ -1,9 +1,12 @@
 #include "srf/scenery.hpp"
+#include "srf/custom_content.hpp"
 #include "srf/presentation.hpp"
 #include "srf/sunset_rocks.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <numbers>
 
 namespace srf {
 namespace {
@@ -55,9 +58,41 @@ std::array<int,2> rotate_pair(int first,int second,int sine,int cosine) {
     return {signed_byte(product(first,cosine)+product(second,sine)),
             signed_byte(-product(first,sine)+product(second,cosine))};
 }
+// The outpost's two survey craft fly independent circuits above the habitats.
+// Their poses depend only on race phase, so a restart or a second driver sees
+// the same flights and neither craft enters the vehicle collision system.
+constexpr unsigned launch_duration=124;
+void lunar_flights(std::vector<SceneryPose>& poses,unsigned phase,unsigned launch_ticks) {
+    struct Orbit { Vertex centre; int radius; unsigned period, start; };
+    constexpr std::array<Orbit,2> orbits{{{{-11200,-2640,11600},3500,512,112},
+                                           {{12400,-3400,2100},4200,1024,660}}};
+    poses.resize(orbits.size()+1);
+    for(unsigned i=0;i<orbits.size();++i) {
+        const auto& orbit=orbits[i];
+        const unsigned tick=(phase+orbit.start)%orbit.period;
+        const double angle=2*std::numbers::pi*tick/orbit.period;
+        const Vertex p{orbit.centre.x+int(std::lround(orbit.radius*std::cos(angle))),
+                       orbit.centre.y+int(std::lround(330*std::sin(2*angle))),
+                       orbit.centre.z+int(std::lround(orbit.radius*std::sin(angle)))};
+        poses[i]={0x700900u+i,lunar_module,p,std::uint8_t(tick*256/orbit.period)};
+    }
+    auto& rocket=poses.back();
+    rocket={0x700a00,lunar_rocket,lunar_rocket_berth};
+    if(launch_ticks) {
+        // Hold briefly at ignition, then climb away from the circuit.
+        const int flight=std::max(0,int(launch_ticks)-10),travel=flight*flight;
+        rocket.position.y-=2*travel;
+        rocket.position.x-=travel/6;
+        rocket.position.z+=travel/10;
+        rocket.frame=std::uint16_t(1+(launch_ticks/3)%2);
+        rocket.visible=launch_ticks<launch_duration;
+    }
+}
 }
 
 CourseScenery::CourseScenery(const Rom& rom,CourseId course,bool easy_ride_demo) {
+    lunar_outpost_=course==CourseId::lunar_outpost;
+    if(lunar_outpost_) {reset();return;}
     const auto scene=extract_course_scene(rom,course);
     activation_=extract_streaming(rom,scene).normal;
     for (const auto& source:scene.objects) {
@@ -125,6 +160,7 @@ CourseScenery::CourseScenery(const Rom& rom,CourseId course,bool easy_ride_demo)
 }
 
 void CourseScenery::reset() {
+    if(lunar_outpost_) {phase_=launch_ticks_=0;lunar_flights(poses_,phase_,launch_ticks_);return;}
     poses_.clear();
     sky_flights_.clear();
     for(auto& gate:sky_gates_) {gate.timer=0;gate.last_lap=4;gate.contacts=0;}
@@ -164,7 +200,14 @@ void CourseScenery::reset() {
     phase_=0;
 }
 
-void CourseScenery::step(const VehicleState& player,std::uint16_t acknowledged_laps,std::span<const Vehicle> other_sky_drivers) {
+void CourseScenery::step(const VehicleState& player,std::uint16_t acknowledged_laps,std::span<const Vehicle> other_drivers) {
+    if(lunar_outpost_) {
+        if(launch_ticks_<launch_duration && (launch_ticks_ || acknowledged_laps>=2 ||
+           std::ranges::any_of(other_drivers,[](const Vehicle& driver){return driver.body.word(0x7a)>=2;})))
+            ++launch_ticks_;
+        lunar_flights(poses_,++phase_,launch_ticks_);
+        return;
+    }
     // 08:CF92 consumes the preceding GSU phase's candidate. Reconstruct its
     // trigger-only AABB test without inserting a body into racing broadphase.
     const auto& previous=previous_player_ ? *previous_player_ : player;
@@ -219,11 +262,11 @@ void CourseScenery::step(const VehicleState& player,std::uint16_t acknowledged_l
     if(!interactive_trees_.empty())step_trees(cells,player);
     if(lake_actor_)step_lake_actor(cells,previous,acknowledged_laps);
     if(!sky_gates_.empty()){
-        for(const auto& car:other_sky_drivers){
+        for(const auto& car:other_drivers){
             const auto area=activation_cells(activation_,signed_word(car.body.word(0x1e)),signed_word(car.body.word(0x22)));
             cells.insert(cells.end(),area.begin(),area.end());
         }
-        step_sky_flights(cells,player,acknowledged_laps,other_sky_drivers);
+        step_sky_flights(cells,player,acknowledged_laps,other_drivers);
     }
     previous_player_=player;
 }

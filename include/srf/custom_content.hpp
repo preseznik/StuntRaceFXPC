@@ -4,15 +4,30 @@
 
 namespace srf {
 inline constexpr std::uint16_t kestrel_shell=0x7000, mesa_land=0x7001, mesa_road=0x7002, mesa_wheel=0x7003, cargo_shell=0x7004, city_land=0x7005, city_road=0x7006;
-constexpr bool authored_model(unsigned id) { return id>=kestrel_shell && id<=city_road; }
+inline constexpr std::uint16_t lunar_land=0x7007, lunar_road=0x7008, lunar_module=0x7009, lunar_rocket=0x700a;
+inline constexpr std::uint16_t lunar_rover_shell=0x700b, lunar_start_lights=0x700c;
+inline constexpr std::uint8_t lunar_sign_white=29, lunar_sign_amber=30, lunar_sign_teal=31;
+inline constexpr std::uint8_t lunar_light_red=32, lunar_light_green=33;
+inline constexpr Vertex lunar_rocket_berth{-21250,-405,5100};
+inline constexpr Vertex lunar_start_lights_origin{-16500,-829,-6900};
+constexpr bool authored_model(unsigned id) { return id>=kestrel_shell && id<=lunar_start_lights; }
+constexpr unsigned authored_road_sections(unsigned id) {
+    if(id==mesa_road)return ember_mesa.route_points;
+    if(id==city_road)return kasumi_loop.route_points;
+    if(id==lunar_road)return lunar_outpost.route_points;
+    return 0;
+}
 struct VehicleState;
 void resolve_kasumi_wall(VehicleState&,RacePosition previous,const std::array<std::uint16_t,9>& orientation);
 struct VehicleTuning;
-void tune_kestrel(VehicleTuning&);
-void tune_cargo(VehicleTuning&);
+enum class PlayerCar : std::uint8_t;
+void configure_custom_car(PlayerCar,Vehicle&,VehicleTuning&);
 Scene kasumi_scene();
 std::span<const Vertex> kasumi_lamps();
 Scene mesa_scene();
+Scene lunar_scene();
+inline constexpr unsigned lunar_tunnel_entry=142,lunar_tunnel_exit=153;
+std::span<const Vertex> lunar_tunnel_lamps();
 std::vector<CollisionShape> custom_collision(const Scene&);
 void add_custom_course_walls(std::vector<CourseWall>&,const Scene&);
 struct MesaSurface { int y; RacePosition normal; bool dirt; };

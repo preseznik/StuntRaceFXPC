@@ -17,7 +17,7 @@ internal sealed class LanLobby : IDisposable
 {
     internal const int Port = 48276, MaxDrivers = 4;
     internal const string Protocol = "SRF-LAN/5";
-    internal static string LobbyProtocol(bool customContent) => customContent ? Protocol + "/custom9" : Protocol;
+    internal static string LobbyProtocol(bool customContent) => customContent ? Protocol + "/custom11" : Protocol;
     internal string SessionProtocol => LobbyProtocol(customContent);
     private readonly bool customContent;
     private readonly bool supportsEnhancedPhysics;
