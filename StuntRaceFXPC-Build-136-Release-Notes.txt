@@ -1,0 +1,6 @@
+Stunt Race FX PC — Build 136
+Changes since Build 135
+
+Fixed game builds after updating a deeply nested portable installation. The launcher uses a temporary workspace for the bundled compiler when paths are long. The completed game still goes into your selected build folder, including the default user-builds folder.
+
+In Build 135, open Settings → Game files → Check for updates, install Build 136, and restart the launcher. If a build failed after updating, retry Build game. The update keeps your settings, saves, and existing game build.
