@@ -1,0 +1,25 @@
+Stunt Race FX PC — Build 133
+Changes since Build 132
+
+DLSS and FSR in desktop Remastered Quick Race
+
+Open Settings → Graphics and choose Remastered under Settings for. Select DLSS or FSR under Upscaler, then choose a preset. Modern and Classic share the saved selection. Upscaling starts Off.
+
+Quality is the default when you enable an upscaler and retains the most fine detail.
+Balanced lowers the internal resolution further while keeping the same output size.
+Performance uses the lowest internal resolution. Fine foliage and wet-road reflections can look coarser.
+
+The launcher keeps the HUD at output resolution. It switches MSAA off during an upscaled race and restores your saved anti-aliasing setting when you select Off.
+
+FSR is included and selects the compatible provider for your GPU and driver. FSR 3.1 was tested on an RTX 4080 SUPER. FSR 4 can be selected by the AMD runtime on supported Radeon hardware.
+
+For experimental DLSS, add nvngx_dlss.dll beside StuntRaceFX.Launcher.exe. The game uses NGX Core from your installed NVIDIA driver. This path was tested on an RTX 4080 SUPER with driver 616.92 and DLL version 310.9.16.
+
+To update from Build 132, open Settings → Game files → Check for updates. After the update, open Play and choose Rebuild game to install the updated renderer and FSR files. For a first installation, extract the ZIP, open StuntRaceFX.Launcher.exe, choose your own Stunt Race FX (USA) (Rev 1) ROM under Settings → Game files, and select Build game.
+
+In Full Game, press F1 or the controller’s top face button from Game Selection to open Credits. Choose Back to menu or press Esc to return.
+
+King's Forest lane markings follow the road over crests and no longer lift the displayed tires.
+Desktop graphics profiles offer Exclusive fullscreen under Window mode. Press F11 to switch between exclusive fullscreen and windowed mode. If Windows refuses the switch to exclusive fullscreen, the game stays playable in a window. Use Windowed or Borderless for temporal FSR or VR.
+
+This build also improves tire contact across courses and keeps struck barriers visible.

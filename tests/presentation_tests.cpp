@@ -86,6 +86,20 @@ int main() {
         marked_road.primitives={{{4,5,6,7},{0,0,0x1e,0,127,0}},{{0,1,2,3},{0,0,0x2c,0,127,0}}};
         const auto marking=srf::coplanar_surface_offsets(marked_road,0,{});
         require(marking[0][1]==-.25f && marking[1]==srf::SurfaceOffset{},"Lift paint off the connected road deck");
+        srf::WorldModel painted_crest;
+        painted_crest.descriptor_address=0xd824;
+        painted_crest.frames={{{-100,20,-100},{-100,0,0},{100,0,0},{100,20,-100},
+            {-100,20,100},{100,20,100},{-20,-12,-50},{-20,-12,50},{20,-12,50},{20,-12,-50}}};
+        painted_crest.primitives={{{0,1,2,3},{0,0,0x2c,0,127,0}},{{1,4,5,2},{0,1,0x2c,0,127,0}},
+            {{6,7,8,9},{0,2,0x1e,0,127,0}}};
+        const auto& dash=painted_crest.primitives.back();
+        require(srf::raised_forest_stripe(painted_crest.descriptor_address,dash) &&
+            !srf::raised_forest_stripe(0xf7dc,dash),"Limit crest paint projection to the raised Forest dashes");
+        const auto projected=srf::forest_stripe_on_road(painted_crest,dash,painted_crest.frames.front());
+        require(projected.size()>6,"A dash crossing a crest must split at the grade change");
+        for(const auto& [x,y,z]:projected)
+            require(std::abs(x)<=20 && std::abs(z)<=50 && std::abs(y-(std::abs(z)*.2f-.25f))<.001f,
+                "Conformed paint must retain its footprint and match the slope beneath it");
         // Adjacent coplanar surfaces share an edge, not overlapping area.
         model.frames[0].insert(model.frames[0].end(),{{0,100,0},{0,100,100},{0,200,100},{0,200,0}});
         model.primitives.push_back({{12,13,14,15},{0,0,1,0,0,0}});

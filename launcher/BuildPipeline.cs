@@ -72,7 +72,8 @@ internal sealed class BuildPipeline(string source, Action<string> report)
 {
     internal static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     // Bump when launcher-side extraction or build steps change the installed game.
-    internal const int CurrentRecipeVersion = 1;
+    internal const int ExclusiveFullscreenRecipeVersion = 4;
+    internal const int CurrentRecipeVersion = ExclusiveFullscreenRecipeVersion;
     private readonly string source = Path.GetFullPath(source);
 
     public static string FindSource()
@@ -136,6 +137,7 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             var native = Path.Combine(stage, "native");
             await ConfigureAsync(toolchain, native, generated, Log, cancel);
             await RunAsync(toolchain.CMake, ["--build", native, "--target", "srf_preview", "--parallel", "4"], source, Log, cancel, toolchain);
+            DesktopUpscaling.StageRuntimes(Path.Combine(source, ".tools", "upscalers"), native);
             var executable = Path.Combine(native, "srf_preview.exe");
             var replays = Path.Combine(source, "replays");
             if (!Directory.Exists(replays)) replays = Path.Combine(source, "tests", "fixtures");
@@ -348,17 +350,40 @@ internal sealed class BuildPipeline(string source, Action<string> report)
     internal static Process Start(ProcessStartInfo info) =>
         Process.Start(info) ?? throw new InvalidOperationException("Could not start the native game.");
 
+    internal static string? ExclusiveFullscreenBlockReason(BuildRecord? record, bool temporalFsr) =>
+        record == null || record.RecipeVersion < ExclusiveFullscreenRecipeVersion ?
+            "Rebuild the game from Game files to use exclusive fullscreen." :
+        temporalFsr ? "Temporal FSR uses Direct3D 12. Choose Borderless or Windowed, or switch the upscaler." : null;
+
     internal static ProcessStartInfo PrepareLaunch(string output, bool inspectModels = false, int width = 1280, int height = 720,
         string car = "4wd", bool borderless = false, string course = GameContent.DefaultCourse, bool game = false, bool vr = false,
         int desktopFps = 0, int vrRefresh = 0, int vrScale = 100, RaceStyle style = RaceStyle.Original, bool n64LowRaster = false,
         int remasteredHour = 12, int remasteredMsaa = 0, string remasteredWeather = "clear",
         string remasteredCamera = "chase", bool cameraLook = false, int maxCameraDistance = GameContent.DefaultCameraDistance, bool classicSnes = false, bool hideRaceHud = false, bool rayTracedShadows = false, bool rayTracedReflections = false, bool rayTracedIndirect = false,
-        bool materialRoughness = false, bool carClearCoat = false, bool highDetailRoad = false, bool highDetailScenery = false, int shadowRays = 4, bool wetTireSpray = false, bool volumetricLighting = false, bool smoothVrMotion = true, LanGrid? lan = null, string? lanCapture = null, bool lanCaptureHandoff = false, bool customContent = false, bool enhancedPhysics = false, bool practice = false)
+        bool materialRoughness = false, bool carClearCoat = false, bool highDetailRoad = false, bool highDetailScenery = false, int shadowRays = 4, bool wetTireSpray = false, bool volumetricLighting = false, bool smoothVrMotion = true, LanGrid? lan = null, string? lanCapture = null, bool lanCaptureHandoff = false, bool customContent = false, bool enhancedPhysics = false, bool practice = false, DesktopUpscaling? upscaling = null, bool exclusiveFullscreen = false)
     {
         var record = LastSuccess(output) ?? throw new InvalidOperationException("Build the game from Game files first.");
         var stage = Path.Combine(Path.GetFullPath(output), "builds", record.Directory);
         var info = new ProcessStartInfo(Path.Combine(stage, "native", "srf_preview.exe"))
         { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.Combine(stage, "native") };
+        var temporal = DesktopUpscaling.Normalize(upscaling);
+        bool useTemporal = temporal.Enabled && DesktopUpscaling.AppliesTo(!game && lan == null && !inspectModels && !practice, vr, style);
+        if (exclusiveFullscreen && !vr)
+        {
+            if (ExclusiveFullscreenBlockReason(record, useTemporal && temporal.Method == "fsr") is string blocked)
+                throw new InvalidOperationException(blocked);
+            info.ArgumentList.Add("--exclusive-fullscreen");
+            borderless = false;
+        }
+        if (useTemporal)
+        {
+            if (temporal.BlockReason(info.WorkingDirectory) is string reason) throw new InvalidOperationException(reason);
+            if (temporal.Method == "dlss")
+                info.Environment[DesktopUpscaling.UserDlssPathVariable] = DesktopUpscaling.UserDlssRuntime(info.WorkingDirectory);
+            foreach (var argument in new[] { "--upscaler", temporal.Method, "--upscaler-quality", temporal.Preset })
+                info.ArgumentList.Add(argument);
+            remasteredMsaa = 0;
+        }
         bool enhanced = !game && !inspectModels && (lan?.EnhancedPhysics ?? enhancedPhysics);
         if ((enhanced || practice) && record.ContentVersion < GameContent.EnhancedPhysicsVersion)
             throw new InvalidOperationException("Rebuild the game from Game files for direct practice and Enhanced physics.");

@@ -7,6 +7,11 @@ struct BootWindowInput {
         escape=false;
         for(unsigned i=0;i<down.size();++i)blocked[i]=blocked[i] || down[i];
     }
+    void reset_keyboard() {
+        escape=false;
+        down.fill(false);
+        for(unsigned i=0;i<blocked.size();++i)blocked[i]=(GetAsyncKeyState(i)&0x8000)!=0;
+    }
     bool key(unsigned k) const {return down[k] && !blocked[k];}
     std::uint16_t held() const {
         std::uint16_t pad=0;
@@ -30,10 +35,7 @@ LRESULT CALLBACK boot_window_proc(HWND window,UINT message,WPARAM key,LPARAM dat
     }
     if(input) {
         if(message==WM_CLOSE){input->quit=true;return 0;}
-        if(message==WM_SETFOCUS) {
-            input->down.fill(false);
-            for(unsigned i=0;i<input->blocked.size();++i)input->blocked[i]=(GetAsyncKeyState(i)&0x8000)!=0;
-        }
+        if(message==WM_SETFOCUS)input->reset_keyboard();
         if((message==WM_KEYDOWN || message==WM_KEYUP) && key<input->down.size()) {
             const bool pressed=message==WM_KEYDOWN;
             if(key==VK_ESCAPE && pressed && !(data&(1L<<30)) && !input->down[key] && !input->blocked[key])input->escape=true;

@@ -7,6 +7,9 @@ namespace srf {
 using SurfaceOffset = std::array<float,3>;
 std::vector<SurfaceOffset> coplanar_surface_offsets(const WorldModel& model,
     std::size_t frame, const std::array<bool,256>& textured_materials);
+bool raised_forest_stripe(unsigned descriptor,const Polygon& face);
+std::vector<std::array<float,3>> forest_stripe_on_road(
+    const WorldModel& model,const Polygon& stripe,std::span<const Vertex> vertices);
 std::vector<bool> missing_barrier_backfaces(const WorldModel& model,std::size_t frame);
 
 std::uint8_t interpolated_angle_byte(std::uint16_t before, std::uint16_t after, float blend);

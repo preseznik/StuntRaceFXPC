@@ -2,7 +2,8 @@
 param(
     [switch]$FrameworkDependent,
     [switch]$BundleToolchain,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [string]$UpscalerRuntimeDirectory
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -12,6 +13,18 @@ if (-not $output.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringCo
 if ((Test-Path -LiteralPath $output) -and
     (Get-ChildItem -LiteralPath $output -Force | Select-Object -First 1)) {
     throw 'The launcher output is not empty. Select a fresh -OutputDirectory to avoid including existing files.'
+}
+if ($UpscalerRuntimeDirectory) {
+    $runtime = (Get-Item -LiteralPath $UpscalerRuntimeDirectory).FullName
+    $fsrFiles = @('srf_fsr11.dll', 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll')
+    $crtFiles = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+    $crt = @($crtFiles | Where-Object { Test-Path -LiteralPath (Join-Path $runtime $_) -PathType Leaf })
+    if ($fsrFiles | Where-Object { !(Test-Path -LiteralPath (Join-Path $runtime $_) -PathType Leaf) }) {
+        throw 'Upscaler runtime directory must contain the full FSR DLL set.'
+    }
+    if ($crt.Count -gt 0 -and $crt.Count -ne $crtFiles.Count) {
+        throw 'An app-local Visual C++ runtime must include all three runtime DLLs.'
+    }
 }
 $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = 'true'
 $env:MSBuildEnableWorkloadResolver = 'false'
@@ -80,6 +93,24 @@ if ($BundleToolchain) {
         $manifest.fileDigests = $newDigests
         New-Item -ItemType Directory -Path (Join-Path $source '.tools') -Force | Out-Null
         $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $source '.tools/toolchain.json') -Encoding utf8
+    }
+}
+if ($UpscalerRuntimeDirectory) {
+    $destination = New-Item -ItemType Directory -Path (Join-Path $source '.tools/upscalers') -Force
+    foreach ($name in ($fsrFiles + $crt)) {
+        Copy-Item -LiteralPath (Join-Path $runtime $name) -Destination $destination.FullName
+    }
+    $agility = Join-Path $runtime 'D3D12/D3D12Core.dll'
+    if (Test-Path -LiteralPath $agility -PathType Leaf) {
+        $agilityDestination = New-Item -ItemType Directory -Path (Join-Path $destination.FullName 'D3D12') -Force
+        Copy-Item -LiteralPath $agility -Destination $agilityDestination.FullName
+    }
+    foreach ($name in @('AMD-FSR-SDK-LICENSE.md', 'Microsoft-DirectX-Agility-SDK-LICENSE.txt')) {
+        $notice = Join-Path $runtime $name
+        if (Test-Path -LiteralPath $notice -PathType Leaf) {
+            $licenses = New-Item -ItemType Directory -Path (Join-Path $output 'licenses') -Force
+            Copy-Item -LiteralPath $notice -Destination $licenses.FullName
+        }
     }
 }
 Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $output

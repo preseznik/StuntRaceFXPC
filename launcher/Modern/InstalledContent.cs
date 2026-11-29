@@ -22,6 +22,10 @@ internal sealed record InstalledContent(BuildRecord? Record, string? Stage, Hash
         if (s.QuickRace && s.EnhancedPhysics && Version < GameContent.EnhancedPhysicsVersion)
             return "Rebuild the game or turn off Enhanced physics in Settings → Gameplay.";
         var style = RaceLaunch.Style(s);
+        if (!vr && RaceLaunch.Display(s, RaceLaunch.Profile(s)).ExclusiveFullscreen &&
+            BuildPipeline.ExclusiveFullscreenBlockReason(Record, DesktopUpscaling.AppliesTo(s.QuickRace, vr, style) &&
+                DesktopUpscaling.Read(s).Method == "fsr") is string fullscreenBlock)
+            return fullscreenBlock;
         var course = GameContent.Course(s.QuickRace ? RaceLaunch.Course(s) : GameContent.DefaultCourse);
         var car = RaceLaunch.Car(s);
         if ((s.QuickRace || vr) && !Worlds.Contains(course.Id)) return $"{course.Name} is missing from this build.";
@@ -32,7 +36,9 @@ internal sealed record InstalledContent(BuildRecord? Record, string? Stage, Hash
         if (style != RaceStyle.Original) supported &= Version >= (s.QuickRace ? GameContent.StyleVersion(course.Id, car, style) : GameContent.ChampionshipStyleVersion)
             && (!vr || Version >= GameContent.VrStyleVersion);
         if (style == RaceStyle.Remastered && s.RemasteredCamera == "isometric") supported &= Version >= GameContent.IsometricVersion;
-        return supported ? null : "Rebuild the game in Game files to use this setup.";
+        if (!supported) return "Rebuild the game in Game files to use this setup.";
+        return DesktopUpscaling.AppliesTo(s.QuickRace, vr, style) ?
+            DesktopUpscaling.Read(s).BlockReason(Path.Combine(Stage, "native")) : null;
     }
 }
 

@@ -89,6 +89,7 @@ internal static class CommandLine
         var checks = new List<string>();
         void Check(bool value, string label) { if (!value) throw new InvalidOperationException("FAIL: " + label); checks.Add(label); Console.WriteLine("PASS: " + label); }
         PortableRomPathChecks(directory, Check);
+        UpscalingChecks(directory, Check);
         LauncherChecks(directory, Check);
         ReplayValidationChecks(Check);
         ControllerChecks(directory, Check);
@@ -137,6 +138,82 @@ internal static class CommandLine
         File.WriteAllText(Path.Combine(directory, "results.json"), JsonSerializer.Serialize(new { passed = checks.Count, checks }, BuildPipeline.JsonOptions));
     }
 
+    private static void UpscalingChecks(string directory, Action<bool, string> check)
+    {
+        var output = Path.Combine(directory, "upscaling");
+        var stage = Path.Combine(output, "builds", "test");
+        var native = Path.Combine(stage, "native");
+        foreach (var file in new[] { "native/srf_preview.exe", "native/SDL3.dll", "generated/world.srfworld", "generated/sprites.srfsprites" })
+        {
+            var path = Path.Combine(stage, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "");
+        }
+        var bytes = new byte[1048576];
+        var rom = Path.Combine(output, "test.sfc");
+        File.WriteAllBytes(rom, bytes);
+        var manifest = JsonSerializer.Serialize(new { sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) });
+        var record = new BuildRecord("test", manifest, "", "test", true, DateTimeOffset.UtcNow)
+            { ContentVersion = GameContent.CurrentVersion, RomPath = rom };
+        BuildPipeline.AtomicWrite(Path.Combine(output, "last-success.json"), JsonSerializer.Serialize(record));
+        var settings = new LauncherSettings(OutputPath: output, QuickRace: true, QuickRaceStyle: "Remastered",
+            NormalStyle: "Remastered", VrStyle: "Remastered", RemasteredMsaa: 4, Upscaling: new("dlss", "balanced"));
+        check(new DesktopUpscaling("dlss").BlockReason(native)?.Contains("Rebuild") == true, "Older builds report that upscaling needs a rebuild");
+        File.WriteAllText(Path.Combine(native, DesktopUpscaling.CapabilityFile), "");
+        check(new DesktopUpscaling("dlss").BlockReason(native)?.Contains("Rebuild") == true,
+            "The older DLSS bridge build reports that driver-backed DLSS needs a rebuild");
+        File.WriteAllText(Path.Combine(native, DesktopUpscaling.DriverDlssCapabilityFile), "");
+        check(new DesktopUpscaling("dlss").BlockReason(native)?.Contains("nvngx_dlss.dll") == true,
+            "A current game prompts for the user-supplied DLSS DLL");
+        var bundle = Path.Combine(output, "runtime-bundle");
+        Directory.CreateDirectory(bundle);
+        foreach (var file in new[] { "srf_dlss11.dll", "nvngx_dlss.dll", "srf_fsr11.dll", "amd_fidelityfx_loader_dx12.dll",
+            "amd_fidelityfx_upscaler_dx12.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "unrelated.dll" })
+            File.WriteAllText(Path.Combine(bundle, file), "");
+        DesktopUpscaling.StageRuntimes(bundle, native);
+        check(new[] { "nvngx_dlss.dll", "srf_dlss11.dll", "unrelated.dll" }.All(file => !File.Exists(Path.Combine(native, file))),
+            "FSR staging omits NVIDIA binaries and unrelated files");
+        check(new[] { "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll" }.All(file => File.Exists(Path.Combine(native, file))),
+            "Upscaler staging installs the bundled Visual C++ runtime beside the game");
+        var launcherHome = Directory.CreateDirectory(Path.Combine(output, "launcher home")).FullName;
+        var portableDll = Path.Combine(launcherHome, "nvngx_dlss.dll");
+        File.WriteAllText(portableDll, "");
+        check(DesktopUpscaling.UserDlssRuntime(native, launcherHome) == portableDll,
+            "Driver-backed DLSS finds the DLL beside the portable launcher");
+        var nativeDll = Path.Combine(native, "nvngx_dlss.dll");
+        File.WriteAllText(nativeDll, "");
+        string? Value(ProcessStartInfo launch, string option)
+        {
+            int index = launch.ArgumentList.IndexOf(option);
+            return index < 0 ? null : launch.ArgumentList[index + 1];
+        }
+        foreach (var method in DesktopUpscaling.Methods.Skip(1))
+            foreach (var preset in DesktopUpscaling.Presets)
+            {
+                var launch = RaceLaunch.Prepare(settings with { Upscaling = new(method, preset) });
+                check(Value(launch, "--upscaler") == method && Value(launch, "--upscaler-quality") == preset &&
+                    Value(launch, "--msaa") == "0", $"Desktop Remastered passes {method} {preset} with MSAA off");
+                if (method == "dlss")
+                    check(launch.Environment[DesktopUpscaling.UserDlssPathVariable] == nativeDll,
+                        $"DLSS {preset} passes the user DLL path without a bridge DLL");
+            }
+        var nativeRace = RaceLaunch.Prepare(settings with { Upscaling = null });
+        check(Value(nativeRace, "--upscaler") == null && Value(nativeRace, "--msaa") == "4", "Off restores the saved MSAA setting");
+        var otherEntries = new[]
+        {
+            RaceLaunch.Prepare(settings with { QuickRaceStyle = "Original" }),
+            RaceLaunch.Prepare(settings with { QuickRace = false }),
+            RaceLaunch.Prepare(settings with { EasyRideVr = true }),
+            RaceLaunch.Prepare(settings, new LanGrid(GameContent.DefaultCourse, ["4wd", "coupe"], 0), RaceStyle.Remastered),
+            RaceLaunch.Prepare(settings, practice: true)
+        };
+        check(otherEntries.All(launch => Value(launch, "--upscaler") == null && Value(launch, "--upscaler-quality") == null),
+            "Upscaling stays scoped to desktop Remastered Quick Race");
+        var pathSaved = Path.Combine(output, "settings.json");
+        BuildPipeline.AtomicWrite(pathSaved, JsonSerializer.Serialize(settings));
+        check(RaceLaunch.Read(pathSaved).Upscaling == settings.Upscaling, "Upscaler and preset round-trip through launcher settings");
+    }
+
     private static void PortableRomPathChecks(string directory, Action<bool, string> check)
     {
         var package = Path.Combine(directory, "relocated game");
@@ -160,15 +237,25 @@ internal static class CommandLine
         File.WriteAllText(external, "");
         var selected = Path.Combine(package, "game.sfc");
         File.WriteAllText(selected, "");
-        var current = record with { SourceSha256 = BuildPipeline.SourceDigest(BuildPipeline.FindSource()), RomPath = external };
+        var current = record with { SourceSha256 = BuildPipeline.SourceDigest(BuildPipeline.FindSource()), RomPath = external,
+            RecipeVersion = BuildPipeline.CurrentRecipeVersion };
         var changed = current with { SourceSha256 = new string('0', 64) };
+        var fullscreenSettings = new LauncherSettings(GraphicsProfiles: new() { ["Remastered"] = new(ExclusiveFullscreen: true) });
+        var fullscreenPath = Path.Combine(directory, "exclusive-display.json");
+        File.WriteAllText(fullscreenPath, JsonSerializer.Serialize(fullscreenSettings, BuildPipeline.JsonOptions));
+        check(RaceLaunch.Display(RaceLaunch.Read(fullscreenPath), "Remastered").WindowMode == 2 &&
+            new DisplaySettings(Borderless: true).WindowMode == 1, "Exclusive and existing borderless modes survive launcher settings");
+        check(BuildPipeline.ExclusiveFullscreenBlockReason(current, false) == null &&
+            BuildPipeline.ExclusiveFullscreenBlockReason(current, true) != null &&
+            BuildPipeline.ExclusiveFullscreenBlockReason(current with { RecipeVersion = 3 }, false) != null,
+            "Exclusive fullscreen requires the updated Direct3D 11 build");
         check(GameRebuild.Detect(null, external) == null && GameRebuild.Detect(current, external) == null,
             "First run and launcher-only updates skip the rebuild offer");
         check(GameRebuild.Detect(changed, "")?.Rom == external && GameRebuild.Detect(changed, selected)?.Rom == selected,
             "A native update uses the selected ROM or falls back to the previous build's ROM");
         check(GameRebuild.Detect(changed, Path.Combine(directory, "moved.sfc")) is { Rom: null },
             "A missing selected ROM offers to locate it");
-        check(GameRebuild.Detect(current with { RecipeVersion = 0 }, external) != null &&
+        check(GameRebuild.Detect(current with { RecipeVersion = BuildPipeline.CurrentRecipeVersion - 1 }, external) != null &&
             GameRebuild.Detect(changed with { ContentVersion = GameContent.CurrentVersion + 1 }, external) == null,
             "Changed build steps need a rebuild and newer games are preserved");
     }

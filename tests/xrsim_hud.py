@@ -21,6 +21,8 @@ def run(args, directory):
                "--width", "640", "--height", "480"]
     if args.style != "classic":
         command.append("--"+args.style)
+    if args.upscaler != "off":
+        command.extend(("--upscaler", args.upscaler, "--msaa", "4"))
     with (directory/"game.log").open("w") as log:
         proc = subprocess.Popen(command, cwd=directory, env=env, stdout=log, stderr=log,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
@@ -120,6 +122,12 @@ def run(args, directory):
                 capture(f"picker-{index}", ["quad"])
         user.PostMessageW(host, 0x10, 0, 0)
         assert proc.wait(12) == 0
+        if args.upscaler != "off":
+            xr_log = (directory/"openxr-last-drive.log").read_text()
+            assert "Eye targets 576x480 and 576x480 at 75%" in xr_log
+            assert f"Upscaler {args.upscaler}, internal eye scale 75%" in xr_log
+            game_log = (directory/"game.log").read_text()
+            assert f"Upscaler {args.upscaler} (headset eye): 432x360 -> 576x480" in game_log
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -131,10 +139,13 @@ if __name__ == "__main__":
     for name in ("preview", "world", "xrsim", "private-desktop"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--style", choices=("classic", "n64", "remastered"), default="classic")
+    parser.add_argument("--upscaler", choices=("off", "bilinear", "fsr1"), default="off")
     parser.add_argument("--all-courses", action="store_true", help="Enter every Speed Trax grid from the headset picker")
     parser.add_argument("--rom", type=Path, default=os.environ.get("SRF_ROM"))
     parser.add_argument("--output", type=Path, default=Path(tempfile.gettempdir()))
     args = parser.parse_args()
+    if args.upscaler != "off" and args.style != "remastered":
+        parser.error("--upscaler requires --style remastered")
     if args.rom is None:
         sys.exit(77)
     run_on_private_desktop(args.private_desktop)

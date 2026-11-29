@@ -136,6 +136,64 @@ std::vector<SurfaceOffset> coplanar_surface_offsets(const WorldModel& model,
     return offsets;
 }
 
+bool raised_forest_stripe(unsigned descriptor,const Polygon& face) {
+    return face.indices.size()==4 && face.attributes[2]==0x1e &&
+        (descriptor==0xc570 || descriptor==0xd824 || descriptor==0xd840 ||
+         descriptor==0xd85c || descriptor==0xd878);
+}
+
+std::vector<std::array<float,3>> forest_stripe_on_road(
+    const WorldModel& model,const Polygon& stripe,std::span<const Vertex> vertices) {
+    using Position = std::array<double,2>;
+    const auto project=[](Vertex v){return Position{double(v.x),double(v.z)};};
+    const auto side=[](Position a,Position b,Position p) {
+        return (b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
+    };
+    std::vector<Position> paint;
+    for(auto index:stripe.indices)paint.push_back(project(vertices[index]));
+    std::vector<std::array<float,3>> result;
+    for(const auto& face:model.primitives) {
+        const auto material=face.attributes[2];
+        if(material<0x2a || material>0x2f || std::int8_t(face.attributes[4])<64 || face.indices.size()<3)continue;
+        const auto a=vertices[face.indices[0]];
+        for(std::size_t i=1;i+1<face.indices.size();++i) {
+            const auto b=vertices[face.indices[i]],c=vertices[face.indices[i+1]];
+            const std::array triangle{project(a),project(b),project(c)};
+            const double area=side(triangle[0],triangle[1],triangle[2]);
+            if(area==0)continue;
+            // Clip to each road triangle so a stripe crossing a crest follows
+            // both slopes, even between its original corners.
+            auto polygon=paint;
+            for(unsigned edge=0;edge<3 && !polygon.empty();++edge) {
+                std::vector<Position> clipped;
+                const auto from=triangle[edge],to=triangle[(edge+1)%3];
+                auto previous=polygon.back();
+                auto before=side(from,to,previous);
+                for(auto point:polygon) {
+                    const auto after=side(from,to,point);
+                    if((before*area>=0)!=(after*area>=0)) {
+                        const auto t=before/(before-after);
+                        clipped.push_back({std::lerp(previous[0],point[0],t),std::lerp(previous[1],point[1],t)});
+                    }
+                    if(after*area>=0)clipped.push_back(point);
+                    previous=point;before=after;
+                }
+                polygon=std::move(clipped);
+            }
+            const auto sample=[&](Position p) {
+                const auto u=side(triangle[2],triangle[0],p)/area;
+                const auto v=side(triangle[0],triangle[1],p)/area;
+                // Native Y increases downwards. Keep the usual paint depth separation.
+                return std::array{float(p[0]),float(a.y+u*(b.y-a.y)+v*(c.y-a.y)-.25),float(p[1])};
+            };
+            for(std::size_t j=1;j+1<polygon.size();++j)
+                if(std::abs(side(polygon[0],polygon[j],polygon[j+1]))>1.e-6)
+                    result.insert(result.end(),{sample(polygon[0]),sample(polygon[j]),sample(polygon[j+1])});
+        }
+    }
+    return result;
+}
+
 std::vector<bool> missing_barrier_backfaces(const WorldModel& model,std::size_t frame) {
     const auto& vertices=model.frames.at(frame%model.frames.size());
     std::vector<bool> result(model.primitives.size());

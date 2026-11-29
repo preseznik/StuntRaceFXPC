@@ -8,6 +8,7 @@ internal sealed partial class MainForm
     private readonly Button conditions = ActionButton("Race conditions");
     private readonly TableLayoutPanel conditionsBody = GroupBody();
     private readonly TableLayoutPanel remasteredOptions = GroupBody();
+    private readonly TableLayoutPanel upscalingOptions = GroupBody();
     private readonly Label fpsLabel = Hint("Desktop driving frame limit", 2, 8);
     private TabPage settingsPage = null!, filesPage = null!;
 
@@ -141,6 +142,14 @@ internal sealed partial class MainForm
             Hint("Preferred refresh", 2), vrRefresh, Hint("Eye resolution", 2), vrScale, smoothVrMotion,
             Hint("Lower eye resolution reduces GPU work. The HUD stays at full resolution."));
         styleCard.Controls.AddRange([classicSnes, n64LowRaster, remasteredOptions]);
+        upscaler.Items.AddRange(DesktopUpscaling.Methods.Select(DesktopUpscaling.MethodName).Cast<object>().ToArray());
+        upscalerPreset.Items.AddRange(DesktopUpscaling.Presets.Select(DesktopUpscaling.PresetName).Cast<object>().ToArray());
+        upscaler.SelectedIndex = upscalerPreset.SelectedIndex = 0;
+        upscaler.SelectedIndexChanged += (_, _) => RefreshLaunch();
+        upscalingOptions.Controls.Add(LauncherDesign.FieldBox("Upscaler", upscaler));
+        upscalingOptions.Controls.Add(LauncherDesign.FieldBox("Upscaling preset", upscalerPreset));
+        upscalingOptions.Controls.Add(upscalingHint);
+        remasteredOptions.Controls.Add(upscalingOptions);
         remasteredOptions.Controls.Add(LauncherDesign.FieldBox("Anti-aliasing", msaa));
         AddSection(remasteredOptions, "Lighting and shadows", rayShadows, shadowQualityLabel, shadowQuality, indirect, rayReflections).Name = "LightingAndShadows";
         AddSection(remasteredOptions, "Surfaces and scenery", roadDetail, sceneryDetail, roughness, clearCoat);

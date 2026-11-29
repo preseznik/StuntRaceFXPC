@@ -97,7 +97,7 @@ void race_finish(const srf::Rom& rom,const std::filesystem::path& output) {
     srf::CourseEnvironment sky(rom,course);
     srf::RaceAudioState audio{};
     const auto world=srf::extract_world(rom);
-    auto road=presentation_surfaces(world,course,false);
+    auto road=presentation_surfaces(world,course);
     Renderer renderer(nullptr,nullptr,0,{RaceLook::classic,true});
     renderer.use_classic_frame(rom);
     renderer.set_course_colors(srf::generated::course_packages.front());

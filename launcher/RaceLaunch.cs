@@ -15,7 +15,7 @@ internal static class RaceLaunch
     internal static string StyleName(RaceStyle style) => style switch { RaceStyle.N64 => "N64 Mode", RaceStyle.Remastered => "Remastered", _ => "Classic" };
     internal static string Profile(LauncherSettings s) => Vr(s) ? "VR" : !s.QuickRace && Style(s) == RaceStyle.Original ? "Normal" : StyleName(Style(s));
     internal static DisplaySettings Display(LauncherSettings s, string profile) => s.GraphicsProfiles?.GetValueOrDefault(profile) ??
-        (s.GraphicsProfiles == null ? new(s.Resolution, s.Borderless, s.DesktopFps) : new());
+        (s.GraphicsProfiles == null ? new(s.Resolution, s.Borderless, s.DesktopFps, s.ExclusiveFullscreen) : new());
     internal static string Course(LauncherSettings s) => Vr(s) ? s.VrCourse : s.Course;
     internal static string Car(LauncherSettings s) => Vr(s) ? s.VrCar : s.Car;
     internal static Process Start(LauncherSettings s, LanGrid? lan = null, RaceStyle? lanStyle = null) =>
@@ -35,7 +35,7 @@ internal static class RaceLaunch
         var dimensions = display.Resolution.Split('x', StringSplitOptions.TrimEntries);
         var version = BuildPipeline.LastSuccess(s.OutputPath)?.ContentVersion ?? 0;
         var launch = BuildPipeline.PrepareLaunch(s.OutputPath, width: int.Parse(dimensions[0]), height: int.Parse(dimensions[1]),
-            car: Car(s), borderless: display.Borderless, course: lan?.Course ?? (s.QuickRace ? Course(s) : GameContent.DefaultCourse),
+            car: Car(s), borderless: display.WindowMode == 1, course: lan?.Course ?? (s.QuickRace ? Course(s) : GameContent.DefaultCourse),
             game: lan == null && !s.QuickRace, vr: vr, style: style, desktopFps: display.DesktopFps,
             vrRefresh: s.VrRefresh, vrScale: s.VrScale, smoothVrMotion: s.SmoothVrMotion, n64LowRaster: s.N64LowRaster && version >= GameContent.N64RasterVersion,
             remasteredHour: s.RemasteredHour, remasteredMsaa: quality.RemasteredMsaa, remasteredWeather: s.RemasteredWeather, remasteredCamera: s.RemasteredCamera,
@@ -43,7 +43,8 @@ internal static class RaceLaunch
             rayTracedShadows: quality.RayTracedShadows, rayTracedReflections: quality.RayTracedReflections, rayTracedIndirect: quality.RayTracedIndirect,
             materialRoughness: quality.MaterialRoughness, carClearCoat: quality.CarClearCoat, highDetailRoad: quality.HighDetailRoad, highDetailScenery: quality.HighDetailScenery,
             shadowRays: quality.ShadowRays, wetTireSpray: quality.WetTireSpray, volumetricLighting: quality.VolumetricLighting, lan: lan, customContent: s.CustomContent,
-            enhancedPhysics: s.EnhancedPhysics, practice: practice);
+            enhancedPhysics: s.EnhancedPhysics, practice: practice, upscaling: DesktopUpscaling.Read(s),
+            exclusiveFullscreen: !vr && display.ExclusiveFullscreen);
         if (vr && !string.IsNullOrEmpty(s.VrRuntime))
             launch.Environment["XR_RUNTIME_JSON"] = OpenXrRuntime.Resolve(s.VrRuntime);
         return launch;
@@ -78,6 +79,7 @@ internal static class RaceLaunch
             VrCar = ValidCar(s.VrCar),
             VrCourse = GameContent.AllowsCourse(s.VrCourse, s.CustomContent) ? s.VrCourse : GameContent.DefaultCourse,
             VrQuality = RemasteredQuality.Read(s, true),
+            Upscaling = DesktopUpscaling.Read(s),
             GraphicsProfiles = profiles
         };
     }

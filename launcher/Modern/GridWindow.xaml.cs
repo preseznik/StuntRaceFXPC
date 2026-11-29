@@ -294,6 +294,7 @@ internal partial class GridWindow : Window
         {
             Resolution = display.Resolution,
             Borderless = display.Borderless,
+            ExclusiveFullscreen = display.ExclusiveFullscreen,
             DesktopFps = display.DesktopFps,
             WindowSize = bounds.Width > 0 && bounds.Height > 0
                 ? new LauncherWindowSize(bounds.Width, bounds.Height, maximized) : settings.WindowSize,

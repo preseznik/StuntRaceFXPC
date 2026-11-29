@@ -12,6 +12,8 @@ You need Windows x64 and your own **Stunt Race FX (USA) (Rev 1)** ROM. The launc
 
 Under **Settings → Graphics → VR**, **OpenXR runtime** defaults to Automatic. Choose an installed runtime such as SteamVR or Virtual Desktop (VDXR), or use **Choose runtime file…** for another runtime’s JSON manifest. The override applies only to this game. After a VR launch, this panel shows the runtime and headset reported by the game.
 
+Under **Settings → Graphics → Remastered**, select **DLSS** or **FSR** and choose **Quality**, **Balanced**, or **Performance** for desktop Quick Race. Rebuild the game after updating. FSR is included. To use experimental DLSS on an NVIDIA RTX GPU, place a compatible `nvngx_dlss.dll` beside `StuntRaceFX.Launcher.exe`. The renderer uses NGX Core from your NVIDIA driver. This path was tested with driver 616.92 and DLL version 310.9.16. The launcher uses MSAA Off with either upscaler.
+
 Use **WASD** or the arrow keys to drive, **Space** to boost, and **P** to pause. Adjust gamepad bindings in **Settings → Controls**.
 
 Custom courses and vehicles are enabled by default for Quick Race and LAN. You can turn them off in **Settings → Content**.

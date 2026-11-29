@@ -1,6 +1,11 @@
 namespace StuntRaceFX.Launcher;
 
-internal sealed record DisplaySettings(string Resolution = "1920 x 1080", bool Borderless = false, int DesktopFps = 0);
+internal sealed record DisplaySettings(string Resolution = "1920 x 1080", bool Borderless = false, int DesktopFps = 0,
+    bool ExclusiveFullscreen = false)
+{
+    internal static readonly string[] Modes = ["Windowed", "Borderless fullscreen", "Exclusive fullscreen"];
+    internal int WindowMode => ExclusiveFullscreen ? 2 : Borderless ? 1 : 0;
+}
 
 // Outer window size in device-independent pixels, shared by both interfaces.
 internal sealed record LauncherWindowSize(double Width, double Height, bool Maximized)
@@ -16,7 +21,7 @@ internal sealed record LauncherSettings(string RomPath = "", string OutputPath =
     int RemasteredMsaa = 0, string RemasteredWeather = "clear", string RemasteredCamera = "chase", bool CameraLook = false,
     int MaxCameraDistance = GameContent.DefaultCameraDistance, string? QuickRaceStyle = null, string? NormalStyle = null, bool NormalVr = false, string VrCar = "4wd", bool ClassicSnes = false, bool HideRaceHud = false, bool RayTracedShadows = false, bool RayTracedReflections = false, bool RayTracedIndirect = false, bool MaterialRoughness = false, bool CarClearCoat = false, bool HighDetailRoad = false, bool HighDetailScenery = false, int ShadowRays = 4, bool WetTireSpray = false, bool VolumetricLighting = false, string? VrStyle = null, bool SmoothVrMotion = true, bool CustomContent = true, string? LauncherTheme = null, bool ClassicLauncher = false, string? WpfTheme = null,
     string DesktopQualityPreset = "Custom", RemasteredQuality? VrQuality = null, bool EnhancedPhysics = false,
-    LauncherWindowSize? WindowSize = null, string VrRuntime = "");
+    LauncherWindowSize? WindowSize = null, string VrRuntime = "", DesktopUpscaling? Upscaling = null, bool ExclusiveFullscreen = false);
 
 internal sealed record RemasteredQuality(
     int RemasteredMsaa = 0, bool RayTracedShadows = false, bool RayTracedReflections = false,

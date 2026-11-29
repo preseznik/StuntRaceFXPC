@@ -20,6 +20,8 @@
 #include "generated_manifest.hpp"
 #include "generated_courses.hpp"
 #include "generated_world.hpp"
+#include "dlss11.hpp"
+#include "fsr11.hpp"
 #include <windows.h>
 #include <windowsx.h>
 #include <d3d11.h>
@@ -32,16 +34,20 @@
 #include <climits>
 #include <cfloat>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <deque>
 #include <fstream>
 #include <iostream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -65,6 +71,7 @@ struct GpuVertex {
     std::array<float,4> road_origin_bias{};
     SurfaceFinish finish=SurfaceFinish::none;
 };
+#include "temporal_geometry.inc"
 #include "ray_shadows.inc"
 struct RenderSprite {
     unsigned table=0,phase=0;
@@ -72,6 +79,7 @@ struct RenderSprite {
     float diameter=0;
     bool wheel=false;
     float steer=0,spin=0;
+    bool grounded=false;
 };
 struct RenderVehicle {
     unsigned descriptor=0;
@@ -80,6 +88,7 @@ struct RenderVehicle {
     std::vector<RenderSprite> sprites;
     bool player=false;
     float route_follow=0;
+    float road_lift=0;
     bool source_model=false; // The articulated Bonus Trax cab and cargo have their own shells and wheels.
     float heading=0;
     bool remote_rally_truck=false;
@@ -157,6 +166,7 @@ struct Controls {
     unsigned width=1280, height=720;
     std::size_t count=0;
     bool back=false,race=false,restart=false,paused=false,recenter=false;
+    bool exclusive_fullscreen=false,toggle_exclusive=false;
 };
 Controls controls;
 enum class RaceCamera { chase,far_chase,cockpit,bonnet,isometric,count };
@@ -209,14 +219,22 @@ HWND race_hud=nullptr;
 bool race_hud_visible=true;
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARAM data) {
     switch(message) {
+    case WM_CLOSE:
+        if(controls.exclusive_fullscreen){game_closing=true;return 0;}
+        break;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     case WM_SIZE:
         if (LOWORD(data) && HIWORD(data)) { controls.width=LOWORD(data); controls.height=HIWORD(data); controls.resize=true;
         }
         return 0;
     case WM_KEYDOWN:
-        if (key==VK_ESCAPE) { DestroyWindow(window); return 0; }
+        if (key==VK_ESCAPE) {
+            if(controls.exclusive_fullscreen)game_closing=true;
+            else DestroyWindow(window);
+            return 0;
+        }
         if(key==VK_F11 && !(data&(1L<<30))) {
+            if(controls.exclusive_fullscreen){controls.toggle_exclusive=true;return 0;}
             static WINDOWPLACEMENT placement{};placement.length=sizeof(WINDOWPLACEMENT);
             const auto style=GetWindowLongPtrW(window,GWL_STYLE);
             if(style&WS_OVERLAPPEDWINDOW) {
@@ -288,6 +306,27 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARAM data)
 }
 
 enum class RaceLook { classic,n64,remastered };
+enum class Upscaler { off,bilinear,fsr1,dlss,fsr };
+enum class TemporalDebug { off,depth,motion };
+constexpr unsigned temporal_jitter_phases=32;
+
+const char* upscaler_name(Upscaler mode) {
+    switch(mode) {
+        case Upscaler::bilinear:return "bilinear";
+        case Upscaler::fsr1:return "fsr1";
+        case Upscaler::dlss:return "dlss";
+        case Upscaler::fsr:return "fsr";
+        default:return "off";
+    }
+}
+
+const char* quality_name(TemporalQuality quality) {
+    switch(quality) {
+        case TemporalQuality::balanced:return "Balanced";
+        case TemporalQuality::performance:return "Performance";
+        default:return "Quality";
+    }
+}
 
 struct RaceWeather {
     float clouds=0, extinction=0, rain=0, seconds=0; // matches Atmosphere in the material shader
@@ -301,9 +340,28 @@ struct RaceGraphics {
     bool ray_shadows=false,ray_reflections=false,indirect_light=false,material_roughness=false,clear_coat=false,high_detail_road=false,high_detail_scenery=false;
     unsigned shadow_rays=4;
     bool wet_tire_spray=false,volumetric_lighting=false,drift_effects=false;
+    Upscaler upscaler=Upscaler::off;
+    TemporalDebug temporal_debug=TemporalDebug::off;
+    TemporalQuality upscaler_quality=TemporalQuality::quality;
 };
 
 class DriftTrails;
+std::filesystem::path renderer_executable_directory() {
+    constexpr DWORD capacity=32768;
+    std::wstring executable(capacity,L'\0');
+    const DWORD length=GetModuleFileNameW(nullptr,executable.data(),capacity);
+    if(!length || length>=capacity)throw std::runtime_error("Could not locate the game executable for the upscaler.");
+    executable.resize(length);
+    return std::filesystem::path(executable).parent_path();
+}
+#include "dlss_runtime.inc"
+#include "fsr_runtime.inc"
+using RoadTriangle=std::array<std::array<double,3>,3>;
+struct BarrierRoadSection {
+    std::vector<RoadTriangle> faces;
+    double lowest_y=std::numeric_limits<double>::lowest(); // native Y increases downward
+};
+srf::SceneryPose supported_barrier(srf::SceneryPose pose,const srf::WorldModel& model,std::span<const BarrierRoadSection> ground);
 class Renderer {
     HWND output_window{};
     DesktopFrameLimit frame_limit;
@@ -338,18 +396,61 @@ class Renderer {
     float probe_cloud_cover=-1;
     bool probe_dirty=true;
     std::array<float,4> course_probe_step{};
-    SceneTarget sampled_scene;
     UINT coverage_samples=1;
-    ComPtr<ID3D11Texture2D> resolved_scene;
-    ComPtr<ID3D11ShaderResourceView> scene_view,material_tiles,foliage_mips;
+    ComPtr<ID3D11ShaderResourceView> material_tiles,foliage_mips;
     ComPtr<ID3D11SamplerState> asphalt_sampler;
     ComPtr<ID3D11PixelShader> display_ps,eye_display_ps;
-    struct EyeSurface {
+    const Upscaler upscaler;
+    const TemporalDebug temporal_debug;
+    const TemporalQuality upscaler_quality;
+    bool use_dlss() const {return upscaler==Upscaler::dlss;}
+    bool use_fsr() const {return upscaler==Upscaler::fsr;}
+    bool temporal_upscaling() const {return use_dlss() || use_fsr();}
+    bool capture_temporal() const {return temporal_upscaling() || temporal_debug!=TemporalDebug::off;}
+    TemporalGeometry temporal_geometry;
+    struct TemporalView {
+        std::array<float,4> angles,target_distance,projection,viewport;
+    };
+    struct TemporalConstants {
+        TemporalView previous;
+        std::array<float,4> viewport;
+        std::array<float,4> jitter;
+        std::array<float,4> reactivity;
+    };
+    std::optional<TemporalView> previous_temporal_view;
+    RaceCamera previous_temporal_camera{};
+    bool previous_temporal_grid=false;
+    ComPtr<ID3D11RenderTargetView> temporal_target;
+    ComPtr<ID3D11ShaderResourceView> temporal_view;
+    ComPtr<ID3D11PixelShader> temporal_display;
+    ComPtr<ID3D11Buffer> temporal_constants,temporal_positions,temporal_static_vertex;
+    UINT temporal_buffer_bytes=0;
+    unsigned temporal_uploads=2;
+    DlssRuntime dlss;
+    FsrRuntime fsr;
+    ComPtr<ID3D11Texture2D> temporal_depth,temporal_motion,dlss_output;
+    ComPtr<ID3D11RenderTargetView> temporal_motion_target;
+    ComPtr<ID3D11Texture2D> previous_temporal_depth,temporal_reactive;
+    ComPtr<ID3D11ShaderResourceView> temporal_depth_view,previous_depth_view,temporal_motion_view;
+    ComPtr<ID3D11ShaderResourceView> reactive_view,dlss_output_view;
+    ComPtr<ID3D11RenderTargetView> temporal_reactive_target;
+    ComPtr<ID3D11PixelShader> temporal_reactive_shader,dlss_disocclusion_shader;
+    std::array<float,2> jitter{};
+    unsigned jitter_phase=0;
+    bool reset_upscaler=true;
+    SrfFsrFrame fsr_frame{};
+    std::chrono::steady_clock::time_point previous_fsr_frame{};
+    ComPtr<ID3D11SamplerState> upscale_sampler;
+    ComPtr<ID3D11PixelShader> easu_ps, upscale_ps, upscale_eye_ps;
+    struct SampledScene {
         SceneTarget scene;
         ComPtr<ID3D11Texture2D> resolved;
         ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11RenderTargetView> easu_target;
+        ComPtr<ID3D11ShaderResourceView> easu_view;
     };
-    std::map<std::pair<UINT,UINT>,EyeSurface> eye_surfaces;
+    SampledScene sampled_scene;
+    std::map<std::pair<UINT,UINT>,SampledScene> eye_surfaces;
     static constexpr UINT car_shadow_size=512;
     static constexpr UINT course_shadow_size=4096;
     ComPtr<ID3D11VertexShader> car_shadow_vs;
@@ -393,13 +494,24 @@ class Renderer {
             }
             return;
         }
-        if(!swapchain)return;
-        check(swapchain->Present(frame_limit.capped()?0:1,0),"Present");
+        const UINT sync=frame_limit.capped()?0:1;
+        if(use_fsr() && output_window) {
+            context->OMSetRenderTargets(0,nullptr,nullptr);
+            fsr.present(desktop.color.Get(),sync);
+        } else if(swapchain) {
+            const auto result=swapchain->Present(sync,0);
+            check(result,"Present");
+            desktop_presented=result==S_OK;
+        }
+        else return;
         frame_limit.wait();
     }
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGISwapChain> swapchain;
+    bool exclusive_managed=false;
+    bool exclusive_requested=false,exclusive_attempted=false,desktop_presented=false;
+    WINDOWPLACEMENT windowed_placement{sizeof(WINDOWPLACEMENT)};
     SceneTarget desktop;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
@@ -449,7 +561,10 @@ class Renderer {
     std::map<std::pair<unsigned,unsigned>,TextureLocation> texture_locations;
     std::array<bool,256> textured_materials{};
     std::map<std::pair<unsigned,std::size_t>,std::vector<srf::SurfaceOffset>> surface_offsets;
+    std::map<std::pair<unsigned,std::size_t>,std::vector<std::array<float,3>>> forest_stripes;
     std::map<std::pair<unsigned,std::size_t>,std::vector<bool>> barrier_backs;
+    bool course_has_barriers=false;
+    std::vector<BarrierRoadSection> barrier_ground;
     UINT vertex_count=0,surface_vertex_count=0,world_vertex_count=0,line_count=0,world_line_count=0;
     UINT two_sided_world_start=0;
     bool vehicle_depth_pass=false;
@@ -474,6 +589,12 @@ class Renderer {
     }
 public:
     bool grid_sweep=false;
+    void reset_temporal_history() {
+        previous_temporal_view.reset();
+        temporal_geometry.reset();
+        jitter_phase=0;
+        temporal_uploads=2;
+    }
     void use_classic_frame(const srf::Rom& rom) {
         if(n64_mode || !low_raster)return;
         srf::DemoDashboard surround(rom);
@@ -490,8 +611,12 @@ public:
         check(device->CreateUnorderedAccessView(volume.Get(),nullptr,probe_output.ReleaseAndGetAddressOf()),"Irradiance write view");
         check(device->CreateShaderResourceView(volume.Get(),nullptr,probe_view.ReleaseAndGetAddressOf()),"Irradiance sample view");
     }
+    bool forest_course=false;
     void select_course(std::optional<srf::CourseId> course,std::optional<srf::StuntCourse> stunt={}) {
+        reset_temporal_history();
         road_offsets.clear();
+        course_has_barriers=course==srf::CourseId::sea_breeze || course==srf::CourseId::harbor_city;
+        barrier_ground.clear();
         course_road_detail=high_detail_road && course.has_value();
         owl_scenery=high_detail_scenery && course==srf::CourseId::night_owl;
         course_scenery_detail=high_detail_scenery && (course==srf::CourseId::kings_forest || course==srf::CourseId::easy_ride);
@@ -501,7 +626,8 @@ public:
         sunset_style=enhanced_scene && course==srf::CourseId::sunset_valley;
         night_style=enhanced_scene && (course==srf::CourseId::night_owl || course==srf::CourseId::night_cruise || course==srf::CourseId::harbor_city);
         cruise_style=enhanced_scene && course==srf::CourseId::night_cruise;
-        forest_style=enhanced_scene && course==srf::CourseId::kings_forest;
+        forest_course=course==srf::CourseId::kings_forest;
+        forest_style=enhanced_scene && forest_course;
         city_style=enhanced_scene && course==srf::kasumi_loop.id;
         mesa_style=enhanced_scene && course==srf::CourseId::ember_mesa;
         sea_style=enhanced_scene && course==srf::CourseId::sea_breeze;
@@ -528,13 +654,17 @@ public:
     Renderer(HWND window,ID3D11Device* headset_device=nullptr,unsigned fps=0,RaceGraphics graphics={},std::optional<srf::CourseId> course=srf::CourseId::easy_ride):
         output_window(window),frame_limit(fps),enhanced_scene(graphics.look!=RaceLook::classic),n64_mode(graphics.look==RaceLook::n64),
         start_hour(graphics.hour),low_raster(graphics.low_raster),trace_sun(graphics.ray_shadows),trace_reflections(graphics.ray_reflections),trace_indirect(graphics.indirect_light),
-        roughness(graphics.material_roughness),clear_coat(graphics.clear_coat),high_detail_road(graphics.high_detail_road),high_detail_scenery(graphics.high_detail_scenery),weather(graphics.weather) {
+        roughness(graphics.material_roughness),clear_coat(graphics.clear_coat),high_detail_road(graphics.high_detail_road),high_detail_scenery(graphics.high_detail_scenery),
+        weather(graphics.weather),upscaler(graphics.upscaler),temporal_debug(graphics.temporal_debug),upscaler_quality(graphics.upscaler_quality) {
         select_course(course);
         headset_output=headset_device!=nullptr;
         D3D_FEATURE_LEVEL level;
         const D3D_FEATURE_LEVEL requested[]{D3D_FEATURE_LEVEL_11_0};
         HRESULT hr=E_FAIL;
-        if(headset_device){
+        if(use_fsr()) {
+            fsr.initialize(window,device.GetAddressOf(),context.GetAddressOf());
+            hr=S_OK;
+        } else if(headset_device){
             device=headset_device;device->GetImmediateContext(&context);hr=S_OK;
             if(window){
                 ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIFactory> factory;
@@ -569,6 +699,9 @@ R"(
 cbuffer View : register(b0) { float cy,sy,cp,sp,aspect,zoom,distance,road_pass; float3 target; float eye_enabled;
     float4 eye_offset,eye_right,eye_up,eye_forward,projection,shadow_origin,shadow_axis,sun;
     float isometric,cutaway; float2 view_padding; float4 car_centers[4],probe_step; };
+#ifdef TEMPORAL_CAPTURE
+cbuffer Temporal : register(b3) { float4 old_angles,old_target_distance,old_projection,old_viewport,current_viewport,jitter_clip; };
+#endif
 cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,texture_weight; float rows_per_pixel; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float4 panorama_fog_color; float4 city_lamps[8]; float4 city_light; };
 Texture2DArray<float4> tiles:register(t0);
 #if ROADSIDE_SCENERY
@@ -578,7 +711,11 @@ Texture2DArray<float4> dusk_tiles:register(t3);
 Texture2DArray<uint> palette_indices:register(t4);
 Texture2D<uint> colors:register(t2);
 SamplerState tile_sampler:register(s0);
-struct Vertex { float3 position:POSITION; float3 color:COLOR; float3 uv:TEXCOORD; float painter_depth:TEXCOORD1; float4 road:TEXCOORD2; uint finish:TEXCOORD6; };
+struct Vertex { float3 position:POSITION; float3 color:COLOR; float3 uv:TEXCOORD; float painter_depth:TEXCOORD1; float4 road:TEXCOORD2; uint finish:TEXCOORD6;
+#ifdef TEMPORAL_CAPTURE
+    float4 previous:POSITION1;
+#endif
+};
 #ifdef REMASTERED_LIGHT
 Texture2D<float> car_depth:register(t8);
 Texture2D<float> course_depth:register(t9);
@@ -650,6 +787,11 @@ float car_shadow_light(float3 projected) {
 }
 #endif
 struct Pixel { float4 position:SV_POSITION; float3 color:COLOR; float3 uv:TEXCOORD;
+#ifdef TEMPORAL_CAPTURE
+    float3 previous_clip:TEXCOORD7;
+    nointerpolation float tracked:TEXCOORD8;
+    float3 current_clip:TEXCOORD9;
+#endif
 #ifdef ENHANCED_SCENE
     float3 shadow:TEXCOORD3;
 #endif
@@ -701,6 +843,18 @@ Pixel vertex_main(Vertex v) {
     o.shadow=float3(dot(offset.xz,shadow_axis.xy),dot(offset.xz,shadow_axis.zw),offset.y);
     o.view_pos=p;
     o.fog=.68*smoothstep(85,340,p.z*shadow_origin.w);
+#endif
+#ifdef TEMPORAL_CAPTURE
+    float3 old_p=(v.previous.w>0?v.previous.xyz:v.position)-old_target_distance.xyz;
+    old_p=float3(old_angles.x*old_p.x+old_angles.y*old_p.z,old_p.y,-old_angles.y*old_p.x+old_angles.x*old_p.z);
+    old_p=float3(old_p.x,old_angles.z*old_p.y-old_angles.w*old_p.z,
+        old_angles.w*old_p.y+old_angles.z*old_p.z+old_target_distance.w);
+    o.previous_clip=float3(old_p.xy*old_projection.xy,old_projection.z>0 ? 1 : old_p.z);
+    o.current_clip=o.position.xyw;
+    o.tracked=old_projection.w>0 && v.previous.w>=0;
+#ifdef UPSCALE_CAPTURE
+    o.position.xy+=jitter_clip.xy*o.position.w;
+#endif
 #endif
     o.color=v.color; o.uv=v.uv; return o;
 }
@@ -1066,6 +1220,46 @@ float4 pixel_main(Pixel p):SV_TARGET {
 #endif
     return float4(rgb,1);
 }
+#ifdef TEMPORAL_CAPTURE
+struct TemporalOutput {
+    float4 color:SV_TARGET0;
+#ifdef UPSCALE_CAPTURE
+    float depth:SV_TARGET1;
+    float2 motion:SV_TARGET2;
+#else
+    float4 geometry:SV_TARGET1;
+#endif
+};
+TemporalOutput temporal_pixel(Pixel p) {
+    TemporalOutput o;
+    o.color=pixel_main(p);
+    // Road priority can override the rasterized Z. The current projection's
+    // interpolated clip W still gives geometric reversed Z in perspective.
+#ifdef FSR_CAPTURE
+    // FSR reconstructs view Z from perspective depth, including in the
+    // orthographic camera. Preserve geometric Z when encoding that input.
+    const float depth=.0005/(isometric ? max(.0005,4*(1-p.position.z)) : p.current_clip.z);
+#else
+    const float depth=isometric ? p.position.z : .0005/p.current_clip.z;
+#endif
+    const bool valid=p.tracked>0 && p.previous_clip.z>.0005;
+    float2 motion=0;
+    if(valid) {
+        // Lines can shade a pixel whose center lies off the line. Evaluate
+        // both positions at the same interpolated surface point.
+        const float2 previous_pixel=old_viewport.xy+(p.previous_clip.xy/p.previous_clip.z*float2(.5,-.5)+.5)*old_viewport.zw;
+        const float2 current_pixel=current_viewport.xy+(p.current_clip.xy/p.current_clip.z*float2(.5,-.5)+.5)*current_viewport.zw;
+        motion=previous_pixel-current_pixel;
+    }
+#ifdef UPSCALE_CAPTURE
+    o.depth=depth;
+    o.motion=motion;
+#else
+    o.geometry=float4(motion,depth,valid ? 1 : 0);
+#endif
+    return o;
+}
+#endif
 )";
         const D3D_SHADER_MACRO xr_color[]={{"XR_COLOR","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO enhanced_macros[]={{"ENHANCED_SCENE","1"},{"REMASTERED_LIGHT","1"},{nullptr,nullptr}};
@@ -1076,9 +1270,24 @@ float4 pixel_main(Pixel p):SV_TARGET {
             {"RAY_WET_REFLECTIONS",trace_reflections?"1":"0"},{"RAY_INDIRECT",trace_indirect?"1":"0"},
             {"ROADSIDE_SCENERY",high_detail_scenery?"1":"0"},{"ROAD_DETAIL",high_detail_road?"1":"0"},{"MATERIAL_ROUGHNESS",roughness?"1":"0"},{"CAR_CLEAR_COAT",clear_coat?"1":"0"},{nullptr,nullptr}};
         const auto pixel_macros=headset_output && !enhanced_scene?xr_color:(trace_sun || trace_reflections || trace_indirect || roughness || clear_coat || high_detail_road || high_detail_scenery)?ray_macros:scene_macros;
+        std::vector<D3D_SHADER_MACRO> temporal_macros;
+        const bool capture=capture_temporal();
+        if(capture) {
+            for(auto* macro=pixel_macros;macro && macro->Name;++macro)temporal_macros.push_back(*macro);
+            temporal_macros.push_back({"TEMPORAL_CAPTURE","1"});
+            if(temporal_upscaling())temporal_macros.push_back({"UPSCALE_CAPTURE","1"});
+            if(use_fsr())temporal_macros.push_back({"FSR_CAPTURE","1"});
+            temporal_macros.push_back({nullptr,nullptr});
+        }
         ComPtr<ID3DBlob> vertex_blob,pixel_blob,errors;
-        check(D3DCompile(shader,sizeof(shader),nullptr,(roughness || clear_coat || high_detail_road || high_detail_scenery)?pixel_macros:scene_macros,nullptr,"vertex_main","vs_5_0",0,0,&vertex_blob,&errors),"Vertex shader");
-        check(D3DCompile(shader,sizeof(shader),nullptr,pixel_macros,nullptr,"pixel_main","ps_5_0",0,0,&pixel_blob,&errors),"Pixel shader");
+        const auto vertex_macros=(roughness || clear_coat || high_detail_road || high_detail_scenery)?pixel_macros:scene_macros;
+        const auto compile_scene=[&](const D3D_SHADER_MACRO* macros,const char* entry,const char* profile,ComPtr<ID3DBlob>& blob) {
+            const auto hr=D3DCompile(shader,sizeof(shader),nullptr,macros,nullptr,entry,profile,0,0,&blob,errors.ReleaseAndGetAddressOf());
+            if(FAILED(hr) && errors)throw std::runtime_error(static_cast<const char*>(errors->GetBufferPointer()));
+            check(hr,"Scene shader compilation");
+        };
+        compile_scene(capture?temporal_macros.data():vertex_macros,"vertex_main","vs_5_0",vertex_blob);
+        compile_scene(capture?temporal_macros.data():pixel_macros,capture?"temporal_pixel":"pixel_main","ps_5_0",pixel_blob);
         check(device->CreateVertexShader(vertex_blob->GetBufferPointer(),vertex_blob->GetBufferSize(),nullptr,&vs),"Vertex shader creation");
         check(device->CreatePixelShader(pixel_blob->GetBufferPointer(),pixel_blob->GetBufferSize(),nullptr,&ps),"Pixel shader creation");
         if(trace_indirect) {
@@ -1100,6 +1309,9 @@ float4 pixel_main(Pixel p):SV_TARGET {
 R"(
 cbuffer View : register(b0) { float cy,sy,cp,sp,aspect,zoom,distance,road_pass; float3 target; float eye_enabled;
     float4 eye_offset,eye_right,eye_up,eye_forward,projection,shadow_origin,shadow_axis,sun; float isometric; };
+#ifdef UPSCALE_CAPTURE
+cbuffer Temporal : register(b3) { float4 old_angles,old_target_distance,old_projection,old_viewport,current_viewport,jitter_clip; };
+#endif
 cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,pad2a,pad2b; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float3 panorama_fog_color; uint harbor_windows; };
 Texture2DArray<uint> indices:register(t1);
 Texture2D<uint> colors:register(t2);
@@ -1110,6 +1322,9 @@ Pixel background_vertex(uint id:SV_VertexID) {
     p.position=float4(p.uv*float2(2,-2)+float2(-1,1),0,1);return p;
 }
 float4 background_pixel(Pixel p):SV_TARGET {
+#ifdef UPSCALE_CAPTURE
+    p.uv-=jitter_clip.xy*float2(.5,-.5);
+#endif
 #ifdef ENHANCED_SCENE
     float2 ray=(p.uv*float2(2,-2)+float2(-1,1))*float2(aspect,1)/zoom;
     float3 camera_ray=float3(ray,1);
@@ -1244,7 +1459,7 @@ float4 rain_pixel(Pixel p):SV_TARGET {
         ComPtr<ID3DBlob> backdrop_vertex_blob,backdrop_pixel_blob;
         check(D3DCompile(background_shader,sizeof(background_shader),nullptr,nullptr,nullptr,"background_vertex","vs_5_0",0,0,&backdrop_vertex_blob,&errors),"Backdrop vertex shader");
         check(device->CreateVertexShader(backdrop_vertex_blob->GetBufferPointer(),backdrop_vertex_blob->GetBufferSize(),nullptr,&backdrop_vs),"Backdrop vertex shader creation");
-        check(D3DCompile(background_shader,sizeof(background_shader),nullptr,pixel_macros,nullptr,"background_pixel","ps_5_0",0,0,&backdrop_pixel_blob,&errors),"Backdrop pixel shader");
+        check(D3DCompile(background_shader,sizeof(background_shader),nullptr,temporal_upscaling()?temporal_macros.data():pixel_macros,nullptr,"background_pixel","ps_5_0",0,0,&backdrop_pixel_blob,&errors),"Backdrop pixel shader");
         check(device->CreatePixelShader(backdrop_pixel_blob->GetBufferPointer(),backdrop_pixel_blob->GetBufferSize(),nullptr,&backdrop_ps),"Backdrop pixel shader creation");
         if(graphics.look==RaceLook::remastered) {
             // Fall back to the highest mutually supported color/depth sample count.
@@ -1330,8 +1545,9 @@ float4 rain_pixel(Pixel p):SV_TARGET {
             {"TEXCOORD",0,DXGI_FORMAT_R32G32B32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"TEXCOORD",1,DXGI_FORMAT_R32_FLOAT,0,36,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"TEXCOORD",2,DXGI_FORMAT_R32G32B32A32_FLOAT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TEXCOORD",6,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertex,finish),D3D11_INPUT_PER_VERTEX_DATA,0}};
-        check(device->CreateInputLayout(elements,std::size(elements),vertex_blob->GetBufferPointer(),vertex_blob->GetBufferSize(),&layout),"Vertex layout");
+            {"TEXCOORD",6,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertex,finish),D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"POSITION",1,DXGI_FORMAT_R32G32B32A32_FLOAT,1,0,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        check(device->CreateInputLayout(elements,std::size(elements)-(capture?0:1),vertex_blob->GetBufferPointer(),vertex_blob->GetBufferSize(),&layout),"Vertex layout");
         D3D11_BUFFER_DESC buffer{}; buffer.ByteWidth=sizeof(Constants);
         buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER; buffer.Usage=D3D11_USAGE_DEFAULT;
         check(device->CreateBuffer(&buffer,nullptr,&constants),"View constants");
@@ -1366,12 +1582,17 @@ float4 rain_pixel(Pixel p):SV_TARGET {
             check(device->CreateDepthStencilState(&depth_desc,&spray_depth),"Tire spray depth test");
         }
         D3D11_BLEND_DESC no_color{};
+        no_color.IndependentBlendEnable=capture;
         no_color.RenderTarget[0].RenderTargetWriteMask=0;
         check(device->CreateBlendState(&no_color,&depth_only),"Depth-only world pass");
         D3D11_SAMPLER_DESC sampler{};sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
         sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
         sampler.MaxLOD=D3D11_FLOAT32_MAX;
         check(device->CreateSamplerState(&sampler,&texture_sampler),"Original texture sampler");
+        if(upscaler!=Upscaler::off && !temporal_upscaling())init_upscaler();
+        if(capture)init_temporal_capture();
+        if(temporal_upscaling())init_temporal_reactivity();
+        if(temporal_debug!=TemporalDebug::off)init_temporal_debug();
         load_textures({});
         if(graphics.volumetric_lighting)init_volume();
         if(window || !headset_device)resize(controls.width,controls.height);
@@ -1482,7 +1703,7 @@ float4 main(float4 position : SV_Position) : SV_Target {
     void load_textures(std::span<const srf::WorldSprite> sprites, std::span<const srf::WorldSprite> dusk = {}) {
         constexpr unsigned side=128;
         texture_locations.clear();
-        textured_materials.fill(false);surface_offsets.clear();barrier_backs.clear();
+        textured_materials.fill(false);surface_offsets.clear();forest_stripes.clear();barrier_backs.clear();
         landscape_buffer.Reset();landscape_vertex_count=0;forest_banks.clear();
         course_shadow_poses.clear();course_shadow_dirty=true;probe_dirty=true;
         ray_nodes.Reset();ray_faces.Reset();ray_landscape.clear();
@@ -1632,25 +1853,326 @@ float4 main(float4 position : SV_Position) : SV_Target {
         }
         return result;
     }
+    void init_upscaler() {
+        constexpr char shader[]=
+#include "spatial_upscale.hlsl.inc"
+        ;
+        const auto compile=[&](const char* entry,bool linear_output,ComPtr<ID3D11PixelShader>& result) {
+            const D3D_SHADER_MACRO macros[]={{"LINEAR_OUTPUT",linear_output?"1":"0"},{nullptr,nullptr}};
+            ComPtr<ID3DBlob> code, errors;
+            const auto hr=D3DCompile(shader,sizeof(shader),nullptr,macros,nullptr,entry,"ps_5_0",0,0,&code,&errors);
+            if(FAILED(hr) && errors)throw std::runtime_error(static_cast<const char*>(errors->GetBufferPointer()));
+            check(hr,"Upscaling shader compilation");
+            check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&result),"Upscaling shader");
+        };
+        const bool fsr=upscaler==Upscaler::fsr1;
+        if(fsr)compile("easu_pixel",false,easu_ps);
+        compile(fsr?"rcas_pixel":"bilinear_pixel",false,upscale_ps);
+        if(headset_output)compile(fsr?"rcas_pixel":"bilinear_pixel",true,upscale_eye_ps);
+        D3D11_SAMPLER_DESC sampler{};
+        sampler.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler.MaxLOD=D3D11_FLOAT32_MAX;
+        check(device->CreateSamplerState(&sampler,&upscale_sampler),"Upscaling sampler");
+    }
+    void init_temporal_debug() {
+        constexpr char shader[]=R"(
+Texture2D<float4> geometry:register(t0);
+float4 main(float4 position:SV_Position):SV_Target {
+    float4 g=geometry.Load(int3(int2(position.xy),0));
+    if(g.z<=0)return float4(0,0,0,1);
+#if SHOW_MOTION
+    if(g.w==0)return float4(.25,0,.25,1);
+    return float4(saturate(.5+g.xy/64),.5,1);
+#else
+    float shade=saturate((log2(g.z)+20)/20);
+    return float4(shade.xxx,1);
+#endif
+}
+)";
+        const D3D_SHADER_MACRO macros[]={{"SHOW_MOTION",temporal_debug==TemporalDebug::motion?"1":"0"},{nullptr,nullptr}};
+        ComPtr<ID3DBlob> code,errors;
+        const auto hr=D3DCompile(shader,sizeof(shader),nullptr,macros,nullptr,"main","ps_5_0",0,0,&code,&errors);
+        if(FAILED(hr) && errors)throw std::runtime_error(static_cast<const char*>(errors->GetBufferPointer()));
+        check(hr,"Temporal debug display shader compilation");
+        check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&temporal_display),"Temporal debug display shader");
+    }
+    void init_temporal_capture() {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=sizeof(TemporalConstants);desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        check(device->CreateBuffer(&desc,nullptr,&temporal_constants),"Temporal view constants");
+        desc.ByteWidth=sizeof(TemporalGeometry::Position);desc.Usage=D3D11_USAGE_IMMUTABLE;desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+        constexpr TemporalGeometry::Position stationary{};
+        const D3D11_SUBRESOURCE_DATA initial{stationary.data(),0,0};
+        check(device->CreateBuffer(&desc,&initial,&temporal_static_vertex),"Static temporal vertex");
+    }
+    void init_temporal_reactivity() {
+        constexpr char shader[]=R"(
+Texture2D<float> depth:register(t0);
+Texture2D<float> previous_depth:register(t1);
+Texture2D<float2> motion:register(t2);
+Texture2D<float4> dlss_output:register(t3);
+Texture2D<float4> scene_color:register(t4);
+Texture2D<float> mask:register(t5);
+SamplerState point_clamp:register(s0);
+cbuffer Temporal:register(b3) {
+    float4 old_angles,old_target_distance,old_projection,old_viewport,current_viewport,jitter_clip,reactivity;
+};
+float nearest(float4 z) { return max(max(z.x,z.y),max(z.z,z.w)); }
+float build_mask(float4 position:SV_Position):SV_Target {
+    if(reactivity.z<=0) return 0;
+    uint width,height;
+    depth.GetDimensions(width,height);
+    const float2 size=float2(width,height);
+    const float near_z=reactivity.z;
+    const float2 uv=position.xy/size;
+    const float current=nearest(depth.GatherRed(point_clamp,(position.xy-.5)/size));
+    if(current>=near_z) return reactivity.w;
+    if(old_projection.w==0) return 0;
+
+    // Match the previous jittered input. A near object can also have left
+    // the pixel outright, so check the old footprint at the screen position.
+    const float2 old_uv=(position.xy+motion.Load(int3(position.xy,0))+reactivity.xy-.5)/size;
+    const float was_near=all(old_uv>=0) && all(old_uv<=1) ?
+        nearest(previous_depth.GatherRed(point_clamp,old_uv)):0;
+    const float old_screen=nearest(previous_depth.GatherRed(point_clamp,uv-.5/size));
+    // A larger range for disocclusions catches nearby geometry that leaves
+    // the view before reaching the clip plane. Require a clear depth step.
+    const float disocclusion=max(.5*near_z,2*current);
+    return max(was_near,old_screen)>=disocclusion ? reactivity.w:0;
+}
+float minimum(float4 c) { return min(min(c.x,c.y),min(c.z,c.w)); }
+float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
+    float4 color=dlss_output.Load(int3(position.xy,0));
+    if(reactivity.z<=0 || old_projection.w==0) return color;
+    const float2 input_uv=uv+jitter_clip.xy*float2(.5,-.5);
+    if(nearest(mask.GatherRed(point_clamp,input_uv))==0 ||
+        nearest(depth.GatherRed(point_clamp,input_uv))>=reactivity.z) return color;
+
+    // Some DLSS models retain stale colors even with the input mask. For
+    // newly exposed pixels, limit history to the colors visible this frame.
+    const float4 r=scene_color.GatherRed(point_clamp,input_uv);
+    const float4 g=scene_color.GatherGreen(point_clamp,input_uv);
+    const float4 b=scene_color.GatherBlue(point_clamp,input_uv);
+    const float3 lo=float3(minimum(r),minimum(g),minimum(b));
+    const float3 hi=float3(nearest(r),nearest(g),nearest(b));
+    color.rgb=clamp(color.rgb,lo-1./255.,hi+1./255.);
+    return color;
+}
+)";
+        const auto compile=[&](const char* entry,ComPtr<ID3D11PixelShader>& pixel_shader) {
+            ComPtr<ID3DBlob> code,errors;
+            const auto hr=D3DCompile(shader,sizeof(shader),nullptr,nullptr,nullptr,entry,"ps_5_0",0,0,&code,&errors);
+            if(FAILED(hr) && errors)throw std::runtime_error(static_cast<const char*>(errors->GetBufferPointer()));
+            check(hr,"Temporal reactivity shader compilation");
+            check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel_shader),"Temporal reactivity shader");
+        };
+        compile("build_mask",temporal_reactive_shader);
+        if(use_dlss())compile("resolve_dlss",dlss_disocclusion_shader);
+    }
+    static float halton(unsigned index,unsigned base) {
+        float value=0,weight=1;
+        for(;index;index/=base) {
+            weight/=float(base);
+            value+=float(index%base)*weight;
+        }
+        return value-.5f;
+    }
+    void prepare_temporal_geometry(const Constants& view,const D3D11_VIEWPORT& viewport) {
+        const auto camera=rendered_camera();
+        if(previous_temporal_camera!=camera || previous_temporal_grid!=grid_sweep)reset_temporal_history();
+        const float zoom=view.isometric?view.zoom/view.distance:view.zoom;
+        const TemporalView current{{view.cy,view.sy,view.cp,view.sp},{view.tx,view.ty,view.tz,view.distance},
+            {zoom/view.aspect,zoom,view.isometric,1},{viewport.TopLeftX,viewport.TopLeftY,viewport.Width,viewport.Height}};
+        if(!previous_temporal_view && (temporal_upscaling() || temporal_debug==TemporalDebug::motion))
+            std::clog<<"Temporal motion history reset\n";
+        auto previous=previous_temporal_view.value_or(current);
+        reset_upscaler=!previous_temporal_view;
+        previous.projection[3]=reset_upscaler?0.f:1.f;
+        const auto previous_jitter=jitter;
+        if(temporal_upscaling()) {
+            const unsigned index=jitter_phase+1;
+            jitter={halton(index,2),halton(index,3)};
+            jitter_phase=index%temporal_jitter_phases;
+        }
+        if(use_fsr()) {
+            const auto now=std::chrono::steady_clock::now();
+            const float elapsed=output_window && !reset_upscaler?
+                std::chrono::duration<float,std::milli>(now-previous_fsr_frame).count():1000.f/60;
+            fsr_frame={jitter[0],jitter[1],std::clamp(elapsed,.01f,100.f),2*std::atan(1.f/view.zoom),
+                float(world_radius/90),reset_upscaler?1u:0u};
+            previous_fsr_frame=now;
+        }
+        // Keep the history bias near the perspective clip plane. Ordinary
+        // track and vehicle surfaces can keep their temporal accumulation.
+        const float near_depth=view.isometric ? 0.f : .0005f*float(world_radius/90)/1.25f;
+        const TemporalConstants history{previous,current.viewport,{2*jitter[0]/viewport.Width,-2*jitter[1]/viewport.Height,0,0},
+            {previous_jitter[0]-jitter[0],previous_jitter[1]-jitter[1],near_depth,use_fsr()?.9f:1.f}};
+        context->UpdateSubresource(temporal_constants.Get(),0,nullptr,&history,0,0);
+        context->VSSetConstantBuffers(3,1,temporal_constants.GetAddressOf());
+        context->PSSetConstantBuffers(3,1,temporal_constants.GetAddressOf());
+
+        if(temporal_uploads) {
+            const auto positions=temporal_geometry.motion_vertices(vertex_count,line_count);
+            const auto bytes=static_cast<UINT>(positions.size()*sizeof(TemporalGeometry::Position));
+            if(bytes>temporal_buffer_bytes) {
+                D3D11_BUFFER_DESC desc{};
+                desc.ByteWidth=bytes;desc.Usage=D3D11_USAGE_DYNAMIC;
+                desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+                check(device->CreateBuffer(&desc,nullptr,temporal_positions.ReleaseAndGetAddressOf()),"Temporal geometry vertices");
+                temporal_buffer_bytes=bytes;
+            }
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            check(context->Map(temporal_positions.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Map temporal geometry vertices");
+            std::memcpy(mapped.pData,positions.data(),bytes);
+            context->Unmap(temporal_positions.Get(),0);
+            --temporal_uploads;
+        }
+        previous_temporal_view=current;
+        previous_temporal_camera=camera;
+        previous_temporal_grid=grid_sweep;
+    }
+    ComPtr<ID3D11Texture2D> temporal_texture(UINT w,UINT h,DXGI_FORMAT format,UINT bind) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=w;desc.Height=h;desc.MipLevels=1;desc.ArraySize=1;desc.SampleDesc.Count=1;
+        desc.Format=format;desc.BindFlags=bind;
+        ComPtr<ID3D11Texture2D> texture;
+        check(device->CreateTexture2D(&desc,nullptr,&texture),"Temporal texture");
+        return texture;
+    }
+    void resize_temporal_target(UINT w,UINT h) {
+        reset_temporal_history();
+        constexpr UINT bindings=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        if(temporal_upscaling()) {
+            if(use_dlss()) {
+                temporal_depth=temporal_texture(w,h,DXGI_FORMAT_R32_FLOAT,bindings);
+                temporal_motion=temporal_texture(w,h,DXGI_FORMAT_R32G32_FLOAT,bindings);
+                temporal_reactive=temporal_texture(w,h,DXGI_FORMAT_R8_UNORM,bindings);
+                dlss_output=temporal_texture(desktop.width,desktop.height,DXGI_FORMAT_R8G8B8A8_UNORM,
+                    D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE);
+                check(device->CreateShaderResourceView(dlss_output.Get(),nullptr,dlss_output_view.ReleaseAndGetAddressOf()),"DLSS output view");
+                check(device->CreateShaderResourceView(temporal_reactive.Get(),nullptr,reactive_view.ReleaseAndGetAddressOf()),"DLSS reactivity view");
+            }
+            check(device->CreateRenderTargetView(temporal_depth.Get(),nullptr,temporal_target.ReleaseAndGetAddressOf()),"Geometric depth target");
+            check(device->CreateRenderTargetView(temporal_motion.Get(),nullptr,temporal_motion_target.ReleaseAndGetAddressOf()),"Temporal motion target");
+            previous_temporal_depth=temporal_texture(w,h,DXGI_FORMAT_R32_FLOAT,D3D11_BIND_SHADER_RESOURCE);
+            check(device->CreateShaderResourceView(temporal_depth.Get(),nullptr,temporal_depth_view.ReleaseAndGetAddressOf()),"Geometric depth view");
+            check(device->CreateShaderResourceView(previous_temporal_depth.Get(),nullptr,previous_depth_view.ReleaseAndGetAddressOf()),"Previous geometric depth view");
+            check(device->CreateShaderResourceView(temporal_motion.Get(),nullptr,temporal_motion_view.ReleaseAndGetAddressOf()),"Temporal motion view");
+            check(device->CreateRenderTargetView(temporal_reactive.Get(),nullptr,temporal_reactive_target.ReleaseAndGetAddressOf()),"Temporal reactivity target");
+        } else {
+            const auto geometry=temporal_texture(w,h,DXGI_FORMAT_R32G32B32A32_FLOAT,bindings);
+            check(device->CreateRenderTargetView(geometry.Get(),nullptr,temporal_target.ReleaseAndGetAddressOf()),"Temporal geometry target");
+            check(device->CreateShaderResourceView(geometry.Get(),nullptr,temporal_view.ReleaseAndGetAddressOf()),"Temporal geometry view");
+        }
+    }
+    void draw_temporal_debug() {
+        context->OMSetRenderTargets(1,desktop.rtv.GetAddressOf(),nullptr);
+        context->OMSetDepthStencilState(nullptr,0);
+        context->RSSetState(sprite_solid.Get());
+        const D3D11_VIEWPORT viewport{0,0,float(desktop.width),float(desktop.height),0,1};
+        context->RSSetViewports(1,&viewport);
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(backdrop_vs.Get(),nullptr,0);
+        context->PSSetShader(temporal_display.Get(),nullptr,0);
+        context->PSSetShaderResources(0,1,temporal_view.GetAddressOf());
+        context->Draw(3,0);
+        ID3D11ShaderResourceView* empty=nullptr;
+        context->PSSetShaderResources(0,1,&empty);
+    }
+    SampledScene make_sampled_scene(UINT w,UINT h,bool readable,const char* output) {
+        const auto scale=[&](UINT size){return upscaler==Upscaler::off?size:std::max(1u,(3*size+2)/4);};
+        auto size=use_dlss()?dlss.resize(context.Get(),w,h,upscaler_quality):SrfDlssSize{scale(w),scale(h)};
+        ComPtr<ID3D11Texture2D> color;
+        if(use_fsr()) {
+            auto targets=fsr.resize(w,h,upscaler_quality);
+            size={targets.width,targets.height};
+            color=std::move(targets.color);
+            temporal_depth=std::move(targets.depth);
+            temporal_motion=std::move(targets.motion);
+            temporal_reactive=std::move(targets.reactive);
+            std::clog<<"FSR provider: "<<targets.version<<" (D3D11On12)\n";
+        }
+        SampledScene surface;
+        surface.scene=make_target(size.width,size.height,std::move(color),DXGI_FORMAT_UNKNOWN,coverage_samples,readable && coverage_samples==1);
+        D3D11_TEXTURE2D_DESC desc{};
+        surface.scene.color->GetDesc(&desc);
+        desc.SampleDesc.Count=1;
+        if(readable) {
+            if(coverage_samples>1) {
+                desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                check(device->CreateTexture2D(&desc,nullptr,&surface.resolved),"Scene MSAA resolve image");
+            }
+            if(!use_fsr())
+                check(device->CreateShaderResourceView(surface.resolved?surface.resolved.Get():surface.scene.color.Get(),nullptr,&surface.view),"Scene color view");
+        }
+        if(upscaler==Upscaler::fsr1) {
+            desc.Width=w;desc.Height=h;
+            desc.BindFlags=D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> easu;
+            check(device->CreateTexture2D(&desc,nullptr,&easu),"FSR 1 intermediate image");
+            check(device->CreateRenderTargetView(easu.Get(),nullptr,&surface.easu_target),"FSR 1 intermediate target");
+            check(device->CreateShaderResourceView(easu.Get(),nullptr,&surface.easu_view),"FSR 1 intermediate view");
+        }
+        if(upscaler!=Upscaler::off) {
+            std::clog<<"Upscaler "<<upscaler_name(upscaler);
+            if(temporal_upscaling())std::clog<<" ("<<quality_name(upscaler_quality)<<')';
+            std::clog<<" ("<<output<<"): "<<surface.scene.width<<'x'<<surface.scene.height<<" -> "<<w<<'x'<<h<<'\n';
+        }
+        return surface;
+    }
+    ~Renderer() {
+        if(exclusive_managed && is_exclusive())swapchain->SetFullscreenState(FALSE,nullptr);
+    }
+    bool is_exclusive() const {
+        BOOL exclusive=FALSE;
+        return swapchain && SUCCEEDED(swapchain->GetFullscreenState(&exclusive,nullptr)) && exclusive;
+    }
+    bool change_exclusive(bool exclusive) {
+        if(exclusive && !GetWindowPlacement(output_window,&windowed_placement))return false;
+        const auto result=swapchain->SetFullscreenState(exclusive,nullptr);
+        if(result!=S_OK || is_exclusive()!=exclusive) {
+            std::clog<<"DXGI fullscreen transition failed (0x"<<std::hex
+                     <<static_cast<unsigned>(result)<<std::dec<<").\n";
+            return false;
+        }
+        if(!exclusive)SetWindowPlacement(output_window,&windowed_placement);
+        RECT client{};
+        if(GetClientRect(output_window,&client) && client.right>0 && client.bottom>0) {
+            controls.width=client.right;controls.height=client.bottom;controls.resize=false;
+            resize(controls.width,controls.height);
+        }
+        std::clog<<(exclusive?"DXGI exclusive fullscreen active.":"DXGI windowed mode active.")<<'\n'<<std::flush;
+        return true;
+    }
+    void open_exclusive() {
+        if(!swapchain)throw std::runtime_error("Exclusive fullscreen requires a desktop D3D11 swap chain.");
+        ComPtr<IDXGIFactory> factory;
+        check(swapchain->GetParent(IID_PPV_ARGS(&factory)),"Exclusive fullscreen factory");
+        check(factory->MakeWindowAssociation(output_window,DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER),
+              "Exclusive fullscreen window association");
+        // Wait until the newly opened window has presented and taken focus.
+        exclusive_managed=exclusive_requested=true;
+    }
     void resize(UINT w,UINT h) {
         context->OMSetRenderTargets(0,nullptr,nullptr);
-        desktop={};sampled_scene={};scene_view.Reset();resolved_scene.Reset();
+        desktop={};sampled_scene={};
         ComPtr<ID3D11Texture2D> back_buffer;
         if(swapchain) {
             check(swapchain->ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,0),"Swapchain resize");
             check(swapchain->GetBuffer(0,IID_PPV_ARGS(&back_buffer)),"Swapchain image");
         }
         desktop=make_target(w,h,std::move(back_buffer));
-        if(n64_mode || low_raster || coverage_samples>1)
-            sampled_scene=make_target(low_raster?(n64_mode?320:256):w,low_raster?(n64_mode?240:224):h,{},DXGI_FORMAT_UNKNOWN,coverage_samples,coverage_samples==1);
-        if(n64_mode || low_raster) {
-            if(coverage_samples>1) {
-                D3D11_TEXTURE2D_DESC desc{};sampled_scene.color->GetDesc(&desc);
-                desc.SampleDesc.Count=1;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-                check(device->CreateTexture2D(&desc,nullptr,resolved_scene.ReleaseAndGetAddressOf()),"N64 coverage resolve");
-            }
-            check(device->CreateShaderResourceView(resolved_scene?resolved_scene.Get():sampled_scene.color.Get(),
-                nullptr,scene_view.ReleaseAndGetAddressOf()),"N64 scene view");
+        const bool readable=n64_mode || low_raster || upscaler!=Upscaler::off;
+        if(readable || coverage_samples>1)
+            sampled_scene=make_sampled_scene(low_raster?(n64_mode?320:256):w,low_raster?(n64_mode?240:224):h,readable,"desktop");
+        if(capture_temporal())resize_temporal_target(temporal_upscaling()?sampled_scene.scene.width:w,temporal_upscaling()?sampled_scene.scene.height:h);
+        if(temporal_upscaling() && asphalt_sampler) {
+            D3D11_SAMPLER_DESC desc{};
+            asphalt_sampler->GetDesc(&desc);
+            desc.MipLODBias=std::log2(float(sampled_scene.scene.width)/float(w))-.99f;
+            check(device->CreateSamplerState(&desc,asphalt_sampler.ReleaseAndGetAddressOf()),"Temporal upscaling material sampler");
         }
     }
     void load(const srf::Mesh& mesh,std::size_t frame) {
@@ -1743,6 +2265,17 @@ float4 main(float4 position : SV_Position) : SV_Target {
             }
         }
         std::vector<GpuVertex> triangles,lines;
+        using MotionGroup=TemporalGeometry::Group;
+        const bool track_motion=capture_temporal();
+        if(track_motion) {
+            temporal_geometry.begin();
+            temporal_uploads=2;
+        }
+        const auto track=[&](MotionGroup group,unsigned object,unsigned descriptor,unsigned part,const auto& draw) {
+            const auto triangle_start=triangles.size(),line_start=lines.size();
+            draw();
+            if(track_motion)temporal_geometry.capture({unsigned(group),object,descriptor,part},triangles,lines,triangle_start,line_start);
+        };
         // Terrain, truss and seating share one immutable buffer for the Easy Ride session.
         std::vector<GpuVertex> landscape;
         if(enhanced_scene && !landscape_buffer) {
@@ -1960,7 +2493,7 @@ float4 main(float4 position : SV_Position) : SV_Target {
                     };
                     rib_u=meters(1);rib_v=meters(3);
                 }
-                auto vertex=[&](unsigned index) {
+                auto vertex=[&](unsigned index,const std::array<float,3>* painted=nullptr) {
                     auto local=pose.at(index);
                     // The F-TYPE wing has coincident white and dark faces in the
                     // ROM. Separate its underside in the two-sided player pass.
@@ -1975,8 +2508,11 @@ float4 main(float4 position : SV_Position) : SV_Target {
                     if(enhanced_scene && model.descriptor_address==0xac9c && std::abs(local.x)==1920)
                         local.x+=local.x<0?24:-24;
                     auto point=transform(local);
-                    for(unsigned a=0;a<3;++a)for(unsigned b=0;b<3;++b)
-                        point[a]+=(basis[b][a]-origin[a])*shift[b];
+                    for(unsigned a=0;a<3;++a) {
+                        if(painted)point[a]=origin[a];
+                        for(unsigned b=0;b<3;++b)
+                            point[a]+=(basis[b][a]-origin[a])*(painted?(*painted)[b]:shift[b]);
+                    }
                     const auto p=normalize_world({float(point[0]),float(point[1]),float(point[2])});
                     GpuVertex out{p[0],p[1],p[2],r,g,b};
                     // Native body panels and their racing-number decals. Glass,
@@ -2150,6 +2686,13 @@ float4 main(float4 position : SV_Position) : SV_Target {
                     }
                     return out;
                 };
+                if(forest_course && static_model && opcode==2 && srf::raised_forest_stripe(descriptor,face)) {
+                    auto [stripe,inserted]=forest_stripes.try_emplace({descriptor,primitive_index});
+                    if(inserted)stripe->second=srf::forest_stripe_on_road(model,face,pose);
+                    for(const auto& p:stripe->second)
+                        triangles.push_back(vertex(face.indices.front(),&p));
+                    continue;
+                }
                 if(portal && material==0x2c && face.indices.size()==4) {
                     n64::aqua_approach(triangles,{vertex(face.indices[0]),vertex(face.indices[1]),
                                                   vertex(face.indices[2]),vertex(face.indices[3])});
@@ -2184,6 +2727,7 @@ float4 main(float4 position : SV_Position) : SV_Target {
             draw_model(*model,[&](const srf::Vertex& v){return srf::world_position(v,instance);},instance.opcode,0,0,true);
         }
         cloud_vertices=static_cast<UINT>(triangles.size());
+        const bool collect_barrier_ground=course_has_barriers && barrier_ground.empty();
         for(const auto& instance:world.instances) {
             if(sky_ramp_style && instance.visual_descriptor==0xb850)continue;
             const auto replaces_instance=[&](const auto& pose){return pose.command_offset==instance.command_offset;};
@@ -2207,6 +2751,19 @@ float4 main(float4 position : SV_Position) : SV_Target {
                 painter_depth=srf::road_painter_depth(camera_z,float(instance.position.y)-camera_y,signed_bias,instance.opcode==0x0c)/float(world_radius);
             }
             if(found!=models.end()) {
+                if(collect_barrier_ground && instance.opcode==2) {
+                    const auto& model=*found->second;
+                    const auto point=[&](unsigned i){return srf::world_position(model.frames.front().at(i),instance);};
+                    // Include the shoulders the striped barriers can slide onto after impact.
+                    BarrierRoadSection section;
+                    for(const auto& face:model.primitives)if(std::int8_t(face.attributes[4])>0)
+                        for(std::size_t i=2;i<face.indices.size();++i) {
+                            const RoadTriangle tri{point(face.indices[0]),point(face.indices[i-1]),point(face.indices[i])};
+                            section.lowest_y=std::max({section.lowest_y,tri[0][1],tri[1][1],tri[2][1]});
+                            section.faces.push_back(tri);
+                        }
+                    if(!section.faces.empty())barrier_ground.push_back(std::move(section));
+                }
                 // The moving road deck uses its collision frame and the same depth pass as its approaches.
                 auto bridge=std::find_if(bridges.begin(),bridges.end(),replaces_instance);
                 std::optional<std::size_t> instance_frame;
@@ -2224,8 +2781,12 @@ float4 main(float4 position : SV_Position) : SV_Target {
                     }
                     lanes=it->second;
                 }
-                draw_model(*found->second,[&](const srf::Vertex& v){return srf::world_position(v,instance);},
-                           instance.opcode,signed_bias,painter_depth,true,instance_frame,instance.sign_phase,false,lanes);
+                const auto draw=[&] {
+                    draw_model(*found->second,[&](const srf::Vertex& v){return srf::world_position(v,instance);},
+                               instance.opcode,signed_bias,painter_depth,true,instance_frame,instance.sign_phase,false,lanes);
+                };
+                if(instance_frame)track(MotionGroup::course_animation,instance.command_offset,instance.visual_descriptor,0,draw);
+                else draw();
             }
         }
         // Camera-facing sprites and moving racers follow the stationary course mesh.
@@ -2264,35 +2825,60 @@ float4 main(float4 position : SV_Position) : SV_Target {
                (sprite.table==0x9971 || sprite.table==0x9973))continue;
             const auto p=sprite.position;
             // The world pass culls back faces, so face the camera.
-            draw_sprite({sprite.table,0,{float(p.x),float(p.y),float(p.z)},float(sprite.diameter)},world_winding);
+            track(MotionGroup::scenery_sprites,sprite.command_offset,sprite.table,0,[&] {
+                draw_sprite({sprite.table,0,{float(p.x),float(p.y),float(p.z)},float(sprite.diameter)},world_winding);
+            });
         }
-        const auto draw_actors=[&](std::span<const srf::SceneryPose> actors) {
+        const auto draw_actors=[&](std::span<const srf::SceneryPose> actors,unsigned source) {
             for (const auto& pose : actors) {
                 if (!pose.visible) continue;
                 const auto found=models.find(pose.visual_descriptor);
                 if(found==models.end()) throw std::runtime_error("Animated scenery descriptor missing from generated world");
-                draw_model(*found->second,[&](const srf::Vertex& v){return srf::scenery_position(v,pose);},0,0,0,false,pose.frame);
+                const auto displayed=course_has_barriers && (pose.visual_descriptor==0xb700 || pose.visual_descriptor==0xaf58)
+                    ? supported_barrier(pose,*found->second,barrier_ground):pose;
+                track(MotionGroup::scenery,pose.command_offset,pose.visual_descriptor,source,[&] {
+                    draw_model(*found->second,[&](const srf::Vertex& v){return srf::scenery_position(v,displayed);},0,0,0,false,pose.frame);
+                });
             }
         };
         // Every course actor shares the depth of the road, walls and moving decks.
         // Only the vehicles below need the original road-priority pass.
-        for(const auto actors:{geometric_actors,cones,props,scenery,extra_actors,pickups,bonus})draw_actors(actors);
-        for(const auto sprites:{race ? race->spray_sprites() : water_sprites,
-                                race ? race->breakable_sprites() : std::span<const srf::ScenerySprite>{}}) {
-            for(const auto& sprite:sprites) {
-                const auto p=sprite.position;
-                draw_sprite({sprite.table,sprite.frame,{float(p.x),float(p.y),float(p.z)},float(sprite.diameter)},world_winding);
+        unsigned actor_source=0;
+        for(const auto actors:{geometric_actors,cones,props,scenery,extra_actors,pickups,bonus})draw_actors(actors,actor_source++);
+        track(MotionGroup::particles,0,0,0,[&] {
+            for(const auto sprites:{race ? race->spray_sprites() : water_sprites,
+                                    race ? race->breakable_sprites() : std::span<const srf::ScenerySprite>{}}) {
+                for(const auto& sprite:sprites) {
+                    const auto p=sprite.position;
+                    draw_sprite({sprite.table,sprite.frame,{float(p.x),float(p.y),float(p.z)},float(sprite.diameter)},world_winding);
+                }
             }
-        }
+        });
+        const auto car_id=[&](const RenderVehicle& vehicle){return static_cast<unsigned>(&vehicle-vehicles.data());};
         const auto draw_shell=[&](const RenderVehicle& vehicle,bool open_cockpit=false) {
             const auto found=models.find(vehicle.descriptor);
             if(found==models.end()) throw std::runtime_error("Original vehicle visual descriptor missing from generated world");
-            draw_model(*found->second,[&](const srf::Vertex& v) {
-                const std::array<float,3> local{float(v.x),float(v.y),float(v.z)};
-                auto p=vehicle.position;
-                for(unsigned a=0;a<3;++a) for(unsigned b=0;b<3;++b) p[a]+=local[b]*vehicle.orientation[b*3+a];
-                return p;
-            },0,0,0,false,std::nullopt,0,open_cockpit);
+            track(MotionGroup::shell,car_id(vehicle),vehicle.descriptor,open_cockpit,[&] {
+                draw_model(*found->second,[&](const srf::Vertex& v) {
+                    const std::array<float,3> local{float(v.x),float(v.y),float(v.z)};
+                    auto p=vehicle.position;
+                    for(unsigned a=0;a<3;++a) for(unsigned b=0;b<3;++b) p[a]+=local[b]*vehicle.orientation[b*3+a];
+                    return p;
+                },0,0,0,false,std::nullopt,0,open_cockpit);
+            });
+        };
+        const auto draw_car=[&](const RenderVehicle& vehicle,bool interior=false) {
+            track(interior?MotionGroup::cockpit:MotionGroup::car,car_id(vehicle),vehicle.descriptor,vehicle.remote_rally_truck,[&] {
+                n64::draw_car(triangles,vehicle,n64_mode,[this](const auto& p){return normalize_world(p);},interior);
+            });
+        };
+        const auto draw_car_sprites=[&](const RenderVehicle& vehicle,bool include_wheels) {
+            unsigned sprite_id=0;
+            for(const auto& sprite:vehicle.sprites) {
+                if(include_wheels || !sprite.wheel)
+                    track(MotionGroup::car_sprites,car_id(vehicle),sprite.table,sprite_id,[&] {draw_sprite(sprite,vehicle_winding);});
+                ++sprite_id;
+            }
         };
         const bool mesh_rivals=enhanced_scene && !n64_mode;
         const auto rival_mesh=[&](const RenderVehicle& car){return mesh_rivals || (enhanced_scene && car.remote_rally_truck);};
@@ -2309,8 +2895,8 @@ float4 main(float4 position : SV_Position) : SV_Target {
         if(mesh_rivals)for(const auto& vehicle:vehicles)if(!vehicle.player && !vehicle.source_model && !vehicle.remote_rally_truck)draw_shell(vehicle);
         two_sided_world_start=static_cast<UINT>(triangles.size());
         for(const auto& vehicle:vehicles)if(rival_mesh(vehicle) && !vehicle.player && !vehicle.source_model) {
-            n64::draw_car(triangles,vehicle,n64_mode,[this](const auto& p){return normalize_world(p);});
-            if(!vehicle.remote_rally_truck)for(const auto& sprite:vehicle.sprites)if(!sprite.wheel)draw_sprite(sprite,vehicle_winding);
+            draw_car(vehicle);
+            if(!vehicle.remote_rally_truck)draw_car_sprites(vehicle,false);
         }
         world_vertex_count=static_cast<UINT>(triangles.size());
         world_line_count=static_cast<UINT>(lines.size());
@@ -2324,12 +2910,12 @@ float4 main(float4 position : SV_Position) : SV_Target {
             shadow_origin={p[0],p[1],p[2],float(world_radius/90)};
             shadow_axis={vehicle.orientation[0],vehicle.orientation[2],vehicle.orientation[6],vehicle.orientation[8]};
             if(n64::original_player_shell(vehicle.descriptor))draw_shell(vehicle);
-            n64::draw_car(triangles,vehicle,n64_mode,[this](const auto& p){return normalize_world(p);});
+            draw_car(vehicle);
         }
         car_shadow_vertices=static_cast<UINT>(triangles.size())-surface_count;
         if(enhanced_scene && (grid_sweep || !race_camera.mounted()))
             for(const auto& vehicle:vehicles)if(vehicle.player && !vehicle.source_model && n64::original_player_shell(vehicle.descriptor))
-                for(const auto& sprite:vehicle.sprites)if(!sprite.wheel)draw_sprite(sprite,vehicle_winding);
+                draw_car_sprites(vehicle,false);
         // The exterior mesh and moving trackside actors reflect even when the
         // player switches to a mounted camera. Exclude the cockpit overlay.
         if(trace_reflections && (weather.rain>0 || ravine_wet)) {
@@ -2340,10 +2926,10 @@ float4 main(float4 position : SV_Position) : SV_Target {
         if(mesh_rivals && rendered_camera()==RaceCamera::cockpit)
             for(const auto& vehicle:vehicles)if(vehicle.player && !vehicle.source_model) {
                 if(vehicle.descriptor==n64::f_type_player_shell)draw_shell(vehicle,true);
-                n64::draw_car(triangles,vehicle,false,[this](const auto& p){return normalize_world(p);},true);
+                draw_car(vehicle,true);
             }
         for(const auto& vehicle:vehicles)if(vehicle.source_model || (!rival_mesh(vehicle) && (!enhanced_scene || !vehicle.player)))
-            for(const auto& sprite:vehicle.sprites)draw_sprite(sprite,vehicle_winding);
+            draw_car_sprites(vehicle,true);
         if(!landscape.empty()) {
             upload_vertices(landscape,landscape_buffer);
             landscape_vertex_count=static_cast<UINT>(landscape.size());
@@ -2353,6 +2939,18 @@ float4 main(float4 position : SV_Position) : SV_Target {
     }
     void sync_size(){
         if(!output_window)return;
+        if(exclusive_managed) {
+            if(std::exchange(controls.toggle_exclusive,false)) {
+                exclusive_requested=!is_exclusive();
+                exclusive_attempted=false;
+            }
+            if(GetForegroundWindow()!=output_window || IsIconic(output_window))exclusive_attempted=false;
+            else if(desktop_presented && !exclusive_attempted) {
+                exclusive_attempted=true;
+                if(is_exclusive()!=exclusive_requested && !change_exclusive(exclusive_requested))
+                    std::clog<<"Continuing in the current display mode. Press F11 to retry.\n"<<std::flush;
+            }
+        }
         RECT r{};GetClientRect(output_window,&r);
         if(r.right>0 && r.bottom>0 && (desktop.width!=unsigned(r.right) || desktop.height!=unsigned(r.bottom)))
             resize(r.right,r.bottom);
@@ -2369,7 +2967,8 @@ float4 main(float4 position : SV_Position) : SV_Target {
             }
             next_mirror=now+std::chrono::milliseconds(33);
         }
-        const auto& target=sampled_scene.color?sampled_scene:desktop;
+        const auto& target=sampled_scene.scene.color?sampled_scene.scene:desktop;
+        if(use_fsr())fsr.begin_scene();
         if(demo_frame.empty() && hud.empty() && bonus_has_dashboard)demo_frame=classic_frame;
         if(battle_camera){
             if(!game_xr){
@@ -2380,13 +2979,24 @@ float4 main(float4 position : SV_Position) : SV_Target {
             render_scene(target,nullptr,{},game_xr?-1:1);
             battle_camera(0); // The headset always follows player one.
         }else render_scene(target,nullptr,demo_frame);
-        if(!n64_mode && coverage_samples>1) {
+        if(temporal_display) {
+            draw_temporal_debug();
+            present();return;
+        }
+        if(upscaler!=Upscaler::off) {
+            if(temporal_upscaling())draw_temporal_upscaled_scene();
+            else draw_upscaled_scene(sampled_scene,desktop,false);
+            const auto layout=scene_layout(desktop,-1,false);
+            const auto viewport=layout.play_viewport();
+            context->RSSetViewports(1,&viewport);
+            draw_desktop_overlays(desktop,layout,viewport);
+        } else if(!n64_mode && coverage_samples>1) {
             context->OMSetRenderTargets(0,nullptr,nullptr);
-            context->ResolveSubresource(desktop.color.Get(),0,sampled_scene.color.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+            context->ResolveSubresource(desktop.color.Get(),0,sampled_scene.scene.color.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
         }
         if(n64_mode || low_raster) {
             context->OMSetRenderTargets(1,desktop.rtv.GetAddressOf(),nullptr);
-            if(resolved_scene)context->ResolveSubresource(resolved_scene.Get(),0,sampled_scene.color.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+            resolve_scene(sampled_scene);
             float w=float(desktop.width),h=float(desktop.height);
             if(low_raster) {
                 constexpr float black[]{0,0,0,1};
@@ -2398,7 +3008,7 @@ float4 main(float4 position : SV_Position) : SV_Target {
             context->IASetInputLayout(nullptr);
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context->VSSetShader(backdrop_vs.Get(),nullptr,0);context->PSSetShader(display_ps.Get(),nullptr,0);
-            context->PSSetShaderResources(0,1,scene_view.GetAddressOf());
+            context->PSSetShaderResources(0,1,sampled_scene.view.GetAddressOf());
             context->Draw(3,0);
             ID3D11ShaderResourceView* empty=nullptr;context->PSSetShaderResources(0,1,&empty);
         }
@@ -2471,18 +3081,11 @@ float4 main(float4 position : SV_Position) : SV_Target {
         if(!eye_display_ps) {render_scene(target,&eye,{});return;}
         // Both eyes use the style's display-encoded materials, then submit linear color to OpenXR.
         auto& surface=eye_surfaces[{target.width,target.height}];
-        if(!surface.view) {
-            surface.scene=make_target(target.width,target.height,{},DXGI_FORMAT_UNKNOWN,coverage_samples,coverage_samples==1);
-            if(coverage_samples>1) {
-                D3D11_TEXTURE2D_DESC d{};surface.scene.color->GetDesc(&d);
-                d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-                check(device->CreateTexture2D(&d,nullptr,&surface.resolved),"Stereo MSAA resolve");
-            }
-            check(device->CreateShaderResourceView(surface.resolved?surface.resolved.Get():surface.scene.color.Get(),nullptr,&surface.view),"Stereo scene view");
-        }
+        if(!surface.view)surface=make_sampled_scene(target.width,target.height,true,"headset eye");
         render_scene(surface.scene,&eye,{});
+        if(upscaler!=Upscaler::off) {draw_upscaled_scene(surface,target,true);return;}
         context->OMSetRenderTargets(1,target.rtv.GetAddressOf(),nullptr);
-        if(surface.resolved)context->ResolveSubresource(surface.resolved.Get(),0,surface.scene.color.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+        resolve_scene(surface);
         context->RSSetState(sprite_solid.Get());
         context->IASetInputLayout(nullptr);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2492,6 +3095,145 @@ float4 main(float4 position : SV_Position) : SV_Target {
         ID3D11ShaderResourceView* empty=nullptr;context->PSSetShaderResources(0,1,&empty);
     }
 private:
+    void draw_temporal_upscaled_scene() {
+        context->OMSetRenderTargets(1,temporal_reactive_target.GetAddressOf(),nullptr);
+        context->OMSetDepthStencilState(nullptr,0);
+        context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+        const D3D11_VIEWPORT viewport{0,0,float(sampled_scene.scene.width),float(sampled_scene.scene.height),0,1};
+        context->RSSetViewports(1,&viewport);
+        context->RSSetState(sprite_solid.Get());
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(backdrop_vs.Get(),nullptr,0);
+        context->PSSetShader(temporal_reactive_shader.Get(),nullptr,0);
+        context->PSSetSamplers(0,1,texture_sampler.GetAddressOf());
+        ID3D11ShaderResourceView* const inputs[]{temporal_depth_view.Get(),previous_depth_view.Get(),temporal_motion_view.Get()};
+        context->PSSetShaderResources(0,std::size(inputs),inputs);
+        context->Draw(3,0);
+        ID3D11ShaderResourceView* const empty[std::size(inputs)]{};
+        context->PSSetShaderResources(0,std::size(inputs),empty);
+        context->OMSetRenderTargets(0,nullptr,nullptr);
+        context->CopyResource(previous_temporal_depth.Get(),temporal_depth.Get());
+        if(use_fsr())fsr.dispatch(fsr_frame,desktop.color.Get());
+        else {
+            const SrfDlssFrame input{sampled_scene.scene.color.Get(),temporal_depth.Get(),temporal_motion.Get(),dlss_output.Get(),temporal_reactive.Get(),
+                jitter[0],jitter[1],reset_upscaler?1u:0u};
+            dlss.dispatch(input);
+            resolve_dlss_disocclusions();
+        }
+        context->OMSetRenderTargets(1,desktop.rtv.GetAddressOf(),nullptr);
+        context->OMSetDepthStencilState(nullptr,0);
+        context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+    }
+    void resolve_dlss_disocclusions() {
+        context->OMSetRenderTargets(1,desktop.rtv.GetAddressOf(),nullptr);
+        context->OMSetDepthStencilState(nullptr,0);
+        context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+        const D3D11_VIEWPORT viewport{0,0,float(desktop.width),float(desktop.height),0,1};
+        context->RSSetViewports(1,&viewport);
+        context->RSSetState(sprite_solid.Get());
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(backdrop_vs.Get(),nullptr,0);
+        context->PSSetShader(dlss_disocclusion_shader.Get(),nullptr,0);
+        context->PSSetConstantBuffers(3,1,temporal_constants.GetAddressOf());
+        context->PSSetSamplers(0,1,texture_sampler.GetAddressOf());
+        ID3D11ShaderResourceView* const inputs[]{temporal_depth_view.Get(),nullptr,nullptr,dlss_output_view.Get(),sampled_scene.view.Get(),reactive_view.Get()};
+        context->PSSetShaderResources(0,std::size(inputs),inputs);
+        context->Draw(3,0);
+        ID3D11ShaderResourceView* const empty[std::size(inputs)]{};
+        context->PSSetShaderResources(0,std::size(inputs),empty);
+    }
+    void resolve_scene(const SampledScene& surface) {
+        if(surface.resolved)
+            context->ResolveSubresource(surface.resolved.Get(),0,surface.scene.color.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+    }
+    void draw_upscaled_scene(const SampledScene& surface,const SceneTarget& target,bool eye) {
+        context->OMSetRenderTargets(0,nullptr,nullptr);
+        resolve_scene(surface);
+        const D3D11_VIEWPORT viewport{0,0,float(target.width),float(target.height),0,1};
+        context->RSSetViewports(1,&viewport);
+        context->RSSetState(sprite_solid.Get());
+        context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(backdrop_vs.Get(),nullptr,0);
+        context->PSSetSamplers(0,1,upscale_sampler.GetAddressOf());
+        if(easu_ps) {
+            context->OMSetRenderTargets(1,surface.easu_target.GetAddressOf(),nullptr);
+            context->PSSetShader(easu_ps.Get(),nullptr,0);
+            context->PSSetShaderResources(0,1,surface.view.GetAddressOf());
+            context->Draw(3,0);
+        }
+        context->OMSetRenderTargets(1,target.rtv.GetAddressOf(),nullptr);
+        context->PSSetShader(eye?upscale_eye_ps.Get():upscale_ps.Get(),nullptr,0);
+        context->PSSetShaderResources(0,1,easu_ps?surface.easu_view.GetAddressOf():surface.view.GetAddressOf());
+        context->Draw(3,0);
+        ID3D11ShaderResourceView* empty=nullptr;context->PSSetShaderResources(0,1,&empty);
+    }
+    bool scene_underwater() const {
+        return (aqua_style && (environment.alternate_backdrop || environment.blank_backdrop)) ||
+               ((lake_style || harbor_style) && environment.fog_weight>0);
+    }
+    struct SceneLayout {
+        UINT width,top,height;
+        float panel_scale,play_height;
+        D3D11_VIEWPORT play_viewport() const {return {0,float(top),float(width),play_height,0,1};}
+    };
+    SceneLayout scene_layout(const SceneTarget& target,int split,bool eye) const {
+        const auto top=split==1?target.height/2:0u;
+        const auto height=split<0?target.height:split==1?target.height-top:target.height/2;
+        const float panel_scale=!eye && !temporal_display && bonus_has_dashboard?std::min(target.width/256.f,height/168.f):0.f;
+        return {target.width,top,height,panel_scale,std::max(1.f,float(height)-std::round(panel_scale*40))};
+    }
+    void draw_desktop_overlays(const SceneTarget& target,const SceneLayout& layout,const D3D11_VIEWPORT& viewport,bool native_aperture=false) {
+        const auto [width,top,view_height,panel_scale,play_height]=layout;
+        const auto& rtv=target.rtv;
+        if(weather_rain_ps && !scene_underwater() && (weather.rain>0 || ravine_wet)) {
+            context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
+            context->RSSetState(sprite_solid.Get());
+            context->IASetInputLayout(nullptr);
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context->VSSetShader(backdrop_vs.Get(),nullptr,0);context->PSSetShader(weather_rain_ps.Get(),nullptr,0);
+            composite_overlay();context->Draw(3,0);
+            context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+        }
+        if(show_rain && (!ravine_style || n64_mode)) {
+            context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
+            context->RSSetState(sprite_solid.Get());
+            context->IASetInputLayout(nullptr);
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context->VSSetShader(backdrop_vs.Get(),nullptr,0);context->PSSetShader(rain_ps.Get(),nullptr,0);
+            context->PSSetShaderResources(5,1,rain_view.GetAddressOf());context->Draw(3,0);
+            ID3D11ShaderResourceView* unbind=nullptr;
+            context->PSSetShaderResources(5,1,&unbind);
+        }
+        if(bonus_has_overlay || bonus_brightness<15 || bonus_scene_weight<1.f) {
+            const D3D11_VIEWPORT full=native_aperture?viewport:D3D11_VIEWPORT{0,float(top),float(width),float(view_height),0,1};
+            context->RSSetViewports(1,&full);
+            const float scale=std::min(width/208.f,play_height/128.f);
+            std::array<float,12> placement{scale,(width-208.f*scale)*.5f,
+                bonus_brightness/15.f,play_height,panel_scale,bonus_scene_weight,(width-256.f*panel_scale)*.5f,bonus_corner_rows,
+                float(bonus_clip_top),float(bonus_clip_bottom),0.f,float(top)};
+            if(native_aperture) {
+                placement[0]=1;placement[1]=0;placement[3]=128;placement[4]=0;
+                placement[10]=24;placement[11]=32;
+            }
+            context->UpdateSubresource(bonus_overlay_constants.Get(),0,nullptr,placement.data(),0,0);
+            context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
+            composite_overlay();
+            context->RSSetState(sprite_solid.Get());
+            context->IASetInputLayout(nullptr);
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context->VSSetShader(backdrop_vs.Get(),nullptr,0);context->PSSetShader(bonus_overlay_ps.Get(),nullptr,0);
+            context->PSSetConstantBuffers(0,1,bonus_overlay_constants.GetAddressOf());
+            context->PSSetShaderResources(0,1,bonus_overlay_view.GetAddressOf());
+            context->Draw(3,0);
+            ID3D11ShaderResourceView* unbind=nullptr;
+            context->PSSetShaderResources(0,1,&unbind);
+            context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+        }
+    }
     void render_scene(const SceneTarget& target,const SceneEye* eye,std::span<const std::uint32_t> demo_frame,int split=-1) {
         const auto& [width,height,color,rtv,dsv,depth_srv]=target;
         const unsigned sky=world_palette[0];
@@ -2503,12 +3245,16 @@ private:
         if(split!=1)context->ClearRenderTargetView(rtv.Get(),background);
         context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,0,0);
         context->OMSetDepthStencilState(reverse_depth.Get(),0);
-        const auto top=split==1?height/2:0u;
-        const auto view_height=split<0?height:split==1?height-top:height/2;
-        const float panel_scale=!eye && bonus_has_dashboard?std::min(width/256.f,view_height/168.f):0.f;
-        const float play_height=std::max(1.f,float(view_height)-std::round(panel_scale*40));
-        D3D11_VIEWPORT viewport{0,float(top),float(width),play_height,0,1};
+        const auto composition=scene_layout(target,split,eye!=nullptr);
+        auto viewport=composition.play_viewport();
+        float play_height=composition.play_height;
         float aspect=float(width)/std::max(1.f,viewport.Height);
+        if(!eye && upscaler!=Upscaler::off) {
+            // Reserve the native dashboard height before scaling the scene viewport.
+            const auto output=scene_layout(desktop,split,false);
+            play_height=viewport.Height=std::max(1.f,output.play_height*height/desktop.height);
+            aspect=float(output.width)/output.play_height;
+        }
         if(low_raster && !n64_mode && !eye)aspect*=7.f/6.f;
         const bool native_aperture=low_raster && !n64_mode && !demo_frame.empty();
         if(!demo_frame.empty()) {
@@ -2526,8 +3272,7 @@ private:
             value.isometric=value.cutaway=1;
             value.car_centers=car_centers;
         }
-        const bool underwater=(aqua_style && (environment.alternate_backdrop || environment.blank_backdrop)) ||
-                              ((lake_style || harbor_style) && environment.fog_weight>0);
+        const bool underwater=scene_underwater();
         if(atmosphere) {
             value.sun[3]=float(world_radius/90); // metres per normalized world unit, including the actor pass
             auto local_weather=weather;
@@ -2554,6 +3299,7 @@ private:
         context->UpdateSubresource(constants.Get(),0,nullptr,&value,0,0);
         context->VSSetConstantBuffers(0,1,constants.GetAddressOf());
         context->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        if(temporal_target)prepare_temporal_geometry(value,viewport);
         const bool shared_lighting=!eye || !eye->second;
         if(car_shadow_depth && shared_lighting) {
             ID3D11ShaderResourceView* unbound=nullptr;
@@ -2702,18 +3448,32 @@ private:
         context->IASetInputLayout(layout.Get());
         const UINT stride=sizeof(GpuVertex),offset=0;
         context->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
+        const UINT motion_stride=sizeof(TemporalGeometry::Position),static_stride=0;
+        ID3D11RenderTargetView* scene_targets[]{rtv.Get(),temporal_target.Get(),temporal_motion_target.Get()};
+        const auto capture_geometry=[&](bool capture) {
+            if(temporal_target)context->OMSetRenderTargets(capture?(temporal_upscaling()?3:2):1,scene_targets,dsv.Get());
+        };
+        constexpr float empty_geometry[]{0,0,0,0};
+        if(temporal_target) {
+            context->ClearRenderTargetView(temporal_target.Get(),empty_geometry);
+            if(temporal_motion_target)context->ClearRenderTargetView(temporal_motion_target.Get(),empty_geometry);
+            context->IASetVertexBuffers(1,1,temporal_positions.GetAddressOf(),&motion_stride,&offset);
+        }
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         if(cloud_vertices) {
             context->Draw(cloud_vertices,0);
             context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,0,0);
         }
+        capture_geometry(true);
         const auto draw_landscape=[&] {
             if(!landscape_buffer)return;
             context->IASetVertexBuffers(0,1,landscape_buffer.GetAddressOf(),&stride,&offset);
+            if(temporal_target)context->IASetVertexBuffers(1,1,temporal_static_vertex.GetAddressOf(),&static_stride,&offset);
             context->RSSetState(controls.wire?wire.Get():sprite_solid.Get());
             context->Draw(landscape_vertex_count,0);
             context->RSSetState(controls.wire?wire.Get():solid.Get());
             context->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
+            if(temporal_target)context->IASetVertexBuffers(1,1,temporal_positions.GetAddressOf(),&motion_stride,&offset);
         };
         const auto draw_world=[&] {
             draw_landscape();
@@ -2731,8 +3491,10 @@ private:
         };
         const auto draw_drift=[&] {
             if(!drift_count)return;
+            capture_geometry(false);
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context->IASetVertexBuffers(0,1,drift_vertices.GetAddressOf(),&stride,&offset);
+            if(temporal_target)context->IASetVertexBuffers(1,1,temporal_static_vertex.GetAddressOf(),&static_stride,&offset);
             context->PSSetShader(drift_shader.Get(),nullptr,0);
             context->RSSetState(sprite_solid.Get());
             context->OMSetDepthStencilState(spray_depth.Get(),0);
@@ -2743,6 +3505,8 @@ private:
             context->PSSetShader(ps.Get(),nullptr,0);
             context->RSSetState(controls.wire?wire.Get():solid.Get());
             context->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
+            if(temporal_target)context->IASetVertexBuffers(1,1,temporal_positions.GetAddressOf(),&motion_stride,&offset);
+            capture_geometry(true);
         };
         if(vehicle_depth_pass && value.isometric) {
             // Clip scenery before drawing any racer, so all four keep solid
@@ -2790,9 +3554,12 @@ private:
             context->Draw(line_count-world_line_count,vertex_count+world_line_count);
         }
         if(line_count && !vehicle_depth_pass) { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST); context->Draw(line_count,vertex_count); }
+        capture_geometry(false);
+        if(temporal_target)temporal_geometry.commit();
         if(spray_count) {
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context->IASetVertexBuffers(0,1,spray_vertices.GetAddressOf(),&stride,&offset);
+            if(temporal_target)context->IASetVertexBuffers(1,1,temporal_static_vertex.GetAddressOf(),&static_stride,&offset);
             context->PSSetShader(spray_shader.Get(),nullptr,0);
             context->OMSetDepthStencilState(spray_depth.Get(),0);
             composite_overlay();
@@ -2810,51 +3577,7 @@ private:
             }
             if(density>0)draw_volume(target,viewport,density);
         }
-        if(eye)return; // Screen-space rain and the dashboard belong to the desktop.
-        if(weather_rain_ps && !underwater && (weather.rain>0 || ravine_wet)) {
-            context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
-            context->RSSetState(sprite_solid.Get());
-            context->IASetInputLayout(nullptr);
-            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context->VSSetShader(backdrop_vs.Get(),nullptr,0);context->PSSetShader(weather_rain_ps.Get(),nullptr,0);
-            composite_overlay();context->Draw(3,0);
-            context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
-        }
-        if(show_rain && (!ravine_style || n64_mode)) {
-            context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
-            context->RSSetState(sprite_solid.Get());
-            context->IASetInputLayout(nullptr);
-            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context->VSSetShader(backdrop_vs.Get(),nullptr,0);context->PSSetShader(rain_ps.Get(),nullptr,0);
-            context->PSSetShaderResources(5,1,rain_view.GetAddressOf());context->Draw(3,0);
-            ID3D11ShaderResourceView* unbind=nullptr;
-            context->PSSetShaderResources(5,1,&unbind);
-        }
-        if(bonus_has_overlay || bonus_brightness<15 || bonus_scene_weight<1.f) {
-            const D3D11_VIEWPORT full=native_aperture?viewport:D3D11_VIEWPORT{0,float(top),float(width),float(view_height),0,1};
-            context->RSSetViewports(1,&full);
-            const float scale=std::min(width/208.f,play_height/128.f);
-            std::array<float,12> placement{scale,(width-208.f*scale)*.5f,
-                bonus_brightness/15.f,play_height,panel_scale,bonus_scene_weight,(width-256.f*panel_scale)*.5f,bonus_corner_rows,
-                float(bonus_clip_top),float(bonus_clip_bottom),0.f,float(top)};
-            if(native_aperture) {
-                placement[0]=1;placement[1]=0;placement[3]=128;placement[4]=0;
-                placement[10]=24;placement[11]=32;
-            }
-            context->UpdateSubresource(bonus_overlay_constants.Get(),0,nullptr,placement.data(),0,0);
-            context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
-            composite_overlay();
-            context->RSSetState(sprite_solid.Get());
-            context->IASetInputLayout(nullptr);
-            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context->VSSetShader(backdrop_vs.Get(),nullptr,0);context->PSSetShader(bonus_overlay_ps.Get(),nullptr,0);
-            context->PSSetConstantBuffers(0,1,bonus_overlay_constants.GetAddressOf());
-            context->PSSetShaderResources(0,1,bonus_overlay_view.GetAddressOf());
-            context->Draw(3,0);
-            ID3D11ShaderResourceView* unbind=nullptr;
-            context->PSSetShaderResources(0,1,&unbind);
-            context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
-        }
+        if(!eye && upscaler==Upscaler::off && !temporal_target)draw_desktop_overlays(target,composition,viewport,native_aperture);
     }
 public:
     void render_course_map(std::span<const std::uint32_t> pixels,bool over_scene=false) {
@@ -2949,9 +3672,8 @@ float lerp_angle(unsigned before,unsigned after,float blend) {
     const auto delta=signed_word(static_cast<std::uint16_t>(after-before));
     return (float(before)+float(delta)*blend)*(6.28318530718f/65536.f);
 }
-using RoadTriangle=std::array<std::array<double,3>,3>;
 struct RoadSample {float y,dx,dz;const RoadTriangle* triangle;float u,v;};
-std::optional<RoadSample> road_at(std::span<const RoadTriangle> road,float x,float z,float reference_y) {
+std::optional<RoadSample> road_at(std::span<const RoadTriangle> road,float x,float z,float reference_y,bool* layered=nullptr) {
     std::optional<RoadSample> nearest;
     for(const auto& triangle:road) {
         const auto& [a,b,c]=triangle;
@@ -2964,11 +3686,33 @@ std::optional<RoadSample> road_at(std::span<const RoadTriangle> road,float x,flo
         if(u<0 || v<0 || u+v>1)continue;
         const double ay=a[1]-c[1],by=b[1]-c[1];
         const float y=float(c[1]+u*ay+v*by);
+        if(layered && nearest && std::abs(y-nearest->y)>.01f)*layered=true;
         // The road beneath the bridge and the deck can cover the same X/Z.
         if(!nearest || std::abs(y-reference_y)<std::abs(nearest->y-reference_y))
             nearest=RoadSample{y,float((ay*bz-by*az)/det),float((ax*by-bx*ay)/det),&triangle,float(u),float(v)};
     }
     return nearest;
+}
+srf::SceneryPose supported_barrier(srf::SceneryPose pose,const srf::WorldModel& model,std::span<const BarrierRoadSection> ground) {
+    // Native prop origins can sit inside a bank. Seat the feet as a unit so
+    // the native spin, folding frames and hinges share one transform.
+    float lift=0;
+    for(const auto& v:model.frames.at(pose.frame%model.frames.size()))if(v.y==0) {
+        const auto p=srf::scenery_position(v,pose);
+        std::optional<float> depth;
+        for(const auto& section:ground) {
+            // Allow native contact overlap at the bottom of the bank. Exclude
+            // overhead road sections even when they cover the same X/Z.
+            if(p[1]>section.lowest_y+40)continue;
+            const auto surface=road_at(section.faces,float(p[0]),float(p[2]),float(p[1]));
+            if(!surface)continue;
+            const float delta=float(p[1])-surface->y;
+            if(!depth || std::abs(delta)<std::abs(*depth))depth=delta;
+        }
+        if(depth && *depth>=0)lift=std::max(lift,*depth+1.f);
+    }
+    pose.position.y-=int(std::ceil(lift));
+    return pose;
 }
 struct RivalWheelTravel {
     std::array<float,4> previous{},current{};
@@ -3037,6 +3781,7 @@ RenderVehicle vehicle_pose(const srf::Rom& rom,const srf::Vehicle& before,const 
         const float diameter=float(after.tire_diameters[wheel_index]);
         RenderSprite sprite;
         sprite.wheel=true;
+        sprite.grounded=WetTireSpray::grounded(prior) || WetTireSpray::grounded(wheel);
         sprite.diameter=diameter;
         if(!wheel_travel) {
             // Distant N64 sprites face with the chassis until steering resumes.
@@ -3128,7 +3873,12 @@ std::array<RenderVehicle,4> vehicle_poses(const srf::Rom& rom,
     return result;
 }
 struct PresentationRoad {
-    bool seat_rivals{}, seat_player{};
+    bool level_ground{};
+    std::vector<RoadTriangle> camera_faces;
+    std::span<const RoadTriangle> camera_surface(srf::CourseId course) const {
+        if(course==srf::CourseId::white_land || srf::custom_course(course))return triangles;
+        return camera_faces;
+    }
     void seat_vehicles(std::span<RenderVehicle> cars,std::span<const RoadTriangle> surface) const;
     struct Deck {
         unsigned command;
@@ -3147,12 +3897,15 @@ struct PresentationRoad {
         return triangles;
     }
 };
-bool rival_driving_surface(srf::CourseId course,const srf::WorldInstance& instance,unsigned material) {
+bool driving_surface(srf::CourseId course,const srf::WorldInstance& instance,unsigned material) {
     switch(course) {
     case srf::CourseId::kasumi_loop:return instance.visual_descriptor==srf::city_road && (material==0x2a || material==3 || material==9);
     case srf::CourseId::ember_mesa:return instance.visual_descriptor==srf::mesa_road && (material==2 || material==0x2a || material==3 || material==5);
     case srf::CourseId::big_ravine:
         if(instance.visual_descriptor==0xe368)return material==0xc9; // moving plank tops
+        if((instance.visual_descriptor==0xf0f8 || instance.visual_descriptor==0xf114) &&
+           (material==0x89 || material==0x8a))return true; // gravel hairpins
+        if(instance.visual_descriptor==0xc068 || instance.visual_descriptor==0xc084)return material==0x2c || material==0x2d;
         return n64::graded_road(instance.opcode,material);
     case srf::CourseId::harbor_city:
         if(material==0xdf)return true; // submerged roadbed
@@ -3176,39 +3929,44 @@ bool rival_driving_surface(srf::CourseId course,const srf::WorldInstance& instan
         return n64::asphalt_material(instance.visual_descriptor,material);
     }
 }
-PresentationRoad presentation_surfaces(const srf::World& world,srf::CourseId course,bool seat_rivals) {
+PresentationRoad presentation_surfaces(const srf::World& world,std::optional<srf::CourseId> course,
+                                       std::span<const srf::SceneryPose> bridges={}) {
     PresentationRoad road;
-    road.seat_player=srf::custom_course(course);
-    road.seat_rivals=seat_rivals || road.seat_player;
-    const bool road_course=course==srf::CourseId::sky_ramp || course==srf::CourseId::harbor_city;
-    if(course!=srf::CourseId::lake_side && course!=srf::CourseId::big_ravine && !road_course && !road.seat_rivals)return road;
+    road.level_ground=!course;
     for(const auto& instance:world.instances) {
-        // Lake Side uses its banked descent. Big Ravine's two D54C hairpins
-        // can put the eye behind the inner cliff while the car is on the road.
-        if(!seat_rivals && course==srf::CourseId::lake_side && instance.visual_descriptor!=0xf1d8 && instance.visual_descriptor!=0xf1bc)continue;
-        if(!seat_rivals && course==srf::CourseId::big_ravine && instance.visual_descriptor!=0xd54c)continue;
-        if(road_course && instance.opcode!=2)continue;
-        const auto model=std::find_if(world.models.begin(),world.models.end(),[&](const auto& m) {
-            return m.descriptor_address==instance.visual_descriptor;
-        });
+        const auto descriptor=instance.visual_descriptor;
+        const auto model=std::ranges::find(world.models,descriptor,&srf::WorldModel::descriptor_address);
         if(model==world.models.end())continue;
-        const bool moving=(course==srf::CourseId::big_ravine && instance.visual_descriptor==0xe368) ||
-                          (course==srf::CourseId::kings_forest && instance.visual_descriptor==0xfa0c) ||
-                          (course==srf::CourseId::lake_side && instance.visual_descriptor==0xc404);
+        const bool moving=std::ranges::find(bridges,instance.command_offset,&srf::SceneryPose::command_offset)!=bridges.end();
+        const bool marked_road=course && instance.opcode==2 && std::ranges::any_of(model->primitives,
+            [&](const auto& face){return driving_surface(*course,instance,face.attributes[2]);});
+        if(course==srf::CourseId::aqua_tunnel && (descriptor==0xd450 || descriptor==0xd46c)) {
+            // The transparent road spans the whole bay between its visible cross ribs.
+            for(const auto& bay:n64::aqua_panel_bays(descriptor)) {
+                const auto p=[&](unsigned i){return srf::world_position(model->frames.front().at(bay[i]),instance);};
+                road.triangles.push_back({p(0),p(1),p(3)});
+                road.triangles.push_back({p(0),p(3),p(2)});
+            }
+        }
         if(moving)road.decks.push_back({instance.command_offset,road.triangles.size(),
                                         std::vector<std::vector<RoadTriangle>>(model->frames.size())});
         for(const auto& face:model->primitives) {
             const auto material=face.attributes[2];
-            if(road.seat_rivals && !rival_driving_surface(course,instance,material))continue;
-            if(!seat_rivals && course==srf::CourseId::lake_side && material!=44 && material!=45)continue;
-            if(!seat_rivals && course==srf::CourseId::big_ravine && material!=0x5b && material!=0x5c)continue;
-            if(course==srf::CourseId::sky_ramp && (material<43 || material>45))continue;
-            // Include both outer lanes of the banks and the submerged roadbed.
-            if(course==srf::CourseId::harbor_city && (material<0x29 || material>0x2f) && material!=0xdf)continue;
             const auto append=[&](std::vector<RoadTriangle>& triangles,const std::vector<srf::Vertex>& vertices) {
                 const auto point=[&](std::size_t i) {return srf::world_position(vertices.at(face.indices[i]),instance);};
                 for(std::size_t i=2;i<face.indices.size();++i)triangles.push_back({point(0),point(i-1),point(i)});
             };
+            // The chase camera also needs the ravine walls and Lake Side's banked descent.
+            if((course==srf::CourseId::sky_ramp && instance.opcode==2 && material>=0x2b && material<=0x2d) ||
+               (course==srf::CourseId::harbor_city && instance.opcode==2 && ((material>=0x29 && material<=0x2f) || material==0xdf)) ||
+               (course==srf::CourseId::big_ravine && descriptor==0xd54c && (material==0x5b || material==0x5c)) ||
+               (course==srf::CourseId::lake_side && (descriptor==0xf1d8 || descriptor==0xf1bc) && (material==44 || material==45)))
+                append(road.camera_faces,model->frames.front());
+            if(course) {
+                const bool paint=marked_road && std::int8_t(face.attributes[4])>=64 &&
+                                 (material==0x1e || material==0x27 || material==0x32);
+                if(!driving_surface(*course,instance,material) && (!paint || course==srf::CourseId::kings_forest))continue;
+            } else if((instance.opcode!=2 && !moving) || std::int8_t(face.attributes[4])<64)continue;
             append(road.triangles,model->frames.front());
             if(moving)for(std::size_t i=0;i<model->frames.size();++i)
                 append(road.decks.back().frames[i],model->frames[i]);
@@ -3223,31 +3981,62 @@ PresentationRoad presentation_surfaces(const srf::World& world,srf::CourseId cou
 // Nearby suspension can leave the road. Route-driven rivals use the actual
 // road height in place of the route markers' fixed 160-unit body offset.
 void PresentationRoad::seat_vehicles(std::span<RenderVehicle> cars,std::span<const RoadTriangle> road) const {
-    if(!seat_rivals)return;
     for(auto& car:cars) {
-        if(car.player && !seat_player)continue;
-        std::optional<float> lift;
-        for(const auto& wheel:car.sprites)if(wheel.wheel) {
-            const auto [x,y,z]=wheel.position;
-            const float radius=n64::tire_radius(wheel);
-            if(const auto deck=road_at(road,x,z,y+radius)) {
-                const float depth=y+radius-deck->y;
-                const float suspension=depth<2*radius?std::max(0.f,depth):0.f;
+        // When one axle has mounted a Stunt ramp, resolve the other axle from the corrected height.
+        for(unsigned pass=0;pass<2;++pass) {
+            bool on_ramp=false;
+            std::optional<float> lift;
+            for(const auto& wheel:car.sprites)if(wheel.wheel) {
+                const auto [x,y,z]=wheel.position;
+                const float radius=n64::tire_radius(wheel);
+                const float bottom=y+radius;
+                // Sample from the tire's upper edge at overlapping road seams and raised curbs.
+                // A route-following rival still uses the nearest deck to its predicted contact.
+                const float reference=std::lerp(y-radius,bottom,car.route_follow);
+                bool layered=false;
+                auto deck=road_at(road,x,z,reference,&layered);
+                if(!deck && !(level_ground && wheel.grounded))continue;
+                // Stunt and local courses also have a native flat floor beneath their ramps.
+                // On a steep ramp the two axles may straddle very different heights.
+                // Compare the ramp at the chassis as well before choosing the floor.
+                const float axle_rise=deck && level_ground ?
+                    deck->dx*(x-car.position[0])+deck->dz*(z-car.position[2]):0.f;
+                bool floor=!deck;
+                if(deck && level_ground && wheel.grounded && std::abs(reference)<std::abs(reference-deck->y)) {
+                    // A ramp rising directly from the floor is solid even at the first axle.
+                    const bool meets_floor=std::ranges::any_of(*deck->triangle,[](const auto& p){return std::abs(p[1])<1;});
+                    floor=!meets_floor && (std::abs(axle_rise)<1.f ||
+                        std::abs(car.position[1])<std::abs(car.position[1]-(deck->y-axle_rise)));
+                }
+                // Lane stripes sit up to 32 units above the supporting road. At that midpoint
+                // the upper face wins, while separate bridge levels remain out of reach.
+                if(layered && !floor)deck=road_at(road,x,z,deck->y-16.1f);
+                const float extent=floor?n64::tire_contact_extent(car,wheel,0,0):n64::tire_contact_extent(car,wheel,deck->dx,deck->dz);
+                const float depth=y+extent-(floor?0.f:deck->y);
+                // A loaded suspension can compress well past one tire diameter on landing.
+                // Keep the capture distance local so a car can still drive beneath a flyover.
+                const float limit=wheel.grounded?std::max(2*radius,256.f)+std::min(256.f,std::abs(axle_rise)):2*radius;
+                const bool ramp=level_ground && !floor && (std::abs(deck->dx)+std::abs(deck->dz)>.01f);
+                if(pass && !ramp)continue;
+                if(ramp && wheel.grounded && depth>=0 && depth<limit)on_ramp=true;
+                const float suspension=depth<limit?std::max(0.f,depth):0.f;
                 const float correction=std::lerp(suspension,depth,car.route_follow);
                 lift=std::max(lift.value_or(correction),correction);
             }
+            if(!lift)break;
+            car.road_lift+=*lift;
+            car.position[1]-=*lift;
+            for(auto& sprite:car.sprites)sprite.position[1]-=*lift;
+            if(!on_ramp || *lift<=0)break;
         }
-        if(!lift)continue;
-        car.position[1]-=*lift;
-        for(auto& sprite:car.sprites)sprite.position[1]-=*lift;
     }
 }
 // Slide the eye along the ravine wall. Keeping the target on the car lets it
 // remain visible even when driving parallel to a cliff at a tight bend.
-void clear_cliff_camera(const Renderer& renderer,const RenderVehicle& vehicle,float yaw,std::span<const RoadTriangle> cliffs,float distance=900.f) {
+void clear_cliff_camera(const Renderer& renderer,const std::array<float,3>& position,float yaw,std::span<const RoadTriangle> cliffs,float distance=900.f) {
     const float behind=distance*std::cos(controls.pitch),lift=-distance*std::sin(controls.pitch);
-    const double eye_y=vehicle.position[1]-30.f-lift;
-    const double tx=vehicle.position[0],tz=vehicle.position[2];
+    const double eye_y=position[1]-30.f-lift;
+    const double tx=position[0],tz=position[2];
     double x=tx+behind*std::sin(yaw),z=tz-behind*std::cos(yaw);
     bool shifted=false;
     for(const auto& tri:cliffs) {
@@ -3288,7 +4077,11 @@ void clear_cliff_camera(const Renderer& renderer,const RenderVehicle& vehicle,fl
 }
 void chase_camera(const Renderer& renderer,const RenderVehicle& vehicle,float yaw,std::span<const RoadTriangle> road,
                   srf::CourseId course) {
-    const auto target=renderer.normalize_world({vehicle.position[0],vehicle.position[1]-30,vehicle.position[2]});
+    // Let the exterior chase camera follow the simulated suspension through water and over bumps.
+    // Mounted views below follow the displayed chassis. White Land and custom tracks use that mount height for chase too.
+    auto chase=vehicle.position;
+    if(course!=srf::CourseId::white_land && !srf::custom_course(course))chase[1]+=vehicle.road_lift;
+    const auto target=renderer.normalize_world({chase[0],chase[1]-30,chase[2]});
     controls.target_x=target[0]; controls.target_y=target[1]; controls.target_z=target[2];
     controls.yaw=yaw; controls.pitch=-.18f; controls.zoom=2.f;
     float distance=900.f;
@@ -3318,7 +4111,7 @@ void chase_camera(const Renderer& renderer,const RenderVehicle& vehicle,float ya
             distance=race_camera.starting_distance()/race_camera.magnification;
             controls.distance=renderer.normalized_distance(distance);
             if(course==srf::CourseId::big_ravine && race_camera.view!=RaceCamera::isometric)
-                clear_cliff_camera(renderer,vehicle,controls.yaw,road,distance);
+                clear_cliff_camera(renderer,chase,controls.yaw,road,distance);
             if(race_camera.view==RaceCamera::isometric) {
                 controls.yaw=.78539816f;
                 controls.pitch=-.61547971f; // equal foreshortening of the three world axes
@@ -3328,10 +4121,10 @@ void chase_camera(const Renderer& renderer,const RenderVehicle& vehicle,float ya
         if((course!=srf::CourseId::sky_ramp && course!=srf::CourseId::harbor_city) || race_camera.mounted() || race_camera.view==RaceCamera::isometric)return;
     }
     if(road.empty())return;
-    if(course==srf::CourseId::big_ravine){clear_cliff_camera(renderer,vehicle,yaw,road);return;}
+    if(course==srf::CourseId::big_ravine){clear_cliff_camera(renderer,chase,yaw,road);return;}
     const float behind=distance*std::cos(controls.pitch);
     const float x=vehicle.position[0]+behind*std::sin(controls.yaw),z=vehicle.position[2]-behind*std::cos(controls.yaw);
-    const float target_y=vehicle.position[1]-30.f;
+    const float target_y=chase[1]-30.f;
     const float original_lift=-distance*std::sin(controls.pitch);
     float lift=original_lift,target_lift=0;
     for(const auto& [a,b,c]:road) {
@@ -3443,8 +4236,11 @@ std::wstring race_status(const srf::NativeRace& race,double simulation_hz,bool c
 #include "speed_finish_window.inc"
 
 int wmain(int argc,wchar_t** argv) {
-    bool launch_game=false,vr=false,native_vr_motion=false,n64_low_raster=false,classic_snes=false;
+    bool launch_game=false,vr=false,native_vr_motion=false,n64_low_raster=false,classic_snes=false,validate=false;
     RaceLook look=RaceLook::classic;
+    Upscaler upscaler=Upscaler::off;
+    TemporalDebug temporal_debug=TemporalDebug::off;
+    std::optional<TemporalQuality> upscaler_quality;
     std::optional<unsigned> shadow_rays;
     bool ray_shadows_enabled=false,ray_reflections_enabled=false,indirect_enabled=false,roughness_enabled=false,coat_enabled=false,road_detail_enabled=false,scenery_detail_enabled=false,wet_spray_enabled=false,volume_enabled=false;
     std::optional<unsigned> time_of_day,msaa;
@@ -3457,7 +4253,7 @@ int wmain(int argc,wchar_t** argv) {
         bool custom_content=false;
         bool practice=false;
         auto physics=srf::DrivingPhysics::original;
-        bool validate=false,restart_check=false,borderless=false,screenshot_no_hud=false,gpu_timing=false;
+        bool restart_check=false,borderless=false,screenshot_no_hud=false,gpu_timing=false;
         std::vector<srf::PlayerCar> lan_grid;
         int lan_slot=-1,lan_physics_revision=0;bool lan_drop_in=false,lan_capture_handoff=false;
         auto other_car=srf::PlayerCar::four_wd;
@@ -3532,6 +4328,28 @@ int wmain(int argc,wchar_t** argv) {
                 else throw std::runtime_error("--weather requires clear, partly-cloudy, overcast, fog or rain.");
             }
             else if(arg==L"--gpu-timing")gpu_timing=true;
+            else if(arg==L"--temporal-debug") {
+                const std::wstring_view value=i+1<argc?argv[++i]:L"";
+                if(value==L"depth")temporal_debug=TemporalDebug::depth;
+                else if(value==L"motion")temporal_debug=TemporalDebug::motion;
+                else throw std::invalid_argument("--temporal-debug accepts depth or motion.");
+            }
+            else if(arg==L"--upscaler") {
+                const std::wstring_view value=i+1<argc?argv[++i]:L"";
+                if(value==L"off")upscaler=Upscaler::off;
+                else if(value==L"bilinear")upscaler=Upscaler::bilinear;
+                else if(value==L"fsr1")upscaler=Upscaler::fsr1;
+                else if(value==L"dlss")upscaler=Upscaler::dlss;
+                else if(value==L"fsr")upscaler=Upscaler::fsr;
+                else throw std::invalid_argument("--upscaler accepts off, bilinear, fsr1, dlss or fsr.");
+            }
+            else if(arg==L"--upscaler-quality") {
+                const std::wstring_view value=i+1<argc?argv[++i]:L"";
+                if(value==L"quality")upscaler_quality=TemporalQuality::quality;
+                else if(value==L"balanced")upscaler_quality=TemporalQuality::balanced;
+                else if(value==L"performance")upscaler_quality=TemporalQuality::performance;
+                else throw std::invalid_argument("--upscaler-quality accepts quality, balanced or performance.");
+            }
             else if(arg==L"--material-roughness") roughness_enabled=true;
             else if(arg==L"--volumetric-lighting") volume_enabled=true;
             else if(arg==L"--wet-tire-spray") wet_spray_enabled=true;
@@ -3572,6 +4390,7 @@ int wmain(int argc,wchar_t** argv) {
                 else throw std::runtime_error("Supported cars: 4wd, f-type, coupe");
             }
             else if(arg==L"--borderless")borderless=true;
+            else if(arg==L"--exclusive-fullscreen")controls.exclusive_fullscreen=true;
             else if(arg==L"--hide-race-hud")race_hud_visible=false;
             else if(arg==L"--screenshot-no-hud")screenshot_no_hud=true;
             else if(arg==L"--rom" && i+1<argc) rom_path=argv[++i];
@@ -3608,7 +4427,15 @@ int wmain(int argc,wchar_t** argv) {
             else if(arg==L"--width" && i+1<argc) controls.width=std::stoul(argv[++i]);
             else if(arg==L"--height" && i+1<argc) controls.height=std::stoul(argv[++i]);
             else if(arg==L"--validate-assets") validate=true;
-            else throw std::runtime_error("Usage: srf_preview --assets <models.srfmesh> [--world <world.srfworld>] [--game | --practice | --race] [--enhanced-physics] [--remastered [--time-of-day 0..23] [--ray-traced-shadows [--shadow-rays 1|2|4]] [--ray-traced-reflections] [--ray-traced-indirect] [--material-roughness] [--car-clear-coat] [--high-detail-road] [--high-detail-scenery] [--wet-tire-spray] [--volumetric-lighting] [--msaa 0|2|4|8] [--weather preset] | --n64 [--n64-240p] [--classic-snes]] [--rom <original.sfc> --course easy-ride|aqua-tunnel|sunset-valley|night-owl|kings-forest|sea-breeze|white-land|night-cruise|lake-side|big-ravine|sky-ramp|harbor-city --car 4wd|coupe|f-type] [--borderless] [--validate-assets | --screenshot <new.png>] [--steps count --control native_word --trace new.jsonl] [--replay-input controls.csv] [--restart-check] [--simulation-hz 14] [--controller-config path] [--model index --descriptor address --yaw radians --pitch radians --zoom factor --width pixels --height pixels]");
+            else throw std::runtime_error("Usage: srf_preview --assets <models.srfmesh> [--world <world.srfworld>] [--game | --practice | --race] [--enhanced-physics] [--remastered [--upscaler off|bilinear|fsr1|dlss|fsr] [--upscaler-quality quality|balanced|performance] [--temporal-debug depth|motion] [--time-of-day 0..23] [--ray-traced-shadows [--shadow-rays 1|2|4]] [--ray-traced-reflections] [--ray-traced-indirect] [--material-roughness] [--car-clear-coat] [--high-detail-road] [--high-detail-scenery] [--wet-tire-spray] [--volumetric-lighting] [--msaa 0|2|4|8] [--weather preset] | --n64 [--n64-240p] [--classic-snes]] [--rom <original.sfc> --course easy-ride|aqua-tunnel|sunset-valley|night-owl|kings-forest|sea-breeze|white-land|night-cruise|lake-side|big-ravine|sky-ramp|harbor-city --car 4wd|coupe|f-type] [--borderless | --exclusive-fullscreen] [--validate-assets | --screenshot <new.png>] [--steps count --control native_word --trace new.jsonl] [--replay-input controls.csv] [--restart-check] [--simulation-hz 14] [--controller-config path] [--model index --descriptor address --yaw radians --pitch radians --zoom factor --width pixels --height pixels]");
+        }
+        // Validation and screenshots use offscreen surfaces regardless of the
+        // caller's desktop window preference, including borderless mode.
+        if(validate || !screenshot.empty())controls.exclusive_fullscreen=false;
+        if(controls.exclusive_fullscreen) {
+            if(borderless)throw std::invalid_argument("Choose either --exclusive-fullscreen or --borderless.");
+            if(vr)throw std::invalid_argument("Use Windowed or Borderless for the OpenXR companion window.");
+            if(upscaler==Upscaler::fsr)throw std::invalid_argument("Temporal FSR uses Direct3D 12. Use Windowed or Borderless, or switch the upscaler.");
         }
         race_camera.enabled=look==RaceLook::remastered;
 
@@ -3624,6 +4451,15 @@ int wmain(int argc,wchar_t** argv) {
            restart_check || !input_path.empty() || !trace_path.empty() || rom_path.empty() || world_path.empty() || look!=RaceLook::classic))
             throw std::invalid_argument("--practice requires an interactive Classic launch with a world and ROM.");
         if(gpu_timing && (screenshot.empty() || !controls.race || launch_game || vr || look!=RaceLook::remastered))throw std::runtime_error("--gpu-timing requires an offscreen --race --remastered --screenshot.");
+        if(upscaler!=Upscaler::off && (look!=RaceLook::remastered || !controls.race || launch_game || lan_slot>=0 || validate))
+            throw std::invalid_argument("Upscaling requires --race --remastered in single-player Quick Race.");
+        if(upscaler_quality && upscaler!=Upscaler::dlss && upscaler!=Upscaler::fsr)
+            throw std::invalid_argument("--upscaler-quality requires DLSS or FSR.");
+        if((upscaler==Upscaler::dlss || upscaler==Upscaler::fsr) && (vr || msaa.value_or(0)!=0))
+            throw std::invalid_argument("Temporal upscaling requires desktop Remastered Quick Race with MSAA off.");
+        if(temporal_debug!=TemporalDebug::off && (look!=RaceLook::remastered || !controls.race || launch_game || vr ||
+           lan_slot>=0 || validate || upscaler!=Upscaler::off || msaa.value_or(0)!=0 || gpu_timing))
+            throw std::invalid_argument("--temporal-debug requires desktop Remastered Quick Race with upscaling and MSAA off.");
         if(volume_enabled && look!=RaceLook::remastered)throw std::runtime_error("Volumetric lighting requires --remastered.");
         if(wet_spray_enabled && look!=RaceLook::remastered)throw std::runtime_error("Wet tire spray requires --remastered.");
         if(scenery_detail_enabled && look!=RaceLook::remastered)throw std::runtime_error("High-detail scenery requires --remastered.");
@@ -3665,7 +4501,7 @@ int wmain(int argc,wchar_t** argv) {
         const auto launch_controls=controls;
         if(stunt_replay.course && !launch_game)throw std::invalid_argument("--stunt-replay requires --game");
         stunt_replay.car=player_car;
-        const RaceGraphics graphics{look,n64_low_raster || classic_snes,time_of_day.value_or(12),msaa.value_or(0),weather.value_or(RaceWeather{}),ray_shadows_enabled,ray_reflections_enabled,indirect_enabled,roughness_enabled,coat_enabled,road_detail_enabled,scenery_detail_enabled,shadow_rays.value_or(4),wet_spray_enabled,volume_enabled,physics==srf::DrivingPhysics::enhanced};
+        const RaceGraphics graphics{look,n64_low_raster || classic_snes,time_of_day.value_or(12),msaa.value_or(0),weather.value_or(RaceWeather{}),ray_shadows_enabled,ray_reflections_enabled,indirect_enabled,roughness_enabled,coat_enabled,road_detail_enabled,scenery_detail_enabled,shadow_rays.value_or(4),wet_spray_enabled,volume_enabled,physics==srf::DrivingPhysics::enhanced,upscaler,temporal_debug,upscaler_quality.value_or(TemporalQuality::quality)};
         struct ComScope {HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);~ComScope(){if(SUCCEEDED(hr))CoUninitialize();}} com;
         check(com.hr,"Game COM initialization");
         std::ofstream xr_log;
@@ -3673,7 +4509,11 @@ int wmain(int argc,wchar_t** argv) {
         std::optional<GameHost> host;
         if(screenshot.empty() && !validate && (launch_game || controls.race)){
             SetProcessDPIAware();
-            if(vr){xr_log.open(L"openxr-last-drive.log");xr_session.emplace(xr_log,vr_refresh,vr_scale);game_xr=&*xr_session;}
+            if(vr){
+                xr_log.open(L"openxr-last-drive.log");
+                xr_session.emplace(xr_log,vr_refresh,vr_scale);game_xr=&*xr_session;
+                if(upscaler!=Upscaler::off)xr_log<<"Upscaler "<<upscaler_name(upscaler)<<", internal eye scale 75%\n";
+            }
             host.emplace();host->open(borderless,graphics);
             if(practice) {
                 play_local_race(*host,srf::Rom::load(rom_path),srf::practice_course,srf::PlayerCar::four_wd,
@@ -3871,10 +4711,7 @@ int wmain(int argc,wchar_t** argv) {
         std::array<float,3> grid_origin{};
         float grid_heading=0;
         std::string audio_failure;
-        auto road=controls.race?presentation_surfaces(world,course,race_camera.enabled):PresentationRoad{};
-        // Ravine cliff faces constrain the chase eye. Only deck faces support rival tires.
-        const auto cliffs=race_camera.enabled && course==srf::CourseId::big_ravine
-            ?presentation_surfaces(world,course,false).triangles:std::vector<RoadTriangle>{};
+        PresentationRoad road;
         srf::RaceAudioState race_audio_state;
         srf::RaceAudioTuning race_audio_tuning;
         std::array<srf::Vehicle,4> previous{};
@@ -3898,6 +4735,7 @@ int wmain(int argc,wchar_t** argv) {
             race=std::make_unique<srf::NativeRace>(*race_rom,player_car,course,
                 championship?std::optional(championship->carry_seconds()):std::nullopt,
                 slots,championship?srf::DrivingPhysics::original:physics);
+            road=presentation_surfaces(world,course,race->bridge_poses());
             scenery=std::make_unique<srf::CourseScenery>(*race_rom,course);
             environment=std::make_unique<srf::CourseEnvironment>(*race_rom,course);
             if(course==srf::CourseId::big_ravine)rain.emplace(*race_rom);
@@ -3940,7 +4778,7 @@ int wmain(int argc,wchar_t** argv) {
             }
         };
         std::optional<DriftTrails> drift_trails;
-        if(graphics.drift_effects)drift_trails.emplace(world,course);
+        if(graphics.drift_effects)drift_trails.emplace(world,course,race->bridge_poses());
         std::optional<WetTireSpray> spray;
         if(graphics.wet_tire_spray && (graphics.weather.rain>0 || course==srf::CourseId::big_ravine))spray.emplace();
         const auto step_race=[&](std::uint16_t input,std::optional<std::int16_t> steering=std::nullopt,
@@ -4129,16 +4967,29 @@ int wmain(int argc,wchar_t** argv) {
         if(race)renderer.load_backdrop(srf::extract_course_backdrop(*race_rom,course));
         if(controls.world) renderer.load_world(world,0); else renderer.load(models[controls.model],0);
         if(!screenshot.empty()) {
-            if(race) {
-                for(unsigned i=0;i<steps;++i) step_race(static_cast<std::uint16_t>(fixed_control));
-                const auto camera_road=road.sample(race->bridge_poses());
-                auto poses=vehicle_poses(*race_rom,previous,race->racers(),race->player_index(),1,true,race_camera.enabled?&rival_travel:nullptr,camera_road,look==RaceLook::n64);
-                road.seat_vehicles(poses,camera_road);
+            const auto prepare_capture=[&] {
+                const auto surface=road.sample(race->bridge_poses());
+                auto poses=vehicle_poses(*race_rom,previous,race->racers(),race->player_index(),1,true,race_camera.enabled?&rival_travel:nullptr,surface,look==RaceLook::n64);
+                road.seat_vehicles(poses,surface);
                 const auto& b=race->racers()[race->player_index()].body;
-                chase_camera(renderer,poses[race->player_index()],lerp_angle(b.word(0x24),b.word(0x24),1),cliffs.empty()?camera_road:std::span<const RoadTriangle>(cliffs),course);
+                chase_camera(renderer,poses[race->player_index()],lerp_angle(b.word(0x24),b.word(0x24),1),road.camera_surface(course),course);
                 renderer.set_environment(environment->presentation());
                 renderer.load_race_world(world,poses,*race_rom,*race,*scenery,0,spray?&*spray:nullptr,drift_trails?&*drift_trails:nullptr);
                 if(rain)renderer.set_rain(rain->pixels());
+            };
+            if(race) {
+                const bool motion_capture=temporal_debug==TemporalDebug::motion;
+                const bool temporal_capture=(upscaler==Upscaler::dlss || upscaler==Upscaler::fsr) && !gpu_timing;
+                for(unsigned i=0;i<steps;++i) {
+                    const unsigned remaining=steps-i;
+                    if((motion_capture && remaining==1) || (temporal_capture && remaining<temporal_jitter_phases)) {
+                        prepare_capture();renderer.render();
+                    }
+                    step_race(static_cast<std::uint16_t>(fixed_control));
+                }
+                prepare_capture();
+                if(motion_capture && !steps)renderer.render();
+                if(temporal_capture)for(unsigned i=std::min(steps,temporal_jitter_phases-1)+1;i<temporal_jitter_phases;++i)renderer.render();
             }
             if(race && !screenshot_no_hud)update_driving_hud(race_hud_visible);
             renderer.render();
@@ -4160,6 +5011,7 @@ int wmain(int argc,wchar_t** argv) {
                 const auto final_video=environment->video_state();
                 const auto finished=race->completion().finished;const auto failure=race->failure();
                 if(restart_check) {
+                    renderer.reset_temporal_history();
                     const auto standings=race->standings();
                     const auto elapsed=race->elapsed_centiseconds();
                     const auto remaining=race->remaining_seconds();
@@ -4225,6 +5077,7 @@ int wmain(int argc,wchar_t** argv) {
             }
             ShowWindow(window,SW_SHOW);
             if(borderless && !host)SendMessageW(window,WM_KEYDOWN,VK_F11,0);
+            if(controls.exclusive_fullscreen && !host)renderer.open_exclusive();
             LARGE_INTEGER frequency,last; QueryPerformanceFrequency(&frequency); QueryPerformanceCounter(&last);
             bool running=true;
             double accumulator=0;
@@ -4261,7 +5114,10 @@ int wmain(int argc,wchar_t** argv) {
                     const auto pad=gamepad?gamepad->poll(focused,race_camera.look):srf::GamepadInput{};
                     if(race_camera.look) {
                         race_camera.rotate(pad.look_x*elapsed*2.3f,pad.look_y*elapsed*1.7f);
-                        if(controls.recenter || pad.recenter)race_camera.center();
+                        if(controls.recenter || pad.recenter) {
+                            race_camera.center();
+                            renderer.reset_temporal_history();
+                        }
                         controls.recenter=false;
                     }
                     if(pad.pause)controls.paused=!controls.paused;
@@ -4285,6 +5141,7 @@ int wmain(int argc,wchar_t** argv) {
                         continue;
                     }
                     if(controls.restart) {
+                        renderer.reset_temporal_history();
                         race->reset();previous=race->racers();accumulator=0;countdown_clock=0;input_index=0;controls.restart=false;controls.paused=false;race_audio_state={};
                         lap_times={};last_lap_end=0;finish_replay.clear();
                         rival_travel={};if(drift_trails)drift_trails->reset();
@@ -4344,12 +5201,12 @@ int wmain(int argc,wchar_t** argv) {
                         continue;
                     }
                     const float blend=controls.paused?1.f:float(accumulator*simulation_hz);
-                    const auto camera_road=road.sample(race->bridge_poses());
-                    auto poses=vehicle_poses(*race_rom,previous,race->racers(),race->player_index(),blend,!game_xr,race_camera.enabled?&rival_travel:nullptr,camera_road,look==RaceLook::n64);
-                    road.seat_vehicles(poses,camera_road);
+                    const auto surface=road.sample(race->bridge_poses());
+                    auto poses=vehicle_poses(*race_rom,previous,race->racers(),race->player_index(),blend,!game_xr,race_camera.enabled?&rival_travel:nullptr,surface,look==RaceLook::n64);
+                    road.seat_vehicles(poses,surface);
                     const auto& a=previous[race->player_index()].body;
                     const auto& b=race->racers()[race->player_index()].body;
-                    chase_camera(renderer,poses[race->player_index()],lerp_angle(a.word(0x24),b.word(0x24),blend),cliffs.empty()?camera_road:std::span<const RoadTriangle>(cliffs),course);
+                    chase_camera(renderer,poses[race->player_index()],lerp_angle(a.word(0x24),b.word(0x24),blend),road.camera_surface(course),course);
                     std::optional<unsigned> grid_seconds;
                     bool held_on_grid=false;
                     renderer.grid_sweep=false;
@@ -4360,8 +5217,8 @@ int wmain(int argc,wchar_t** argv) {
                             const auto view=grid_camera(renderer,grid_origin,grid_heading,frame.scene_phase,chase_weight);
                             renderer.grid_sweep=true;
                             poses=vehicle_poses(*race_rom,previous,race->racers(),race->player_index(),blend,true,
-                                race_camera.enabled?&rival_travel:nullptr,camera_road,look==RaceLook::n64,view);
-                            road.seat_vehicles(poses,camera_road);
+                                race_camera.enabled?&rival_travel:nullptr,surface,look==RaceLook::n64,view);
+                            road.seat_vehicles(poses,surface);
                         }
                         held_on_grid=!frame.driving;
                         grid_seconds=frame.clock_seconds;
@@ -4407,7 +5264,10 @@ int wmain(int argc,wchar_t** argv) {
                     controls.target_y+=step*(float(bool(GetAsyncKeyState('E')&0x8000))-float(bool(GetAsyncKeyState('Q')&0x8000)));
                 }
                 last=now;
-                if(!game_xr && IsIconic(window)) { Sleep(50); continue; }
+                if(!game_xr && IsIconic(window)) {
+                    renderer.reset_temporal_history();
+                    Sleep(50);continue;
+                }
                 if(rain_changed){renderer.set_rain(rain->pixels());rain_changed=false;}
                 renderer.render();
             }
@@ -4482,7 +5342,8 @@ int wmain(int argc,wchar_t** argv) {
         }
     } catch(const std::exception& error) {
         std::cerr << "{\"error\":" << srf::json_string(error.what()) << "}\n";
-        if((launch_game || vr) && screenshot.empty())MessageBoxA(nullptr,error.what(),"Stunt Race FX could not start",MB_OK|MB_ICONERROR);
+        if(!validate && screenshot.empty() && (launch_game || vr || controls.exclusive_fullscreen))
+            MessageBoxA(nullptr,error.what(),"Stunt Race FX could not start",MB_OK|MB_ICONERROR);
         return 1;
     }
 }

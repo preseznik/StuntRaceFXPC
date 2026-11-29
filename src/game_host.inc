@@ -31,6 +31,7 @@ struct GameHost {
         GetClientRect(window,&rect);controls.width=rect.right;controls.height=rect.bottom;
         presenter.emplace(window,game_xr?game_xr->device():nullptr,desktop_fps,graphics);
         ShowWindow(window,SW_SHOW);
+        if(controls.exclusive_fullscreen)presenter->open_exclusive();
     }
 };
 struct GameScreen {
@@ -70,28 +71,36 @@ LRESULT CALLBACK choice_proc(HWND window,UINT message,WPARAM key,LPARAM data){
 struct ResultBitmap {
     HDC dc=CreateCompatibleDC(nullptr);
     HBITMAP bitmap{};HGDIOBJ old_bitmap{},old_font{};
-    HFONT font{};
+    HFONT font{},compact_font{};
     uint32_t* pixels{};
     ResultBitmap(){
         BITMAPINFO info{};auto& h=info.bmiHeader;h.biSize=sizeof(h);h.biWidth=256;h.biHeight=-224;h.biPlanes=1;h.biBitCount=32;
         bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,reinterpret_cast<void**>(&pixels),nullptr,0);
         font=CreateFontW(-11,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+        compact_font=CreateFontW(-8,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
         if(!dc || !bitmap || !font)throw std::runtime_error("Cannot create game result surface");
         old_bitmap=SelectObject(dc,bitmap);old_font=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
     }
-    ~ResultBitmap(){SelectObject(dc,old_font);SelectObject(dc,old_bitmap);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);}
+    ~ResultBitmap(){SelectObject(dc,old_font);SelectObject(dc,old_bitmap);DeleteObject(compact_font);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);}
     void text(const std::wstring& str,RECT rect,UINT flags,COLORREF color){
         SetTextColor(dc,color);DrawTextW(dc,str.c_str(),-1,&rect,flags|DT_NOPREFIX);
+    }
+    void compact_text(const std::wstring& str,RECT rect,UINT flags,COLORREF color){
+        const auto previous=SelectObject(dc,compact_font?compact_font:font);
+        text(str,rect,flags,color);
+        SelectObject(dc,previous);
     }
     void draw(const srf::GameResultPage& page,unsigned choice,int& scroll){
         std::fill_n(pixels,256*224,0xff202020);
         text(page.heading,{10,7,246,26},DT_CENTER,RGB(255,255,255));
         text(page.subtitle,{7,26,249,53},DT_CENTER|DT_WORDBREAK,RGB(211,211,211));
         RECT bounds{10,54,246,181};
+        const auto previous=SelectObject(dc,page.compact_details && compact_font?compact_font:font);
         DrawTextW(dc,page.details.c_str(),-1,&bounds,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
         scroll=std::clamp(scroll,0,int(std::max(0L,bounds.bottom-181)));
         SaveDC(dc);IntersectClipRect(dc,10,54,246,181);OffsetRect(&bounds,0,-scroll);
         text(page.details,bounds,DT_LEFT|DT_WORDBREAK,RGB(238,238,238));RestoreDC(dc,-1);
+        SelectObject(dc,previous);
         for(unsigned i=0;i<2;++i){
             const auto& label=i?page.secondary:page.action;if(label.empty())continue;
             RECT r{i?130:8,184,i?248:126,210};

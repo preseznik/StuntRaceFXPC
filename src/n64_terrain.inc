@@ -123,14 +123,16 @@ constexpr bool aqua_driving_surface(unsigned descriptor,unsigned opcode,unsigned
 
 // The transparent deck is defined by edge lines and opaque cross ribs. Tie
 // the glass panel seams to their endpoints, including around the curved bays.
+using AquaBay=std::array<unsigned,4>;
+std::span<const AquaBay> aqua_panel_bays(unsigned descriptor) {
+    static constexpr AquaBay straight[]={{2,3,5,4},{11,10,30,31},{36,37,42,43}};
+    static constexpr AquaBay curved[]={{7,6,22,13},{22,13,41,15},{44,18,52,24},
+                             {52,24,55,25},{57,27,61,29},{61,29,62,30}};
+    return descriptor==0xd450?std::span<const AquaBay>(curved):std::span<const AquaBay>(straight);
+}
 template<class Point>
 void aqua_panel_seams(std::vector<GpuVertex>& mesh,unsigned descriptor,bool detailed,const Point& point) {
-    using Bay=std::array<unsigned,4>; // near left/right, far left/right
-    constexpr Bay straight[]={{2,3,5,4},{11,10,30,31},{36,37,42,43}};
-    constexpr Bay curved[]={{7,6,22,13},{22,13,41,15},{44,18,52,24},
-                             {52,24,55,25},{57,27,61,29},{61,29,62,30}};
-    const auto bays=descriptor==0xd450?std::span<const Bay>(curved):std::span<const Bay>(straight);
-    for(const auto& bay:bays) {
+    for(const auto& bay:aqua_panel_bays(descriptor)) {
         const auto a=point(bay[0]),b=point(bay[1]),c=point(bay[2]),d=point(bay[3]);
         Vec tint{.34f,.59f,.62f};
         auto vertex=[&](float across,float along) {

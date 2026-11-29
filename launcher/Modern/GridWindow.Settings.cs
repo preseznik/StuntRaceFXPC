@@ -81,7 +81,12 @@ internal partial class GridWindow
         body.Children.Add(new TextBlock { Text = name, FontSize = 19, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
         SettingsBody.Children.Add(new Border { Style = (Style)FindResource("Card"), Child = body }); return body;
     }
-    private void Hint(StackPanel panel, string text) => panel.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Style = (Style)FindResource("Caption") });
+    private TextBlock Hint(StackPanel panel, string text)
+    {
+        var hint = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Style = (Style)FindResource("Caption") };
+        panel.Children.Add(hint);
+        return hint;
+    }
     private void Field(StackPanel panel, string label, FrameworkElement input)
     {
         var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
@@ -121,8 +126,13 @@ internal partial class GridWindow
         Pick(display, "Settings for", new[] { "Normal", "Classic", "N64 Mode", "Remastered", "VR" }, profile, p => { profile = p; ShowSettings("Graphics"); });
         DisplaySettings Current() => RaceLaunch.Display(settings, profile);
         var resolution = Pick(display, "Window resolution", new[] { "1280 x 720", "1920 x 1080", "2560 x 1440", "3840 x 2160", Current().Resolution }.Distinct(),
-            Current().Resolution, v => SetDisplay(Current() with { Resolution = v }), !Current().Borderless);
-        Toggle(display, "Borderless fullscreen", Current().Borderless, v => { SetDisplay(Current() with { Borderless = v }); resolution.IsEnabled = !v; });
+            Current().Resolution, v => SetDisplay(Current() with { Resolution = v }), Current().WindowMode == 0);
+        var modes = Enumerable.Range(0, profile == "VR" ? 2 : 3);
+        Pick(display, "Window mode", modes, profile == "VR" ? Math.Min(1, Current().WindowMode) : Current().WindowMode, mode =>
+        {
+            SetDisplay(Current() with { Borderless = mode == 1, ExclusiveFullscreen = mode == 2 });
+            resolution.IsEnabled = mode == 0;
+        }, format: mode => DisplaySettings.Modes[mode]);
         if (profile != "VR") Pick(display, "Driving frame limit", new[] { 0, 30, 60, 90, 120, 144 }, Current().DesktopFps, v => SetDisplay(Current() with { DesktopFps = v }), format: v => v == 0 ? "Display sync" : $"{v} FPS");
         Toggle(display, "Hide HUD during races", settings.HideRaceHud, v => settings = settings with { HideRaceHud = v }, installed.Version >= GameContent.RaceHudVersion);
         if (profile == "VR")
@@ -183,8 +193,43 @@ internal partial class GridWindow
             settings = current.Store(settings, vr);
             preset.SelectedItem = current.Preset;
         }
+        var upscaling = DesktopUpscaling.Read(settings);
+        ComboBox? msaa = null;
+        if (!vr)
+        {
+            var scaler = Group("Upscaling");
+            var native = installed.Stage == null ? null : Path.Combine(installed.Stage, "native");
+            bool supported = DesktopUpscaling.Supported(native);
+            ComboBox? scalerPreset = null;
+            TextBlock? hint = null;
+            void RefreshUpscaling()
+            {
+                if (scalerPreset != null) scalerPreset.IsEnabled = supported && upscaling.Enabled;
+                if (msaa != null) msaa.IsEnabled = Has(GameContent.AtmosphereVersion) && !upscaling.Enabled;
+                if (hint != null)
+                {
+                    hint.Text = upscaling.Hint(native) ?? "";
+                    hint.Visibility = Show(hint.Text.Length != 0);
+                }
+                RefreshSetup();
+            }
+            Pick(scaler, "Upscaler", DesktopUpscaling.Methods, upscaling.Method, method =>
+            {
+                upscaling = upscaling with { Method = method };
+                settings = settings with { Upscaling = upscaling };
+                RefreshUpscaling();
+            }, supported || upscaling.Enabled, DesktopUpscaling.MethodName);
+            scalerPreset = Pick(scaler, "Upscaling preset", DesktopUpscaling.Presets, upscaling.Preset, value =>
+            {
+                upscaling = upscaling with { Preset = value };
+                settings = settings with { Upscaling = upscaling };
+            }, supported && upscaling.Enabled, DesktopUpscaling.PresetName);
+            hint = Hint(scaler, upscaling.Hint(native) ?? "");
+            hint.Visibility = Show(hint.Text.Length != 0);
+        }
         var surface = Group("Surfaces and scenery");
-        Pick(surface, "Anti-aliasing", new[] { 0, 2, 4, 8 }, current.RemasteredMsaa, v => Edit(current with { RemasteredMsaa = v }), Has(GameContent.AtmosphereVersion), v => v == 0 ? "Off" : $"{v}× MSAA");
+        msaa = Pick(surface, "Anti-aliasing", new[] { 0, 2, 4, 8 }, current.RemasteredMsaa, v => Edit(current with { RemasteredMsaa = v }),
+            Has(GameContent.AtmosphereVersion) && (vr || !upscaling.Enabled), v => v == 0 ? "Off" : $"{v}× MSAA");
         Toggle(surface, "High-detail road surfaces", current.HighDetailRoad, v => Edit(current with { HighDetailRoad = v }), Has(GameContent.RoadDetailVersion));
         Toggle(surface, "High-detail roadside scenery", current.HighDetailScenery, v => Edit(current with { HighDetailScenery = v }), Has(GameContent.ForestSceneryVersion));
         Toggle(surface, "Material roughness", current.MaterialRoughness, v => Edit(current with { MaterialRoughness = v }), Has(GameContent.MaterialFinishVersion));

@@ -23,6 +23,7 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
     LocalRace race(rom,course,first,second,cpu,{},physics);
     const bool battle=race.count()==2;
     const auto world=extract_world(rom,race.scene());
+    auto road=presentation_surfaces(world,std::nullopt,race.bridge_poses());
     auto& renderer=*host.presenter;
     renderer.select_course(std::nullopt);renderer.clear_bonus_overlay();renderer.grid_sweep=false;
     generated::CoursePackage colors{};
@@ -57,7 +58,7 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
     bool paused=false,was_paused=false,last_r=false,last_p=false,last_h=false;
     std::wstring caption;
     std::optional<DriftTrails> drift_trails;
-    if(physics==DrivingPhysics::enhanced)drift_trails.emplace(world,CourseId::easy_ride);
+    if(physics==DrivingPhysics::enhanced)drift_trails.emplace(world,std::nullopt,race.bridge_poses());
     WetTireSpray spray;
     const bool wet=renderer.rain_spray_enabled();
     std::array<Vehicle,2> previous{};
@@ -143,6 +144,7 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
             const auto facing=std::uint8_t(race.car(i).body.word(0x24)>>8);
             poses[i]=vehicle_pose(rom,previous[i],race.car(i),!(i && cpu),blend,facing);
         }
+        road.seat_vehicles(std::span(poses).first(race.count()),road.sample(race.bridge_poses()));
         const auto ranks=race.standings();
         const auto camera=[&](unsigned i){
             chase_camera(renderer,poses[i],yaw[i],{},CourseId::easy_ride);

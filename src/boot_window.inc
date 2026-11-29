@@ -68,6 +68,7 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
     bool audio_paused=false;
     std::uint16_t held_on_entry=0;
     unsigned previous_buttons=0xffff;
+    bool credits_held=false;
     const wchar_t* last_caption=nullptr;
     ResultBitmap shortcut;
     while(!game_closing && !keys.quit) {
@@ -78,11 +79,26 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
         }
         const bool focused=game_focused(scope.window);
         const auto held=static_cast<std::uint16_t>(keys.held()|(pad?pad->poll_frontend(focused):0));
+        const bool game_selection=!title && !demo && !stunt && menu.game_selection_ready();
+        const bool credits_down=focused && (keys.key(VK_F1) || (held&0x0040)); // Controller top face button.
+        const bool open_credits=game_selection && credits_down && !credits_held;
+        credits_held=credits_down;
         const bool back=keys.escape || (held&~previous_buttons&0x4000);
         if(!demo && !title && !stunt && menu.frame().screen==srf::BootMenuScreen::game && !menu.frame().entering
            && (held&~previous_buttons&0x2000))return BootExit::quick;
         previous_buttons=held;
         if(keys.quit || (back && !demo && !stunt && (title || menu.frame().screen==srf::BootMenuScreen::game)))return BootExit::quit;
+        if(open_credits) {
+            game_result(host,{L"CREDITS",L"Stunt Race FX PC",
+                L"Original Super NES game content comes from your ROM.\r\n\r\n"
+                L"See THIRD_PARTY_NOTICES.md in the launcher folder.",L"Back to menu",L"",true});
+            if(game_closing)return BootExit::quit;
+            keys.reset_keyboard();
+            held_on_entry=pad?static_cast<std::uint16_t>(held|pad->poll_frontend(focused)):held;
+            previous_buttons=held_on_entry;
+            remainder=0;last=Clock::now();
+            continue;
+        }
         if(back && stunt && stunt->page==srf::StuntBoard::Page::courses) {
             // Desktop Escape returns to mode selection even on cartridge pages with no back button.
             stunt.reset();menu=srf::BootMenu(selection.car,selection.initials);
@@ -229,9 +245,11 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
             else if(title)title_art.draw(pixels,title->frame());
             else if(demo)std::fill(pixels.begin(),pixels.end(),0xff000000u);
             else menu_art.draw(pixels,menu.frame());
-            if(!title && !demo && !stunt && menu.frame().screen==srf::BootMenuScreen::game && !menu.frame().entering){
+            if(!title && !demo && !stunt && menu.game_selection_ready()){
                 std::copy(pixels.begin(),pixels.end(),shortcut.pixels);
-                shortcut.text(L"Select / Tab   Quick Race",{4,206,252,224},DT_CENTER,RGB(245,245,245));GdiFlush();
+                shortcut.compact_text(L"Tab / Select  Quick Race",{12,188,126,202},DT_CENTER|DT_VCENTER|DT_SINGLELINE,RGB(24,32,29));
+                shortcut.compact_text(L"F1 / Top face  Credits",{130,188,244,202},DT_CENTER|DT_VCENTER|DT_SINGLELINE,RGB(24,32,29));
+                GdiFlush();
                 std::copy_n(shortcut.pixels,pixels.size(),pixels.begin());
             }
             renderer.render_course_map(pixels);

@@ -79,7 +79,7 @@ class DriftTrails {
         return result;
     }
 public:
-    DriftTrails(const srf::World& world,srf::CourseId course):road(presentation_surfaces(world,course,true)) {
+    DriftTrails(const srf::World& world,std::optional<srf::CourseId> course,std::span<const srf::SceneryPose> bridges={}):road(presentation_surfaces(world,course,bridges)) {
         for(const auto& instance:world.instances) {
             if(instance.opcode!=2)continue;
             const auto model=std::ranges::find(world.models,instance.visual_descriptor,&srf::WorldModel::descriptor_address);
@@ -87,6 +87,7 @@ public:
             for(const auto& face:model->primitives) {
                 const auto material=face.attributes[2];
                 if(std::int8_t(face.attributes[4])<64 || (material!=0x1e && material!=0x27 && material!=0x32))continue;
+                if(course==srf::CourseId::kings_forest && srf::raised_forest_stripe(model->descriptor_address,face))continue;
                 const auto point=[&](unsigned i){return srf::world_position(model->frames[0][face.indices[i]],instance);};
                 for(unsigned i=2;i<face.indices.size();++i)paint_faces.push_back({point(0),point(i-1),point(i)});
             }

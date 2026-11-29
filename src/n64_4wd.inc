@@ -11,6 +11,18 @@ bool original_player_shell(unsigned descriptor) {
 }
 float tire_radius(const RenderSprite& wheel) {return wheel.diameter*.43f;}
 
+// Support of the rotating tread and rounded shoulders against y = dx*x + dz*z + h.
+float tire_contact_extent(const RenderVehicle& car,const RenderSprite& tire,float dx,float dz) {
+    const auto& axes=car.orientation;
+    const float side=axes[1]-dx*axes[0]-dz*axes[2];
+    const float forward=axes[7]-dx*axes[6]-dz*axes[8];
+    const float axial=std::abs(std::cos(tire.steer)*side-std::sin(tire.steer)*forward);
+    const float radial=std::sqrt(std::max(0.f,1+dx*dx+dz*dz-axial*axial));
+    // The Classic billboard keeps its full screen-facing radius as the chassis rolls.
+    return tire_radius(tire)*std::max({1.f,1.012f*radial+.33f*axial,radial+.36f*axial,
+                                       .88f*radial+.47f*axial,.49f*radial+.50f*axial,.17f*radial+.51f*axial});
+}
+
 Mesh rally_body() {
     Mesh mesh;
     const Vec ochre{.92f,.46f,.10f}, gold{1.f,.65f,.19f}, cream{.92f,.90f,.75f};

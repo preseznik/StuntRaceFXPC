@@ -11,6 +11,7 @@ class IdleDemoScene {
     srf::DemoDashboard dashboard_;
     srf::CourseScenery scenery_;
     srf::World world_;
+    PresentationRoad road_;
     std::optional<unsigned> uploaded_phase_;
 
     void advance_camera() {
@@ -23,7 +24,8 @@ class IdleDemoScene {
 public:
     IdleDemoScene(const srf::Rom& rom,Renderer& renderer)
         :rom_(rom),drive_(rom),camera_(rom),dashboard_(rom),
-         scenery_(rom,srf::CourseId::easy_ride,true),world_(srf::extract_world(rom)) {
+         scenery_(rom,srf::CourseId::easy_ride,true),world_(srf::extract_world(rom)),
+         road_(presentation_surfaces(world_,srf::CourseId::easy_ride)) {
         controls.race=true;
         controls.world=true;
         controls.wire=false;
@@ -45,7 +47,8 @@ public:
             apply_demo_camera(renderer,view);
             const auto yaw=srf::demo_sprite_facing(view);
             const auto& car=drive_.car();
-            const auto pose=vehicle_pose(rom_,car,car,true,1,yaw);
+            auto pose=vehicle_pose(rom_,car,car,true,1,yaw);
+            road_.seat_vehicles(std::span(&pose,1),road_.triangles);
             renderer.load_world(world_,0,std::span(&pose,1),&rom_,scenery_.poses(),{},{},{},scenery_.sprites());
             uploaded_phase_=phase;
         }

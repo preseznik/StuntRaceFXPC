@@ -19,6 +19,34 @@ void desktop_limits(){
         std::cout<<"Desktop "<<rate<<" FPS pacer, measured "<<24/seconds<<" Hz\n";
     }
 }
+void desktop_upscaling(const srf::World& world,const srf::Rom& rom,const srf::NativeRace& race,
+                       const srf::CourseScenery& scenery) {
+    constexpr unsigned width=381,height=247;
+    controls.width=320;controls.height=240;
+    const std::vector<std::uint32_t> upper(208*128);
+    std::vector<std::uint32_t> panel(256*40);
+    for(std::size_t i=0;i<panel.size();++i)panel[i]=(i%2)?0xff1010f0u:0xfff01010u;
+    std::array<std::vector<BYTE>,3> frames;
+    std::size_t index=0;
+    for(auto mode:{Upscaler::off,Upscaler::bilinear,Upscaler::fsr1}) {
+        Renderer renderer(nullptr,nullptr,0,{.look=RaceLook::remastered,.msaa=4,.upscaler=mode});
+        renderer.set_course_colors(srf::generated::course_packages[static_cast<unsigned>(race.course_id())]);
+        renderer.load_textures(srf::extract_vehicle_sprites(rom));
+        renderer.load_backdrop(srf::extract_course_backdrop(rom,race.course_id()));
+        load_bonnet_pose(renderer,world,rom,race,scenery,race.racers());
+        renderer.render();
+        renderer.resize(width,height);
+        renderer.set_bonus_overlay(upper,15,1,40,panel);
+        renderer.render();
+        auto& output=frames[index++];
+        output=renderer.readback_bgra();
+        verify(output.size()==width*height*4,"Upscaler changed desktop output size after resize");
+        const auto dashboard=output.end()-width*32*4;
+        verify(std::ranges::find(dashboard,output.end(),BYTE{240})!=output.end(),"Dashboard was not drawn");
+        verify(std::equal(dashboard,output.end(),frames[0].end()-width*32*4),"Upscaler filtered the desktop dashboard");
+    }
+    verify(frames[0]!=frames[1] && frames[1]!=frames[2],"Upscaling modes rendered identical scenes");
+}
 void refresh_settings(){
     for(auto [extension,preferred,expected]:{std::tuple{true,120u,120},std::tuple{true,72u,0},std::tuple{false,120u,0}}){
         reset_test_runtime(extension);
@@ -153,6 +181,8 @@ int wmain(int argc,wchar_t** argv){
         }
         if(!out.empty())Renderer::write_png(out/"hud.png",hud,256,224);
         std::cout<<"Stereo, head motion, seated recenter, compositor HUD, tracking loss and shutdown passed\n";
+        desktop_upscaling(world,rom,race,scenery);
+        std::cout<<"Remastered upscaling, resize and native-resolution dashboard passed\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

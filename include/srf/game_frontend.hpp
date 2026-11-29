@@ -42,6 +42,7 @@ GameSessionChoice choose_game_session(std::span<const GameCourseOption> courses,
 
 struct GameResultPage {
     std::wstring heading, subtitle, details, action, secondary = L"Back to menu";
+    bool compact_details{};
 };
 // True when the driver chooses the primary action. Closing returns to selection.
 bool show_game_result(const GameResultPage& page);

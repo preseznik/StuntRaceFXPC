@@ -20,10 +20,10 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
     renderer.load_world(world,0);
     CourseScenery scenery(rom,course);
     std::optional<DriftTrails> drift_trails;
-    if(physics==DrivingPhysics::enhanced)drift_trails.emplace(world,course);
+    if(physics==DrivingPhysics::enhanced)drift_trails.emplace(world,course,race.bridge_poses());
     WetTireSpray spray;
     const bool wet=renderer.rain_spray_enabled();
-    auto road=presentation_surfaces(world,course,race_camera.enabled);
+    auto road=presentation_surfaces(world,course,race.bridge_poses());
     BootWindowInput keys;
     std::optional<GameScreen> screen;
     std::unique_ptr<Gamepad> pad;
@@ -62,7 +62,7 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
         const auto& b=race.car(slot).body;
         const auto surface=road.sample(race.bridge_poses());
         road.seat_vehicles(poses,surface);
-        chase_camera(renderer,poses[slot],lerp_angle(previous[slot].body.word(0x24),b.word(0x24),fraction),surface,course);
+        chase_camera(renderer,poses[slot],lerp_angle(previous[slot].body.word(0x24),b.word(0x24),fraction),road.camera_surface(course),course);
         const float phase=float(race.phase())+fraction;
         renderer.set_environment(sky);
         renderer.set_race_phase(phase);

@@ -47,6 +47,9 @@ internal sealed partial class MainForm : Form
     private readonly ComboBox graphicsProfile = new() { Name = "GraphicsProfile", AccessibleName = "Graphics profile", DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly ComboBox timeOfDay = new() { Name = "TimeOfDay", AccessibleName = "Time of day", DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly ComboBox msaa = Choices("RemasteredMsaa", "Anti-aliasing", "× MSAA", "Off", 0, 2, 4, 8);
+    private readonly ComboBox upscaler = new() { Name = "DesktopUpscaler", AccessibleName = "Upscaler", DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
+    private readonly ComboBox upscalerPreset = new() { Name = "DesktopUpscalerPreset", AccessibleName = "Upscaling preset", DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
+    private readonly Label upscalingHint = Hint("");
     private readonly ComboBox weather = new() { Name = "RemasteredWeather", AccessibleName = "Weather", DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly ComboBox camera = new() { Name = "RemasteredCamera", AccessibleName = "Starting camera", DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly CheckBox roughness = new() { Name = "MaterialRoughness", Text = "Material roughness", AutoSize = true };
@@ -124,7 +127,7 @@ internal sealed partial class MainForm : Form
         course.Items.AddRange(GameContent.Courses.Cast<object>().ToArray()); course.SelectedIndex = 0;
         vrCourse.Items.AddRange(GameContent.Courses); vrCourse.SelectedIndex = 0;
         resolution.Items.AddRange(["1280 x 720", "1920 x 1080", "2560 x 1440", "3840 x 2160"]); resolution.SelectedIndex = 1;
-        windowMode.Items.AddRange(["Windowed", "Borderless fullscreen"]); windowMode.SelectedIndex = 0;
+        windowMode.Items.AddRange(DisplaySettings.Modes); windowMode.SelectedIndex = 0;
 
         var play = Page("Play");
         var multiplayer = Page("Multiplayer");
@@ -353,7 +356,7 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private DisplaySettings ReadDisplay() => new(resolution.Text, windowMode.SelectedIndex == 1, SelectedNumber(desktopFps));
+    private DisplaySettings ReadDisplay() => new(resolution.Text, windowMode.SelectedIndex == 1, SelectedNumber(desktopFps), windowMode.SelectedIndex == 2);
 
     private DisplaySettings LaunchDisplay() => editingProfile == LaunchProfile
         ? ReadDisplay() : profiles.GetValueOrDefault(LaunchProfile) ?? new DisplaySettings();
@@ -377,11 +380,15 @@ internal sealed partial class MainForm : Form
         LoadQuality(editingProfile == "VR" ? vrQuality : desktopQuality);
         var display = profiles.GetValueOrDefault(editingProfile) ?? new DisplaySettings();
         resolution.SelectedItem = resolution.Items.Contains(display.Resolution) ? display.Resolution : "1920 x 1080";
-        windowMode.SelectedIndex = display.Borderless ? 1 : 0;
+        if(editingProfile == "VR") windowMode.Items.Remove(DisplaySettings.Modes[2]);
+        else if(windowMode.Items.Count == 2) windowMode.Items.Add(DisplaySettings.Modes[2]);
+        windowMode.SelectedIndex = editingProfile == "VR" ? Math.Min(1, display.WindowMode) : display.WindowMode;
         RestoreNumber(desktopFps, display.DesktopFps);
     }
 
     private RemasteredQuality desktopQuality = new(), vrQuality = new();
+    private DesktopUpscaling ReadUpscaling() => new(DesktopUpscaling.Methods[Math.Max(0, upscaler.SelectedIndex)],
+        DesktopUpscaling.Presets[Math.Max(0, upscalerPreset.SelectedIndex)]);
 
     private void LoadQuality(RemasteredQuality quality)
     {
@@ -429,6 +436,9 @@ internal sealed partial class MainForm : Form
             using var json = JsonDocument.Parse(File.ReadAllText(settingsFile));
             var settings = json.RootElement.Deserialize<LauncherSettings>();
             if (settings == null) return;
+            var upscaling = DesktopUpscaling.Read(settings);
+            upscaler.SelectedIndex = Array.IndexOf(DesktopUpscaling.Methods, upscaling.Method);
+            upscalerPreset.SelectedIndex = Array.IndexOf(DesktopUpscaling.Presets, upscaling.Preset);
             savedWindowSize = settings.WindowSize;
             classicDefault = settings.ClassicLauncher;
             enhancedPhysics.Checked = settings.EnhancedPhysics;
@@ -444,7 +454,7 @@ internal sealed partial class MainForm : Form
             vrCar.SelectedItem = vrCar.Items.Cast<CarChoice>().FirstOrDefault(c => c.Id == settings.VrCar) ?? vrCar.Items[0];
             vrCourse.SelectedItem = vrCourse.Items.Cast<GameCourse>().FirstOrDefault(c => c.Id == settings.VrCourse) ?? vrCourse.Items[0];
             var fallback = settings.GraphicsProfiles == null
-                ? new DisplaySettings(settings.Resolution, settings.Borderless, settings.DesktopFps)
+                ? new DisplaySettings(settings.Resolution, settings.Borderless, settings.DesktopFps, settings.ExclusiveFullscreen)
                 : new DisplaySettings();
             foreach (string name in graphicsProfile.Items)
             {
@@ -500,7 +510,8 @@ internal sealed partial class MainForm : Form
             CameraLook: cameraLook.Checked, MaxCameraDistance: cameraDistance.Value, QuickRaceStyle: preferredStyle.ToString(), NormalStyle: normalStyle.ToString(),
             NormalVr: NormalVr, VrCar: VrCarId, ClassicSnes: classicSnes.Checked, HideRaceHud: hideRaceHud.Checked,
             VrStyle: vrStyle.ToString(), SmoothVrMotion: smoothVrMotion.Checked, VrRuntime: (vrRuntime.SelectedItem as OpenXrRuntime)?.Id ?? "", CustomContent: customContent.Checked,
-            LauncherTheme: look.ToString(), ClassicLauncher: classicDefault, WpfTheme: wpfTheme, VrQuality: vrQuality, EnhancedPhysics: enhancedPhysics.Checked);
+            LauncherTheme: look.ToString(), ClassicLauncher: classicDefault, WpfTheme: wpfTheme, VrQuality: vrQuality,
+            EnhancedPhysics: enhancedPhysics.Checked, Upscaling: ReadUpscaling(), ExclusiveFullscreen: display.ExclusiveFullscreen);
         var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         var size = IsHandleCreated && bounds.Width > 0 && bounds.Height > 0
             ? new LauncherWindowSize(bounds.Width * 96.0 / DeviceDpi, bounds.Height * 96.0 / DeviceDpi, maximized)
@@ -553,6 +564,12 @@ internal sealed partial class MainForm : Form
         var compatible = record != null && (record.ContentVersion >= 1 || (CarId == "4wd" && !LaunchDisplay().Borderless)) &&
             record.ContentVersion >= GameContent.Course(CourseId).MinimumContentVersion;
         var stage = record == null ? null : Path.Combine(Path.GetFullPath(output.Text), "builds", record.Directory);
+        var native = stage == null ? null : Path.Combine(stage, "native");
+        var upscaling = ReadUpscaling();
+        var upscalingBlock = DesktopUpscaling.AppliesTo(quick, VrSelected, SelectedStyle) ? upscaling.BlockReason(native) : null;
+        if(!VrSelected && LaunchDisplay().ExclusiveFullscreen)
+            upscalingBlock = BuildPipeline.ExclusiveFullscreenBlockReason(record,
+                DesktopUpscaling.AppliesTo(quick, VrSelected, SelectedStyle) && upscaling.Method == "fsr") ?? upscalingBlock;
         if (graphicsProfile.SelectedItem as string == "VR") lastVrSession.Text = OpenXrRuntime.LastSession(stage);
         var courseAvailable = stage != null && File.Exists(Path.Combine(GameContent.AssetDirectory(stage, LaunchCourse), "world.srfworld"));
         launch.Enabled = active == null && (NormalVr ? courseAvailable && record?.ContentVersion >= GameContent.SeamlessVersion
@@ -560,6 +577,7 @@ internal sealed partial class MainForm : Form
             : quick ? courseAvailable && (enhanced ? record?.ContentVersion >= GameContent.StyleVersion(CourseId, CarId, SelectedStyle) : compatible)
             : record?.ContentVersion >= (enhanced ? GameContent.ChampionshipStyleVersion : 2));
         bool needsVrStyleBuild = VrSelected && enhanced && record?.ContentVersion < GameContent.VrStyleVersion;
+        if (upscalingBlock != null) launch.Enabled = false;
         if (needsVrStyleBuild) launch.Enabled = false;
         smoothVrMotion.Enabled = active == null && record?.ContentVersion >= GameContent.VrStyleVersion;
         hideRaceHud.Enabled = active == null && record?.ContentVersion >= GameContent.RaceHudVersion;
@@ -608,7 +626,14 @@ internal sealed partial class MainForm : Form
             && record?.ContentVersion >= GameContent.SunsetSceneryVersion;
         shadowQuality.Visible = shadowQualityLabel.Visible = rayShadows.Checked;
         weather.Enabled = active == null && RemasteredSelected && record?.ContentVersion >= GameContent.AtmosphereVersion;
-        msaa.Enabled = remasteredGraphics && record?.ContentVersion >= GameContent.AtmosphereVersion;
+        bool desktopRemastered = editingProfile == "Remastered";
+        upscalingOptions.Visible = desktopRemastered;
+        bool supportsUpscaling = DesktopUpscaling.Supported(native);
+        upscaler.Enabled = active == null && (supportsUpscaling || upscaling.Enabled);
+        upscalerPreset.Enabled = active == null && supportsUpscaling && upscaling.Enabled;
+        upscalingHint.Text = upscaling.Hint(native) ?? "";
+        upscalingHint.Visible = upscalingHint.Text.Length != 0;
+        msaa.Enabled = remasteredGraphics && record?.ContentVersion >= GameContent.AtmosphereVersion && (!desktopRemastered || !upscaling.Enabled);
         camera.Enabled = cameraLook.Enabled = remasteredGraphics && record?.ContentVersion >= GameContent.CameraVersion;
         cameraDistance.Enabled = remasteredGraphics && record?.ContentVersion >= GameContent.IsometricVersion;
         bool needsIsometricBuild = camera.Text == "Isometric" && record?.ContentVersion < GameContent.IsometricVersion;
@@ -627,6 +652,7 @@ internal sealed partial class MainForm : Form
                 : !launch.Enabled && !courseAvailable && (quick || VrSelected) ? $"{GameContent.Course(LaunchCourse).Name} is missing from this build."
                 : needsVrStyleBuild ? "Rebuild from Game files to use N64 or Remastered in VR."
                 : RemasteredSelected && needsIsometricBuild ? "Rebuild from Game files to use Isometric."
+                : upscalingBlock != null ? upscalingBlock
                 : !launch.Enabled && enhanced && !quick ? "Rebuild from Game files to enable visual styles in Speed Trax."
                 : !launch.Enabled && enhanced ? $"Rebuild to enable {(VrSelected ? vrCar.Text : car.Text)} on {courseTitle}."
                 : !launch.Enabled && NormalVr ? "Rebuild to start the full game in VR."

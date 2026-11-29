@@ -44,6 +44,9 @@ public:
             f_.initials=std::move(initials);
     }
     const BootMenuFrame& frame() const {return f_;}
+    bool game_selection_ready() const {
+        return f_.screen==BootMenuScreen::game && !f_.entering && transition_kind_==Transition::none;
+    }
     BootMenuEvent event() const {return event_;}
     PlayerCar car() const {return f_.car;}
     const std::string& initials() const {return f_.initials;}

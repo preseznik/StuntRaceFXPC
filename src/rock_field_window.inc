@@ -49,6 +49,7 @@ StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selecti
         renderer.set_environment({});
         renderer.load_world(*world,0);
     }
+    auto road=presentation_surfaces(*world,std::nullopt,drive.bridge_poses());
     renderer.clear_bonus_overlay();
     std::unique_ptr<AudioDevice> audio;
     try {
@@ -170,7 +171,10 @@ StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selecti
                     facing=static_cast<std::uint8_t>(-eye[4]>>8);
                 }
                 auto pose=vehicle_pose(rom,player,player,true,1,facing);
-                if(drive.drive_started())chase_camera(renderer,pose,lerp_angle(player.body.word(0x24),player.body.word(0x24),1),{},CourseId::easy_ride);
+                if(drive.drive_started()) {
+                    road.seat_vehicles(std::span(&pose,1),road.sample(drive.bridge_poses()));
+                    chase_camera(renderer,pose,lerp_angle(player.body.word(0x24),player.body.word(0x24),1),{},CourseId::easy_ride);
+                }
                 renderer.load_stunt_world(*world,pose,rom,session);
                 if(wet)renderer.load_spray(spray,float(drive.phase()));
                 rendered_phase=drive.phase();

@@ -51,6 +51,27 @@ void verify_night_owl_cones(const srf::Rom& rom,RaceLook look,const std::filesys
     }
 }
 
+void verify_folded_barrier_height(const srf::Rom& rom) {
+    const auto model=srf::extract_world_model(rom,0xaf58);
+    srf::SceneryPose folded{};
+    folded.frame=3;
+    folded.yaw=204;
+    const auto deck=[](double y)->BarrierRoadSection {
+        RoadTriangle face{{{-1000,y,-1000},{1000,y,-1000},{0,y,1000}}};
+        return {{face},y};
+    };
+    const std::array road{deck(-256),deck(-21)};
+    auto expected=folded;
+    expected.position.y=-22;
+    if(supported_barrier(folded,model,road)!=expected)
+        throw std::runtime_error("Folded sign did not rest on its pavement");
+    if(supported_barrier(folded,model,std::span(road).first(1))!=folded)
+        throw std::runtime_error("Sign below an overpass snapped onto its deck");
+    folded.position.y=-100;
+    if(supported_barrier(folded,model,road)!=folded)
+        throw std::runtime_error("Airborne sign snapped down to the pavement");
+}
+
 void verify_roadside_props(const srf::Rom& rom) {
     using namespace srf;
     controls=Controls{};controls.world=controls.race=true;controls.width=384;controls.height=216;
@@ -222,6 +243,7 @@ int wmain(int argc,wchar_t** argv) {
         const auto world=srf::extract_world(rom,drive.scene());
         const auto route=read_stunt_controls(std::filesystem::path(SRF_TEST_FIXTURES)/"up_down_native_inputs.csv","4wd");
         check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM");
+        verify_folded_barrier_height(rom);
         verify_roadside_props(rom);
         controls=Controls{};controls.world=controls.race=true;controls.width=960;controls.height=540;
         for(auto look:{RaceLook::classic,RaceLook::n64,RaceLook::remastered})verify_night_owl_cones(rom,look,output);
