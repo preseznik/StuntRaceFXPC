@@ -14,7 +14,7 @@ internal sealed class MultiplayerPanel : UserControl
     private readonly Label scanStatus = Label("");
     private CancellationTokenSource? scan;
     private bool tabOpen;
-    private readonly ComboBox track = List(), car = List("4WD", "Coupe", "F-Type");
+    private readonly ComboBox track = new ContentComboBox { Width = 150 }, car = new ContentComboBox { Width = 150 };
     private readonly NumericUpDown capacity = new() { Minimum = 2, Maximum = LanLobby.MaxDrivers, Value = LanLobby.MaxDrivers, Width = 46, AccessibleName = "Lobby capacity" };
     private readonly ComboBox style = List("Classic", "N64 Mode", "Remastered");
     private readonly Button ready = Button("Ready"), start = Button("Start"), more = Button("More…");
@@ -80,6 +80,7 @@ internal sealed class MultiplayerPanel : UserControl
         Dock = DockStyle.Fill;
         name.AccessibleName = "Driver name"; address.AccessibleName = "Host address";
         track.Items.AddRange(GameContent.LanCourseVersions.Keys.Where(id => GameContent.AllowsCourse(id, false)).Select(GameContent.Course).ToArray()); track.SelectedIndex = 0;
+        car.Items.AddRange(["4WD", "Coupe", "F-Type"]); car.SelectedIndex = 0;
         track.Name = "LanTrack"; car.Name = "LanCar"; style.Name = "LanStyle";
         track.AccessibleName = "Track"; car.AccessibleName = "Your car"; style.AccessibleName = "Your visual style";
         foreach (string column in new[] { "Seat", "Driver", "Car", "Status" }) drivers.Columns.Add(column);

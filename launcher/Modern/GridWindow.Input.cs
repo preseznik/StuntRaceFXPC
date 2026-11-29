@@ -54,6 +54,8 @@ internal partial class GridWindow
         if ((pressed & 0x1000) != 0)
         {
             if (focus is ComboBox picker) picker.IsDropDownOpen = true;
+            else if (focus is System.Windows.Controls.Primitives.ToggleButton { TemplatedParent: System.Windows.Controls.Expander group })
+                group.IsExpanded = !group.IsExpanded;
             else if (GalleryVisible && Tiles.IsKeyboardFocusWithin) { ShowPage(Page.Play); FocusPlayAction(); }
             else if (focus is System.Windows.Controls.MenuItem item)
                 ((IInvokeProvider)new MenuItemAutomationPeer(item)).Invoke();

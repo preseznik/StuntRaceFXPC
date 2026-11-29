@@ -39,7 +39,12 @@ internal sealed record LauncherDesign(LauncherLook Look, Color Canvas, Color Car
             case TextBoxBase input: input.BorderStyle = BorderStyle.FixedSingle; input.BackColor = Field; break;
             case NumericUpDown number: number.BackColor = Field; break;
             case ListBox list: list.BackColor = Field; list.BorderStyle = BorderStyle.None; break;
-            case CourseTiles tiles: tiles.Design = this; tiles.BackColor = Canvas; tiles.BorderStyle = BorderStyle.None; break;
+            case CourseTiles tiles:
+                // Native group headings use blue text even when Windows is in dark mode.
+                tiles.Design = this;
+                tiles.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.WhiteSmoke;
+                tiles.BorderStyle = BorderStyle.None;
+                break;
             case ListView list: list.BackColor = Field; list.BorderStyle = BorderStyle.None; break;
             case Button button:
                 button.Paint -= PaintDisabledButton;

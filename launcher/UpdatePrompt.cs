@@ -19,7 +19,7 @@ internal sealed class UpdatePrompt
             const string title = "Launcher updates";
             if (release == null)
             {
-                if (manual) MessageBox.Show(owner, $"Build {GameContent.CurrentVersion} is up to date.", title);
+                if (manual) MessageBox.Show(owner, $"Build {LauncherUpdate.CurrentBuild} is up to date.", title);
                 return;
             }
             if (!LauncherUpdate.Portable)

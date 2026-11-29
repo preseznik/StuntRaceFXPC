@@ -32,11 +32,11 @@ internal sealed partial class MainForm : Form
     private readonly Label styleHeading = Hint("Visual style", 2, 8);
     private readonly Button inspect = new() { Text = "Inspect models", AutoSize = true };
     private readonly Button controller = new() { Name = "ConfigureController", Text = "Configure controller…", AutoSize = true };
-    private readonly ComboBox car = new() { Name = "PlayerCar", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top, AccessibleName = "Player car" };
-    private readonly ComboBox course = new() { Name = "Course", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top, AccessibleName = "Course" };
+    private readonly ComboBox car = new ContentComboBox { Name = "PlayerCar", Dock = DockStyle.Top, AccessibleName = "Player car" };
+    private readonly ComboBox course = new ContentComboBox { Name = "Course", Dock = DockStyle.Top, AccessibleName = "Course" };
     private readonly Label vrCarHeading = Hint("Your car", 2, 8);
-    private readonly ComboBox vrCar = new() { Name = "VrCar", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top, AccessibleName = "VR player car" };
-    private readonly ComboBox vrCourse = new() { Name = "VrCourse", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top, AccessibleName = "VR course" };
+    private readonly ComboBox vrCar = new ContentComboBox { Name = "VrCar", Dock = DockStyle.Top, AccessibleName = "VR player car" };
+    private readonly ComboBox vrCourse = new ContentComboBox { Name = "VrCourse", Dock = DockStyle.Top, AccessibleName = "VR course" };
     private readonly ComboBox resolution = new() { Name = "Resolution", DropDownStyle = ComboBoxStyle.DropDownList, Width = 210, AccessibleName = "Window resolution" };
     private readonly CheckBox customContent = new() { Name = "CustomContent", Text = "Custom content (Quick Race and multiplayer)", AutoSize = true };
     private readonly CheckBox enhancedPhysics = new() { Name = "EnhancedPhysics", Text = "Enhanced physics", AutoSize = true };
@@ -168,7 +168,7 @@ internal sealed partial class MainForm : Form
         status.TextChanged += (_, _) => buildStatus.Text = status.Text;
         files.Controls.Add(buildStatus);
         var logCard = LauncherDesign.CardBox("Build log"); filesStack.Controls.Add(logCard);
-        var updates = LauncherDesign.CardBox($"Launcher · Build {GameContent.CurrentVersion}"); filesStack.Controls.Add(updates);
+        var updates = LauncherDesign.CardBox($"Launcher · Build {LauncherUpdate.CurrentBuild}"); filesStack.Controls.Add(updates);
         var checkUpdates = new Button { Text = "Check for updates", AutoSize = true };
         updates.Controls.Add(checkUpdates);
         checkUpdates.Click += async (_, _) => await CheckUpdates(true);

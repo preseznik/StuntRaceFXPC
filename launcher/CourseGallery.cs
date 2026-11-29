@@ -32,11 +32,14 @@ internal sealed class CourseGallery : Form
 internal sealed class CourseTiles : ListView
 {
     private readonly ImageList thumbnails = new() { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(176, 104) };
+    private readonly ListViewGroup official = new(GameContent.OfficialSection) { CollapsedState = ListViewGroupCollapsedState.Expanded };
+    private readonly ListViewGroup custom = new(GameContent.CustomSection) { CollapsedState = ListViewGroupCollapsedState.Expanded };
     internal LauncherDesign Design = LauncherDesign.For(LauncherLook.RaceDesk);
     internal CourseTiles()
     {
         Dock = DockStyle.Fill; AccessibleName = "Courses"; View = View.LargeIcon;
         LargeImageList = thumbnails; MultiSelect = false; HideSelection = false; UseCompatibleStateImageBehavior = false;
+        Groups.Add(official);
         OwnerDraw = true; DoubleBuffered = true;
         DrawItem += (_, e) =>
         {
@@ -48,7 +51,11 @@ internal sealed class CourseTiles : ListView
             e.Graphics.FillRectangle(fill,b);
             var picture = new Rectangle(b.X+3,b.Y+3,b.Width-6,Math.Min(b.Height-Font.Height-8,thumbnails.ImageSize.Height));
             if (picture.Height > 0 && thumbnails.Images.ContainsKey(item.ImageKey))
-                thumbnails.Draw(e.Graphics,picture.X,picture.Y,picture.Width,picture.Height,thumbnails.Images.IndexOfKey(item.ImageKey));
+            {
+                using var thumbnail = thumbnails.Images[item.ImageKey]!;
+                int width = Math.Min(picture.Width, picture.Height * thumbnail.Width / thumbnail.Height);
+                e.Graphics.DrawImage(thumbnail, picture.X + (picture.Width - width) / 2, picture.Y, width, picture.Height);
+            }
             else if (picture.Height > 0)
                 TextRenderer.DrawText(e.Graphics,"No capture",Font,picture,selected ? Design.OnAccent : Design.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
@@ -64,12 +71,17 @@ internal sealed class CourseTiles : ListView
         try
         {
             Items.Clear(); thumbnails.Images.Clear();
+            var catalog = courses.ToArray();
+            bool hasCustom = catalog.Any(course => GameContent.IsCustomCourse(course.Id));
+            if (hasCustom && !Groups.Contains(custom)) Groups.Add(custom);
+            else if (!hasCustom && Groups.Contains(custom)) Groups.Remove(custom);
             BuildRecord? record = null;
             try { if (!string.IsNullOrWhiteSpace(output)) record = BuildPipeline.LastSuccess(output); }
             catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ArgumentException or UnauthorizedAccessException) { }
-            foreach (var course in courses)
+            foreach (var course in catalog)
             {
-                var item = new ListViewItem(course.Name) { Tag = course };
+                var group = GameContent.IsCustomCourse(course.Id) ? custom : official;
+                var item = new ListViewItem(course.Name, group) { Tag = course };
                 if (record != null)
                 {
                     var stage = Path.Combine(output, "builds", record.Directory);

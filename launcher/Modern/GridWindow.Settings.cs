@@ -302,7 +302,7 @@ internal partial class GridWindow
 
     private void FilesSettings()
     {
-        var updates = Group($"Launcher · Build {GameContent.CurrentVersion}");
+        var updates = Group($"Launcher · Build {LauncherUpdate.CurrentBuild}");
         ActionButton(updates, "Check for updates", () => _ = CheckUpdates(true), build == null && lobby is not { Closed: false });
         var group = Group("Local game files");
         if (buildReadError != null) Hint(group, buildReadError);

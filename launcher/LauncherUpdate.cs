@@ -14,14 +14,14 @@ internal sealed record LauncherRelease(int Build, long Size, string Digest)
     internal Uri Download => new($"https://github.com/{Repository}/releases/download/build-{Build}/{FileName}");
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromMinutes(15) };
 
-    static LauncherRelease() => Client.DefaultRequestHeaders.UserAgent.ParseAdd($"StuntRaceFXPC/{GameContent.CurrentVersion}");
+    static LauncherRelease() => Client.DefaultRequestHeaders.UserAgent.ParseAdd($"StuntRaceFXPC/{LauncherUpdate.CurrentBuild}");
 
     internal static async Task<LauncherRelease?> LatestAsync()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var json = JsonDocument.Parse(await Client.GetByteArrayAsync(
             $"https://api.github.com/repos/{Repository}/releases/latest", timeout.Token));
-        return Parse(json.RootElement, GameContent.CurrentVersion);
+        return Parse(json.RootElement, LauncherUpdate.CurrentBuild);
     }
 
     internal static LauncherRelease? Parse(JsonElement release, int current)
@@ -102,6 +102,7 @@ internal static class LauncherUpdate
 {
     internal const string Folder = ".launcher-updates";
     internal const string Executable = "StuntRaceFX.Launcher.exe";
+    internal static int CurrentBuild => typeof(LauncherUpdate).Assembly.GetName().Version!.Build;
     private static readonly DirectoryInfo Running = new(AppContext.BaseDirectory);
     internal static string Home => Running.Parent?.Name == Folder && BuildNumber(Running.Name) > 0
         ? Running.Parent.Parent!.FullName : Running.FullName;
@@ -131,7 +132,7 @@ internal static class LauncherUpdate
     internal static int? Forward(string[] args)
     {
         var directory = ActiveDirectory(Home);
-        if (directory == null || BuildNumber(Path.GetFileName(directory)) <= GameContent.CurrentVersion ||
+        if (directory == null || BuildNumber(Path.GetFileName(directory)) <= CurrentBuild ||
             Path.TrimEndingDirectorySeparator(Running.FullName).Equals(directory, StringComparison.OrdinalIgnoreCase)) return null;
         var info = new ProcessStartInfo(Path.Combine(directory, Executable)) { UseShellExecute = false };
         foreach (var arg in args) info.ArgumentList.Add(arg);

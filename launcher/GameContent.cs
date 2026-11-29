@@ -4,11 +4,14 @@ internal enum RaceStyle { Original, N64, Remastered }
 
 internal sealed record GameCourse(string Id, string Name, int ReplayPhases, int MinimumContentVersion, int VrVersion = GameContent.AllCoursesVrVersion)
 {
+    public string ContentSection => GameContent.IsCustomCourse(Id) ? GameContent.CustomSection : GameContent.OfficialSection;
     public override string ToString() => Name;
 }
 
 internal static class GameContent
 {
+    internal const string OfficialSection = "Official";
+    internal const string CustomSection = "Custom add-ons";
     internal const int CustomContentVersion = 120;
     internal const string CustomCar = "kestrel"; // Stable save and network ID.
     internal const string CustomCarName = "HILLY";

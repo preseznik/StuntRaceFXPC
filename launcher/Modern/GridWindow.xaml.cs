@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -11,14 +12,23 @@ namespace StuntRaceFX.Launcher.Modern;
 
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
+using ItemsControl = System.Windows.Controls.ItemsControl;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using Visibility = System.Windows.Visibility;
 
 internal partial class GridWindow : Window
 {
     private enum Page { Play, Setup, Network, Settings }
-    private sealed record Vehicle(string Id, string Name) { public override string ToString() => Name; }
-    private sealed record Tile(GameCourse Track, BitmapImage? Picture) { public string Name => Track.Name; }
+    private sealed record Vehicle(string Id, string Name)
+    {
+        public string ContentSection => GameContent.CustomCars.Contains(Id) ? GameContent.CustomSection : GameContent.OfficialSection;
+        public override string ToString() => Name;
+    }
+    private sealed record Tile(GameCourse Track, BitmapImage? Picture)
+    {
+        public string Name => Track.Name;
+        public string ContentSection => Track.ContentSection;
+    }
     private static readonly string[] styles = ["Classic", "N64 Mode", "Remastered"];
     private readonly string settingsFile;
     private LauncherSettings settings;
@@ -28,6 +38,7 @@ internal partial class GridWindow : Window
     private bool syncing, closed, starting;
     private int libraryGeneration, pictureGeneration;
     private (string? Stage, string Car, RaceStyle Style, bool Custom)? tileKey;
+    private readonly HashSet<string> collapsedCourseSections = [];
     private string settingsSection = "Graphics";
     private string profile = "";
     private CancellationTokenSource? build;
@@ -118,6 +129,12 @@ internal partial class GridWindow : Window
 
     private Vehicle[] Cars(bool custom) => LanLobby.Cars.Concat(custom ? GameContent.CustomCars : []).Select(id => new Vehicle(id, GameContent.DisplayCar(id).ToUpperInvariant())).ToArray();
     private GameCourse[] Courses(bool custom) => GameContent.Courses.Concat(custom ? GameContent.CustomCourses : []).ToArray();
+    private static void SetContentChoices(ItemsControl picker, System.Collections.IEnumerable choices)
+    {
+        var view = new CollectionViewSource { Source = choices };
+        view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(GameCourse.ContentSection)));
+        picker.ItemsSource = view.View;
+    }
     private void EditSetup(Action edit) { if (syncing) return; edit(); RefreshSetup(); }
     private static Visibility Show(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
     private void Say(string? text) { Notice.Text = text ?? ""; NoticeBar.Visibility = Show(!string.IsNullOrEmpty(text)); }
@@ -151,7 +168,7 @@ internal partial class GridWindow : Window
             DeskFull.IsChecked = !settings.QuickRace; DeskQuick.IsChecked = settings.QuickRace;
             ModeChoice.SelectedIndex = settings.QuickRace ? 1 : 0; DisplayChoice.SelectedIndex = vr ? 1 : 0;
             int carCount = LanLobby.Cars.Length + (settings.CustomContent ? GameContent.CustomCars.Length : 0);
-            if (CarChoice.Items.Count != carCount) CarChoice.ItemsSource = Cars(settings.CustomContent);
+            if (CarChoice.Items.Count != carCount) SetContentChoices(CarChoice, Cars(settings.CustomContent));
             CarChoice.SelectedValuePath = nameof(Vehicle.Id); CarChoice.SelectedValue = car;
             StyleChoice.SelectedIndex = (int)style;
             Conditions.Visibility = Show(style == RaceStyle.Remastered);
@@ -166,7 +183,7 @@ internal partial class GridWindow : Window
             if (DeskCourseField.Visibility == Visibility.Visible)
             {
                 int trackCount = GameContent.Courses.Length + (settings.CustomContent ? GameContent.CustomCourses.Length : 0);
-                if (DeskCourse.Items.Count != trackCount) DeskCourse.ItemsSource = Courses(settings.CustomContent);
+                if (DeskCourse.Items.Count != trackCount) SetContentChoices(DeskCourse, Courses(settings.CustomContent));
                 DeskCourse.SelectedValue = RaceLaunch.Course(settings);
             }
             Tiles.Visibility = Show(!DeskHome && settings.QuickRace);
@@ -213,14 +230,29 @@ internal partial class GridWindow : Window
                 await pictures.Load(installed.Stage, GameContent.CaptureName(c.Id, car, style, installed.Version), 320))));
             if (closed || generation != pictureGeneration) return;
             syncing = true;
-            try { Tiles.ItemsSource = rows; tileKey = key; SyncSelectedTile(); } finally { syncing = false; }
+            try { SetContentChoices(Tiles, rows); tileKey = key; SyncSelectedTile(); } finally { syncing = false; }
         }
     }
 
     private void SyncSelectedTile()
     {
         var selected = Tiles.Items.OfType<Tile>().FirstOrDefault(t => t.Track.Id == RaceLaunch.Course(settings));
-        if (selected != null && !ReferenceEquals(Tiles.SelectedItem, selected)) { Tiles.SelectedItem = selected; Tiles.ScrollIntoView(selected); }
+        if (selected == null || ReferenceEquals(Tiles.SelectedItem, selected)) return;
+        Tiles.SelectedItem = selected;
+        if (!collapsedCourseSections.Contains(selected.ContentSection)) Tiles.ScrollIntoView(selected);
+    }
+
+    private void RestoreCourseSection(object sender, RoutedEventArgs e)
+    {
+        if (sender is Expander { Header: string section } group)
+            group.IsExpanded = !collapsedCourseSections.Contains(section);
+    }
+
+    private void CourseSectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Expander { IsLoaded: true, Header: string section } group) return;
+        if (group.IsExpanded) collapsedCourseSections.Remove(section);
+        else collapsedCourseSections.Add(section);
     }
     private void TileChanged(object sender, SelectionChangedEventArgs e)
     {

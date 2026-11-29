@@ -7,10 +7,58 @@
       <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="Paddock.xaml"/>
       </ResourceDictionary.MergedDictionaries>
+      <GroupStyle x:Key="ContentChoiceGroup">
+        <GroupStyle.HeaderTemplate>
+          <DataTemplate>
+            <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="10,5">
+              <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Muted}" FontWeight="SemiBold" FontSize="13"/>
+            </Border>
+          </DataTemplate>
+        </GroupStyle.HeaderTemplate>
+      </GroupStyle>
+      <Style x:Key="CourseSection" TargetType="Expander">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Expander">
+              <StackPanel>
+                <ToggleButton IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"
+                              Content="{TemplateBinding Header}" FocusVisualStyle="{StaticResource FocusRing}" Margin="0,0,10,8">
+                  <ToggleButton.Template>
+                    <ControlTemplate TargetType="ToggleButton">
+                      <Border x:Name="Bar" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="4" Padding="10,6">
+                        <DockPanel>
+                          <Path x:Name="Arrow" DockPanel.Dock="Left" Data="M0,0 L4,4 0,8" Stroke="{DynamicResource Gold}" StrokeThickness="1.5" VerticalAlignment="Center" Margin="2,0,12,0"/>
+                          <TextBlock Text="{TemplateBinding Content}" Foreground="{DynamicResource Ink}" FontWeight="SemiBold"/>
+                        </DockPanel>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                          <Setter TargetName="Arrow" Property="Data" Value="M0,0 L4,4 8,0"/>
+                          <Setter TargetName="Arrow" Property="Margin" Value="0,0,10,0"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="Bar" Property="Background" Value="{DynamicResource Field}"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </ToggleButton.Template>
+                </ToggleButton>
+                <ContentPresenter x:Name="SectionBody"/>
+              </StackPanel>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsExpanded" Value="False">
+                  <Setter TargetName="SectionBody" Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
       <DataTemplate x:Key="CourseTile">
         <StackPanel>
           <Grid Height="133" ClipToBounds="True" Background="#38393C">
-            <TextBlock Text="Preview unavailable" HorizontalAlignment="Center" FontSize="12"/>
+            <TextBlock Text="Preview unavailable" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" FontSize="12"/>
             <Image Source="{Binding Picture}" Stretch="UniformToFill"/>
           </Grid>
           <TextBlock Text="{Binding Name}" Foreground="{Binding Foreground,RelativeSource={RelativeSource AncestorType=ListBoxItem}}" HorizontalAlignment="Center" Margin="2,6" FontWeight="Bold"/>
@@ -92,6 +140,24 @@
         </StackPanel>
         <Grid>
           <ListBox x:Name="Tiles" Tag="3" AutomationProperties.Name="Courses" ItemTemplate="{StaticResource CourseTile}" SelectionChanged="TileChanged">
+            <ListBox.GroupStyle>
+              <GroupStyle>
+                <GroupStyle.ContainerStyle>
+                  <Style TargetType="GroupItem">
+                    <Setter Property="Template">
+                      <Setter.Value>
+                        <ControlTemplate TargetType="GroupItem">
+                          <Expander Header="{Binding Name}" AutomationProperties.Name="{Binding Name}" Style="{StaticResource CourseSection}" IsExpanded="True"
+                                    Loaded="RestoreCourseSection" Expanded="CourseSectionChanged" Collapsed="CourseSectionChanged">
+                            <ItemsPresenter/>
+                          </Expander>
+                        </ControlTemplate>
+                      </Setter.Value>
+                    </Setter>
+                  </Style>
+                </GroupStyle.ContainerStyle>
+              </GroupStyle>
+            </ListBox.GroupStyle>
             <ListBox.ItemsPanel>
               <ItemsPanelTemplate>
                 <UniformGrid Columns="{Binding Tag,RelativeSource={RelativeSource AncestorType=ListBox}}"/>
@@ -132,13 +198,17 @@
             <ComboBox x:Name="ModeChoice" AutomationProperties.Name="Launch mode"/>
             <StackPanel x:Name="DeskCourseField">
               <TextBlock Text="Course" Style="{StaticResource Caption}"/>
-              <ComboBox x:Name="DeskCourse" DisplayMemberPath="Name" SelectedValuePath="Id" AutomationProperties.Name="Course" SelectionChanged="DeskCourseChanged"/>
+              <ComboBox x:Name="DeskCourse" DisplayMemberPath="Name" SelectedValuePath="Id" AutomationProperties.Name="Course" SelectionChanged="DeskCourseChanged">
+                <ComboBox.GroupStyle><StaticResource ResourceKey="ContentChoiceGroup"/></ComboBox.GroupStyle>
+              </ComboBox>
               <Button Content="Browse courses" Click="OpenSetup" Margin="0,5,0,2"/>
             </StackPanel>
             <TextBlock Text="Display" Style="{StaticResource Caption}"/>
             <ComboBox x:Name="DisplayChoice" AutomationProperties.Name="Display"/>
             <TextBlock x:Name="CarLabel" Text="Vehicle" Style="{StaticResource Caption}"/>
-            <ComboBox x:Name="CarChoice" AutomationProperties.Name="Vehicle"/>
+            <ComboBox x:Name="CarChoice" AutomationProperties.Name="Vehicle">
+              <ComboBox.GroupStyle><StaticResource ResourceKey="ContentChoiceGroup"/></ComboBox.GroupStyle>
+            </ComboBox>
             <TextBlock Text="Visual style" Style="{StaticResource Caption}"/>
             <ComboBox x:Name="StyleChoice" AutomationProperties.Name="Visual style"/>
             <StackPanel x:Name="Conditions">
@@ -240,7 +310,9 @@
               <TextBlock Text="Driver name" Style="{StaticResource Caption}"/>
               <TextBox x:Name="DriverName" AutomationProperties.Name="Driver name" MaxLength="32"/>
               <TextBlock Text="Your car" Style="{StaticResource Caption}"/>
-              <ComboBox x:Name="LanCar" AutomationProperties.Name="Your car"/>
+              <ComboBox x:Name="LanCar" AutomationProperties.Name="Your car">
+                <ComboBox.GroupStyle><StaticResource ResourceKey="ContentChoiceGroup"/></ComboBox.GroupStyle>
+              </ComboBox>
               <TextBlock Text="Your visual style" Style="{StaticResource Caption}"/>
               <ComboBox x:Name="LanStyle" AutomationProperties.Name="Your visual style"/>
             </StackPanel>
@@ -255,7 +327,9 @@
           </Border>
           <StackPanel x:Name="HostCourse">
             <TextBlock Text="Course" Style="{StaticResource Caption}"/>
-            <ComboBox x:Name="LanCourse" AutomationProperties.Name="Host course"/>
+            <ComboBox x:Name="LanCourse" AutomationProperties.Name="Host course">
+              <ComboBox.GroupStyle><StaticResource ResourceKey="ContentChoiceGroup"/></ComboBox.GroupStyle>
+            </ComboBox>
           </StackPanel>
         </StackPanel>
       </ScrollViewer>

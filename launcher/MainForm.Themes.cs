@@ -162,7 +162,8 @@ internal sealed partial class MainForm
             var index = picker.SelectedIndex;
             if (index >= 0 && !atlas.Items[index].Selected)
             {
-                var tile = atlas.Items[index]; tile.Selected = tile.Focused = true; tile.EnsureVisible();
+                var tile = atlas.Items[index]; tile.Selected = tile.Focused = true;
+                if (tile.Group?.CollapsedState != ListViewGroupCollapsedState.Collapsed) tile.EnsureVisible();
             }
         }
         finally { syncingTiles = false; }

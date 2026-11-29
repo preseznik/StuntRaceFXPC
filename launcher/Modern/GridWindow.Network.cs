@@ -117,10 +117,11 @@ internal partial class GridWindow
             bool custom = settings.CustomContent && (!active || session!.CustomAllowed);
             var cars = Cars(custom);
             string selected = active ? session!.Local.Car : (LanCar.SelectedItem as Vehicle)?.Id ?? "4wd";
-            if (LanCar.Items.Count != cars.Length) LanCar.ItemsSource = cars;
+            if (LanCar.Items.Count != cars.Length) SetContentChoices(LanCar, cars);
             LanCar.SelectedValuePath = nameof(Vehicle.Id); LanCar.SelectedValue = selected;
             if (LanCar.SelectedIndex < 0) LanCar.SelectedIndex = 0;
-            if (LanCourse.Items.Count != Courses(custom).Length) LanCourse.ItemsSource = Courses(custom);
+            var courses = Courses(custom);
+            if (LanCourse.Items.Count != courses.Length) SetContentChoices(LanCourse, courses);
             if (active) LanCourse.SelectedItem = GameContent.Course(session!.Course);
             NetworkTitle.Text = active ? GameContent.Course(session!.Course).Name + (session.EnhancedPhysics ? " · Enhanced physics" : "") : "Find a lobby";
             FindCard.Visibility = HostCard.Visibility = Show(!active); ChatCard.Visibility = RosterCard.Visibility = Show(active);
