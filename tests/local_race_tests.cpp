@@ -275,10 +275,14 @@ void check_drift_boost(const srf::Rom& rom) {
             practice.step({0x10|drift_button},{steer});
         }
         require(practice.car(0).drift_charge_ticks==std::min(ticks,28),"Drift charge duration or cap");
-        const auto reserve=practice.car(0).body.word(0x6a);
+        // Start with a partially spent meter so the capped award is observable.
+        auto& reserve=const_cast<srf::VehicleState&>(practice.car(0).body).word(0x6a);
+        reserve=100;
         practice.step({std::uint16_t(0x10|(release?0:drift_button))});
         const auto& car=practice.car(0);
-        require(car.body.word(0x6a)==reserve,"Drift release spent regular boost");
+        const int charge=std::min(ticks,28);
+        const int refill=release && charge>=10 ? 3*(5+(charge-10)*10/18) : 0;
+        require(car.body.word(0x6a)==100+refill,"Drift release incorrectly refilled regular boost");
         if(release)require(car.drift_charge_ticks==0,"Drift charge survived release");
         return int(std::int16_t(car.body.word(0x4a)));
     };
@@ -318,6 +322,65 @@ void check_drift_boost(const srf::Rom& rom) {
         return int(std::int16_t(lan.car(1).body.word(0x4a)));
     };
     require(guest_exit(true)-guest_exit(false)>=36,"LAN guest drift release");
+}
+
+void check_draft_boost(const srf::Rom& rom) {
+    using namespace srf;
+    const auto tune=extract_4wd_tuning(rom.bytes());
+    std::array cars{create_4wd(rom.bytes(),{0,0,0}),create_4wd(rom.bytes(),{0,0,1000}),
+                    create_4wd(rom.bytes(),{0,0,1400})};
+    for(auto& car:cars)car.body.word(0x4a)=150;
+    auto& follower=cars.front();
+    auto& reserve=follower.body.word(0x6a);
+    reserve=100;
+    const auto draft=[&](unsigned ticks) {
+        for(unsigned n=0;n<ticks;++n)update_draft_boost(follower,cars,tune);
+    };
+    draft(6);
+    require(reserve==100,"Brief wake crossing refilled boost");
+    draft(1);
+    require(reserve==103,"Sustained draft did not refill, or stacked across rivals");
+    follower.body.word(0x42)=0x400;
+    draft(8);
+    require(reserve==103,"Draft refilled while using boost");
+    follower.body.word(0x42)=0;
+    reserve=383;
+    draft(1);
+    require(reserve==384,"Draft exceeded the stock boost meter capacity");
+
+    const auto reject=[&](std::uint16_t field,std::uint16_t value) {
+        reserve=100;
+        for(auto& lead:std::span(cars).subspan(1))lead.body.word(field)=value;
+        draft(8);
+        require(reserve==100 && !follower.draft_ticks,"Invalid drafting target refilled boost");
+        for(auto& lead:std::span(cars).subspan(1))lead.body.word(field)=0;
+    };
+    reject(0x1e,700);   // Side by side.
+    reject(0x20,std::uint16_t(-400)); // Different deck.
+    reject(0x24,32768); // Oncoming traffic.
+    reject(0x4a,0);     // Parked car.
+}
+
+void check_destructible_boost(const srf::Rom& rom) {
+    using namespace srf;
+    for(auto physics:{DrivingPhysics::original,DrivingPhysics::enhanced}) {
+        LocalRace race(rom,lan_courses[6],PlayerCar::four_wd,PlayerCar::coupe,false,{},physics);
+        require(!race.snowmen().empty(),"White Land needs a breakable for the LAN boost check");
+        const auto& target=race.snowmen().front().state;
+        auto& guest=const_cast<VehicleState&>(race.car(1).body);
+        const_cast<VehicleState&>(race.car(0).body).word(0x6a)=100;
+        guest.word(0x6a)=100;
+        bool broke=false;
+        for(unsigned n=0;n<8;++n) {
+            for(unsigned axis=0;axis<3;++axis)guest.word(0x1e + 2*axis)=target.word(0x1e + 2*axis);
+            race.step({});
+            broke|=!race.ice()->effects().empty();
+        }
+        require(broke,"White Land LAN guest did not break the test prop");
+        require(guest.word(0x6a)==(physics==DrivingPhysics::enhanced?112:100),
+                "White Land prop was not awarded once to the LAN guest in Enhanced physics only");
+        require(race.car(0).body.word(0x6a)==100,"Guest prop collision changed the host reserve");
+    }
 }
 
 void check_lunar_boost_runout(const srf::Rom& rom) {
@@ -487,6 +550,8 @@ int wmain(){
         check_drift(rom);
         check_lunar_rover_guest(rom);
         check_drift_boost(rom);
+        check_draft_boost(rom);
+        check_destructible_boost(rom);
         check_racer_contacts(rom);
         check_walls(rom);
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

@@ -196,7 +196,7 @@ void NativeRace::reset() {
     phase_=0;
 }
 
-void NativeRace::update_streaming() {
+unsigned NativeRace::update_streaming() {
     const auto& player=cpu_positions_[player_index()];
     refresh_collision_stream(streaming_,stream_,player[0],player[2]);
     bridges_.advance(stream_,shapes_);
@@ -206,6 +206,7 @@ void NativeRace::update_streaming() {
     if(cruise_bonus_)cruise_bonus_->begin_phase();
     pickup_effects_.clear();
     pickup_poses_.resize(pickups_.size());
+    unsigned broken_props=0;
     for(std::size_t i=0;i<props_.size();++i) {
         if(props_[i].retirement_age) {
             if(props_[i].retirement_age<3)++props_[i].retirement_age;
@@ -249,7 +250,7 @@ void NativeRace::update_streaming() {
         }
         if(course_==CourseId::white_land) {
             const bool contact=active && prop_player_contact_[i];
-            if(callback==0x09a06a)breakables_->update_solid(props_[i],active,contact);
+            if(callback==0x09a06a && breakables_->update_solid(props_[i],active,contact))++broken_props;
             if(contact)update_white_land_grip(racers_[player_index()].body,callback,!grip_gate_contact_[i],
                                                completion_.acknowledged_laps,phase_,storm_phase_);
             grip_gate_contact_[i]=contact;
@@ -319,6 +320,7 @@ void NativeRace::update_streaming() {
         auto& flags=racers_[index].body.word(0x16);
         flags=near ? Word(flags&~0x0400U) : Word(flags|0x0400U);
     }
+    return broken_props;
 }
 
 void NativeRace::refresh_candidates() {
@@ -464,7 +466,7 @@ void NativeRace::step(std::uint16_t controls,std::uint8_t elapsed_clock_ticks,
     if(ended())return;
     const bool held=countdown_active();
     if(!held)advance_race_clock(clock_,clock_tuning_,elapsed_clock_ticks);
-    update_streaming();
+    const auto broken_props=update_streaming();
     // Original07:E595 checks time before damage/lap dispatch. CPU trigger
     // callbacks can add checkpoint time before that check.
     const auto& player=racers_[player_index()].body;
@@ -494,6 +496,7 @@ void NativeRace::step(std::uint16_t controls,std::uint8_t elapsed_clock_ticks,
     if(time_over_pending()) {
         controls&=0xfbcf; // Keep steering and the service brake.
         racers_[player_index()].drift_charge_ticks=0;
+        racers_[player_index()].draft_ticks=0;
     }
     if(spray_)spray_->step(racers_);
     for(std::size_t i=0;i<player_index();++i) {
@@ -512,6 +515,7 @@ void NativeRace::step(std::uint16_t controls,std::uint8_t elapsed_clock_ticks,
     if(frozen_)--frozen_;
     ++phase_;
     ++drive_.update_phase;
+    std::array<unsigned,4> first_hits{};
     if(!frozen_) {
         refresh_candidates();
         if(breakables_) {
@@ -521,7 +525,7 @@ void NativeRace::step(std::uint16_t controls,std::uint8_t elapsed_clock_ticks,
                 course_==CourseId::big_ravine?std::span<const VehicleState* const>(rock_bodies):std::span<const VehicleState* const>{});
         }
         rocks_.integrate(active_shapes_,racers_);
-        movable_props_.integrate(active_shapes_,stream_.active_command_offsets,racers_);
+        movable_props_.integrate(active_shapes_,stream_.active_command_offsets,racers_,first_hits);
     }
     if(!held)racers_[player_index()].body.word(0x42)=controls;
     std::array<VehicleState*,4> participants{};
@@ -567,9 +571,15 @@ void NativeRace::step(std::uint16_t controls,std::uint8_t elapsed_clock_ticks,
         racers_[i].body.word(0x1c)&=Word(~4U);
         if(!racers_[i].body.word(0x18))body_candidate_ids_[i].clear();
     }
-    if(physics_==DrivingPhysics::enhanced && !frozen_)
+    if(physics_==DrivingPhysics::enhanced && !frozen_) {
         resolve_racer_contacts(racers_,cpu_positions_,tuning_,walls_,shapes_,
                                halfway?std::span<Vehicle>(*halfway):std::span<Vehicle>{});
+        if(!held && !time_over_pending()) {
+            auto& driver=racers_[player_index()];
+            update_draft_boost(driver,racers_,tuning_[player_index()]);
+            award_destructible_boost(driver.body,first_hits[player_index()]+broken_props);
+        }
+    }
     update_standings();
     // CPU07:E5D9 dispatches damage failure before CPU07:E6A8 can acknowledge a lap.
     if(!pending && !time_over_pending() && race_failure(player.word(0x40))==RaceFailure::none)

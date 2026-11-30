@@ -21,7 +21,7 @@ public:
     void begin_phase();
     ScenerySprite intact_sprite(const NativeProp&) const;
     void spawn_snowball_fragments(const SunsetRocks&);
-    void update_solid(const NativeProp&,bool active,bool player_contact);
+    bool update_solid(const NativeProp&,bool active,bool player_contact);
     void spawn(std::uint32_t command,const RacePosition&,const std::array<FragmentParameters,4>&);
     void spawn_rock_chips(std::uint32_t command,const RacePosition&);
     void submit_fragments();

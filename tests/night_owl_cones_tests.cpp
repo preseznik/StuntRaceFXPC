@@ -64,8 +64,10 @@ void check_trajectory(const srf::Rom& rom) {
     std::ifstream rendered(std::filesystem::path(SRF_TEST_FIXTURES)/"night_owl_cone_poses.csv");
     std::string line;require(bool(std::getline(rendered,line)),"Missing original cone presentation");
     unsigned hit_count=0,pose_count=0;
+    std::array<bool,2> previously_hit{};
     for(std::size_t begin=0;begin<rows.size();begin+=2) {
         clear_car();
+        unsigned expected_first_hits=0;
         for(std::size_t i=begin;i<begin+2;++i) {
             const auto& r=rows[i];
             const auto* body=cones.body(r.command);require(body!=nullptr,"Active cone body missing");
@@ -91,10 +93,16 @@ void check_trajectory(const srf::Rom& rom) {
             isolated.word(0x18)=contacts.empty()?0:1;
             const auto response=srf::advance_night_owl_cone(isolated,contacts);
             require(response.magnitude==r.magnitude && response.player_hit==bool(r.hit),"Cone impulse mismatch");
+            if(response.player_hit && !previously_hit[i-begin]) {
+                previously_hit[i-begin]=true;
+                ++expected_first_hits;
+            }
             for(std::size_t j=0;j<fields.size();++j)
                 require(isolated.word(fields[j])==std::uint16_t(r.after[j]),"Cone position or velocity mismatch");
         }
-        cones.integrate(surface,active.active_command_offsets,racers);
+        std::array<unsigned,4> first_hits{};
+        cones.integrate(surface,active.active_command_offsets,racers,first_hits);
+        require(first_hits==std::array{0u,0u,0u,expected_first_hits},"Cone rewarded the wrong driver or paid twice");
         cones.cpu_step(stream,active);
         unsigned expected_sounds=0;
         for(unsigned i=0;i<2;++i) {

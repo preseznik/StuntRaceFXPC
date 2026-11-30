@@ -100,7 +100,7 @@ void MovableCourseProps::cpu_step(StreamingCourse& course,const CollisionStreamS
     }
 }
 void MovableCourseProps::integrate(std::span<const CollisionShape> shapes,std::span<const std::uint32_t> order,
-                              std::span<const Vehicle> cars) {
+                              std::span<const Vehicle> cars,std::span<unsigned> first_hits) {
     if(props_.empty())return;
     // Cache every candidate position/velocity before moving any body, as in
     // the original broadphase. A prop may itself be another prop's target.
@@ -145,7 +145,13 @@ void MovableCourseProps::integrate(std::span<const CollisionShape> shapes,std::s
         auto& prop=*it;
         const auto i=std::size_t(it-props_.begin());
         prop.state.word(0x18)=prop.candidates.empty()?0:1;
-        prop.hit=advance_night_owl_cone(prop.state,contacts[i],carry_plane_response_?&last_plane_magnitude:nullptr).player_hit;
+        const auto impact=advance_night_owl_cone(prop.state,contacts[i],carry_plane_response_?&last_plane_magnitude:nullptr);
+        prop.hit=impact.player_hit;
+        if(impact.driver && !prop.struck) {
+            prop.struck=true;
+            for(std::size_t driver=0;driver<std::min(cars.size(),first_hits.size());++driver)
+                if(&cars[driver].body==impact.driver){++first_hits[driver];break;}
+        }
         if(prop.retiring) {
             prop.attached=prop.retiring=prop.hit=false;
             prop.candidates.clear();

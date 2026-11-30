@@ -613,8 +613,7 @@ public:
         check(device->CreateUnorderedAccessView(volume.Get(),nullptr,probe_output.ReleaseAndGetAddressOf()),"Irradiance write view");
         check(device->CreateShaderResourceView(volume.Get(),nullptr,probe_view.ReleaseAndGetAddressOf()),"Irradiance sample view");
     }
-    bool forest_course=false;
-    bool lunar_course=false;
+    bool forest_course=false,lunar_course=false;
     void select_course(std::optional<srf::CourseId> course,std::optional<srf::StuntCourse> stunt={}) {
         reset_temporal_history();
         road_offsets.clear();
@@ -629,9 +628,9 @@ public:
         sunset_style=enhanced_scene && course==srf::CourseId::sunset_valley;
         night_style=enhanced_scene && (course==srf::CourseId::night_owl || course==srf::CourseId::night_cruise || course==srf::CourseId::harbor_city);
         cruise_style=enhanced_scene && course==srf::CourseId::night_cruise;
+        forest_course=course==srf::CourseId::kings_forest;
         lunar_course=course==srf::CourseId::lunar_outpost;
         weather=lunar_course?RaceWeather{}:configured_weather;
-        forest_course=course==srf::CourseId::kings_forest;
         forest_style=enhanced_scene && forest_course;
         city_style=enhanced_scene && course==srf::kasumi_loop.id;
         mesa_style=enhanced_scene && course==srf::CourseId::ember_mesa;
@@ -2957,8 +2956,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                 draw_car(vehicle,true);
             }
         for(const auto& vehicle:vehicles)if(vehicle.source_model || (!rival_mesh(vehicle) && (!enhanced_scene || !vehicle.player))) {
-            if(vehicle.descriptor==srf::lunar_rover_shell)
-                n64::draw_car(triangles,vehicle,n64_mode,[this](const auto& p){return normalize_world(p);});
+            if(vehicle.descriptor==srf::lunar_rover_shell)draw_car(vehicle);
             else draw_car_sprites(vehicle,true);
         }
         if(!landscape.empty()) {
@@ -4521,7 +4519,7 @@ int wmain(int argc,wchar_t** argv) {
         if(vr)race_camera.look=false;
         if(physics==srf::DrivingPhysics::enhanced && (!controls.race || launch_game))
             throw std::invalid_argument("--enhanced-physics requires direct practice, Quick Race or LAN.");
-        if(lan_slot>=0 && physics==srf::DrivingPhysics::enhanced && lan_physics_revision!=129)
+        if(lan_slot>=0 && physics==srf::DrivingPhysics::enhanced && lan_physics_revision!=144)
             throw std::invalid_argument("Enhanced LAN physics requires a matching launcher and game build.");
         if(practice && (launch_game || lan_slot>=0 || validate || !screenshot.empty() || steps || fixed_control ||
            restart_check || !input_path.empty() || !trace_path.empty() || rom_path.empty() || world_path.empty() || look!=RaceLook::classic))

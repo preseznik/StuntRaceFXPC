@@ -51,6 +51,7 @@ RaceFailure race_failure(std::uint16_t vehicle_flags);
 enum class RacePickup { boost, repair };
 // CPU08:B7D6/B80A pass this byte as the high byte of a Q15 fraction.
 void apply_race_pickup(VehicleState& player, RacePickup kind,std::uint8_t fraction=0x40);
+void award_destructible_boost(VehicleState& player,unsigned hits);
 struct RaceClockTuning {
     std::uint16_t initial_seconds;
     std::array<std::uint16_t,2> lap_seconds;

@@ -1,0 +1,8 @@
+Stunt Race FX PC — Build 144
+
+- Enhanced physics now refills the boost meter when you release a sustained drift, draft closely behind a moving rival, or hit a destructible prop. Each prop rewards the driver who hits it once per race. Drift releases still give their short speed burst.
+- Custom courses each have their own music from the existing soundtrack. Ember Mesa plays Sky Ramp, Kasumi Inner Loop plays Lake Side, and Lunar Outpost plays King’s Forest.
+- Fixed the floating front suspension links on the F-TYPE in cockpit and bonnet views.
+- The launcher now shows “Rebuild game to preview” when the installed game is too old for a preview. The modern race setup lets you rebuild directly from that screen.
+
+After updating, choose Rebuild game. Both PCs need Build 144 and rebuilt game files to join the same Enhanced physics LAN race.

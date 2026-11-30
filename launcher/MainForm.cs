@@ -168,7 +168,7 @@ internal sealed partial class MainForm : Form
         status.TextChanged += (_, _) => buildStatus.Text = status.Text;
         files.Controls.Add(buildStatus);
         var logCard = LauncherDesign.CardBox("Build log"); filesStack.Controls.Add(logCard);
-        var updates = LauncherDesign.CardBox($"Launcher · Build {LauncherUpdate.CurrentBuild}"); filesStack.Controls.Add(updates);
+        var updates = LauncherDesign.CardBox($"Launcher · Build {GameContent.CurrentVersion}"); filesStack.Controls.Add(updates);
         var checkUpdates = new Button { Text = "Check for updates", AutoSize = true };
         updates.Controls.Add(checkUpdates);
         checkUpdates.Click += async (_, _) => await CheckUpdates(true);

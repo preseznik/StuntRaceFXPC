@@ -34,6 +34,7 @@ internal sealed class CourseTiles : ListView
     private readonly ImageList thumbnails = new() { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(176, 104) };
     private readonly ListViewGroup official = new(GameContent.OfficialSection) { CollapsedState = ListViewGroupCollapsedState.Expanded };
     private readonly ListViewGroup custom = new(GameContent.CustomSection) { CollapsedState = ListViewGroupCollapsedState.Expanded };
+    private (string Car, RaceStyle Style, int Version) captureSource;
     internal LauncherDesign Design = LauncherDesign.For(LauncherLook.RaceDesk);
     internal CourseTiles()
     {
@@ -57,8 +58,13 @@ internal sealed class CourseTiles : ListView
                 e.Graphics.DrawImage(thumbnail, picture.X + (picture.Width - width) / 2, picture.Y, width, picture.Height);
             }
             else if (picture.Height > 0)
-                TextRenderer.DrawText(e.Graphics,"No capture",Font,picture,selected ? Design.OnAccent : Design.Muted,
+            {
+                var (car, style, version) = captureSource;
+                var message = GameContent.PreviewNeedsRebuild((GameCourse)item.Tag!, car, style, version)
+                    ? GameContent.RebuildPreviewMessage : "No capture";
+                TextRenderer.DrawText(e.Graphics,message,Font,picture,selected ? Design.OnAccent : Design.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
             var label = new Rectangle(b.Left+3,picture.Bottom,b.Width-6,b.Bottom-picture.Bottom);
             TextRenderer.DrawText(e.Graphics,item.Text,Font,label,selected ? Design.OnAccent : Design.Text,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
@@ -78,6 +84,7 @@ internal sealed class CourseTiles : ListView
             BuildRecord? record = null;
             try { if (!string.IsNullOrWhiteSpace(output)) record = BuildPipeline.LastSuccess(output); }
             catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ArgumentException or UnauthorizedAccessException) { }
+            captureSource = (car, style, record?.ContentVersion ?? -1);
             foreach (var course in catalog)
             {
                 var group = GameContent.IsCustomCourse(course.Id) ? custom : official;

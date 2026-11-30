@@ -60,17 +60,18 @@ void WhiteLandBreakables::spawn_snowball_fragments(const SunsetRocks& balls) {
     }};
     for(const auto& p:balls.fragment_origins())spawn(balls.trigger_id(),p,snow);
 }
-void WhiteLandBreakables::update_solid(const NativeProp& prop,bool active,bool player_contact) {
+bool WhiteLandBreakables::update_solid(const NativeProp& prop,bool active,bool player_contact) {
     if(!active || std::any_of(broken_.begin(),broken_.end(),[&](const auto& b){
         return b.command==prop.command_offset;
-    }))return;
+    }))return false;
     if(!player_contact) {
         sprites_.push_back(intact_sprite(prop));
-        return;
+        return false;
     }
     broken_.push_back({prop.command_offset,0});
     effects_.push_back(0x10);
     spawn(prop.command_offset,position(prop.state),ice);
+    return true;
 }
 bool WhiteLandBreakables::solid_retired(std::uint32_t command) const {
     return std::any_of(broken_.begin(),broken_.end(),[=](const auto& p){return p.command==command && p.age>=2;});

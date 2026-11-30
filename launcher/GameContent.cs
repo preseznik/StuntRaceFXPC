@@ -32,6 +32,11 @@ internal static class GameContent
     internal static bool IsCustom(string course, string car) => IsCustomCourse(course) || CustomCars.Contains(car);
     internal static int RequiredCustomVersion(string course, string car) => Math.Max(
         Course(course).MinimumContentVersion, car switch { LunarRover => LunarRoverVersion, CargoCar => 121, _ => CustomContentVersion });
+    internal static bool PreviewNeedsRebuild(GameCourse course, string car, RaceStyle style, int version) =>
+        version >= 0 && (version < course.MinimumContentVersion ||
+            (IsCustom(course.Id, car) ? version < RequiredCustomVersion(course.Id, car) :
+                style != RaceStyle.Original && version < StyleVersion(course.Id, car, style)));
+    internal const string RebuildPreviewMessage = "Rebuild game to preview";
     internal static bool AllowsCourse(string id, bool custom) => Courses.Any(c => c.Id == id) || custom && IsCustomCourse(id);
     internal const string DefaultCourse = "easy-ride";
     internal static bool SupportsEnhancedStyles(string course, string car) => IsCar(car) && AllowsCourse(course, true);
@@ -132,11 +137,12 @@ internal static class GameContent
     internal const int AllSpeedTraxLanVersion = 117;
     internal const int FourDriverLanVersion = 119;
     internal const int EnhancedPhysicsVersion = 124;
-    internal const int RacerPhysicsVersion = 129;
-    internal const int CurrentVersion = 143;
+    internal const int RacerPhysicsVersion = 144;
+    internal const int CurrentVersion = 144;
     internal static string DrivingPhysicsHelp =>
         "Applies to practice, Quick Race and LAN races you host. Hold Shift or the right bumper and steer at speed. " +
         "Blue sparks mean you can release for a boost (0.7 seconds). Gold sparks mean full boost (2 seconds). " +
+        "Sustained drifts, drafting behind rivals and hitting destructible props refill boost. " +
         $"Enhanced LAN races require game content {RacerPhysicsVersion} or later on every PC.";
     internal static readonly IReadOnlyDictionary<string, int> LanCourseVersions = new Dictionary<string, int>
     {

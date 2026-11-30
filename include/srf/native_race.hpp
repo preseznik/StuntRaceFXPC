@@ -111,7 +111,7 @@ private:
     CourseId course_;
     DrivingPhysics physics_;
     std::optional<GridOrder> championship_grid_;
-    void update_streaming();
+    unsigned update_streaming();
     void refresh_candidates();
     void update_standings();
     void advance_countdown(std::uint8_t ticks);

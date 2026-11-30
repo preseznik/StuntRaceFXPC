@@ -164,7 +164,8 @@ Mesh rover_fender() {
     return mesh;
 }
 
-Mesh rally_fender(bool arch_enabled=true) {
+constexpr float half_axle_length=1.85f;
+Mesh rally_fender(bool arch_enabled=true,bool strut_enabled=true) {
     Mesh mesh;
     auto arch=[](float x,float radius,int segment) -> Vec {
         const float angle=(segment-5)*.23f;
@@ -185,7 +186,8 @@ Mesh rally_fender(bool arch_enabled=true) {
             const float t=j*.7853982f;
             return {x,.14f*std::cos(t),.14f*std::sin(t)};
         };
-        mesh.push_back({{axle(0,i),axle(1.85f,i),axle(1.85f,i+1),axle(0,i+1)},{.30f,.32f,.32f}});
+        mesh.push_back({{axle(0,i),axle(half_axle_length,i),axle(half_axle_length,i+1),axle(0,i+1)},{.30f,.32f,.32f}});
+        if(!strut_enabled)continue;
         auto strut=[&](float x,unsigned j) {
             auto p=axle(x,j);
             p[1]=p[1]*.65f-.65f*x;
@@ -387,8 +389,23 @@ void draw_car(std::vector<GpuVertex>& triangles,const RenderVehicle& car,bool n6
         draw(rover?wire_wheel:wheel,sprite.position,radius,axes);
         if(rover)draw(dust_guard,sprite.position,radius,steered);
         auto mounting=car.orientation;
-        float lateral=0;
-        for(unsigned a=0;a<3;++a)lateral+=(sprite.position[a]-car.position[a])*mounting[a];
+        float lateral=0,longitudinal=0;
+        for(unsigned a=0;a<3;++a) {
+            const float offset=sprite.position[a]-car.position[a];
+            lateral+=offset*car.orientation[a];
+            longitudinal+=offset*car.orientation[6+a];
+        }
+        if(car.descriptor==f_type_player_shell && longitudinal>0) {
+            // Run the front axle from the moving hub into the F-TYPE's narrow nose.
+            static const Mesh front_axle=rally_fender(false,false);
+            const float anchor_x=lateral>0?20.f:-20.f;
+            for(unsigned a=0;a<3;++a) {
+                const float anchor=car.position[a]+anchor_x*car.orientation[a]+130.f*car.orientation[6+a];
+                mounting[a]=(anchor-sprite.position[a])/(half_axle_length*radius);
+            }
+            draw(front_axle,sprite.position,radius,mounting);
+            continue;
+        }
         if(lateral>0)for(unsigned a=0;a<3;++a)mounting[a]=-mounting[a];
         draw(rally_player?fender:axle,sprite.position,rover?radius*.58f:radius,mounting);
     }

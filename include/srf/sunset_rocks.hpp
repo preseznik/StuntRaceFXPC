@@ -10,6 +10,7 @@ using RockContact = std::variant<const CollisionShape*,BodyContactCandidate>;
 struct RockContactResult {
     std::int16_t magnitude{};
     bool player_hit{};
+    const VehicleState* driver{};
 };
 // Original GSU 04:907A. Candidates were captured before this phase's
 // integration. Road faces and moving solids share one ordered list.

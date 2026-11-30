@@ -20,13 +20,14 @@ LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar
     if(physics==DrivingPhysics::enhanced || scene_.authored==CourseId::lunar_outpost)add_visible_course_walls(walls_,rom,scene_);
     grid_.resize(count_);
     ravine_=course.index==static_cast<unsigned>(CourseId::big_ravine);
-    if(course.index==static_cast<unsigned>(CourseId::kings_forest) || course.index==static_cast<unsigned>(CourseId::lake_side) || ravine_){
+    const bool lake_side=course.index==static_cast<unsigned>(CourseId::lake_side);
+    const bool moving_bridges=course.index==static_cast<unsigned>(CourseId::kings_forest) || lake_side || ravine_;
+    if(moving_bridges){
         streamed_course_=extract_streaming(rom,scene_);
         std::erase_if(streamed_course_.objects,[&](const StreamObject& entry){
             const auto shape=std::ranges::find(shapes_,entry.command_offset,&CollisionShape::command_offset);
             return shape==shapes_.end() || !shape->animated_planes;
         });
-        bridges_=CourseBridges(rom,scene_,shapes_,streamed_course_);
         if(ravine_){
             ice_.emplace(rom);
             balls_.emplace(scene_);
@@ -40,7 +41,9 @@ LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar
         for(const auto& prop:extract_props(rom,scene_))
             if(prop.callback_address==0x099bd7)aircraft_gate_=prop;
         if(!aircraft_gate_)throw std::runtime_error("Sky Ramp aircraft trigger missing");
-    }else if(course.index==static_cast<unsigned>(CourseId::sea_breeze) || course.index==static_cast<unsigned>(CourseId::night_cruise) || course.index==static_cast<unsigned>(CourseId::harbor_city)){
+    }else if(course.index==static_cast<unsigned>(CourseId::sea_breeze) || course.index==static_cast<unsigned>(CourseId::night_cruise) ||
+             course.index==static_cast<unsigned>(CourseId::harbor_city) ||
+             (physics_==DrivingPhysics::enhanced && course.index==static_cast<unsigned>(CourseId::night_owl))){
         streamed_course_=extract_streaming(rom,scene_);
         props_.emplace(rom,scene_,static_cast<CourseId>(course.index));
         if(course.index==static_cast<unsigned>(CourseId::night_cruise)){
@@ -48,9 +51,6 @@ LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar
             for(const auto& prop:extract_props(rom,scene_))
                 if(prop.callback_address==0x09937f || prop.callback_address==0x0993ed)cruise_gates_.push_back(prop);
         }
-        for(const auto& pose:props_->poses())
-            streamed_course_.objects.push_back({pose.command_offset,original_spatial_cell(std::int16_t(pose.position.x),std::int16_t(pose.position.z)),0});
-        std::ranges::sort(streamed_course_.objects,{},&StreamObject::command_offset);
     }else if(course.index==static_cast<unsigned>(CourseId::white_land)){
         streamed_course_=extract_streaming(rom,scene_);
         ice_.emplace(rom);
@@ -66,6 +66,13 @@ LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar
         }
         std::ranges::sort(streamed_course_.objects,{},&StreamObject::command_offset);
     }
+    if(lake_side && physics_==DrivingPhysics::enhanced)props_.emplace(rom,scene_,CourseId::lake_side);
+    if(props_){
+        for(const auto& pose:props_->poses())
+            streamed_course_.objects.push_back({pose.command_offset,original_spatial_cell(std::int16_t(pose.position.x),std::int16_t(pose.position.z)),0});
+        std::ranges::sort(streamed_course_.objects,{},&StreamObject::command_offset);
+    }
+    if(moving_bridges)bridges_=CourseBridges(rom,scene_,shapes_,streamed_course_);
     if(route_.empty())throw std::runtime_error("Local course has no driving route");
     for(unsigned i=0;i<count_;++i){
         GridSlot spawn{};
@@ -179,7 +186,7 @@ void LocalRace::step_cruise(){
     cruise_->record_contact(cars_[boost_contact_.value_or(0)].body);
 }
 
-void LocalRace::step_falling_objects(){
+void LocalRace::step_falling_objects(std::span<unsigned> first_hits){
     ice_->begin_phase();
     const auto touches=[](const VehicleState& car,const NativeProp& prop){
         return !(prop.state.word(0x1a)&car.word(0x16)) && (car.word(0x16)&2) && (car.word(0x64)&1) &&
@@ -201,10 +208,10 @@ void LocalRace::step_falling_objects(){
     }
     for(const auto& prop:snowmen_){
         const bool active=std::ranges::find(stream_.active_command_offsets,prop.command_offset)!=stream_.active_command_offsets.end();
-        const bool hit=active && std::ranges::any_of(cars_,[&](const Vehicle& car){
+        const auto driver=active?std::ranges::find_if(cars_,[&](const Vehicle& car){
             return touches(car.body,prop);
-        });
-        ice_->update_solid(prop,active,hit);
+        }):cars_.end();
+        if(ice_->update_solid(prop,active,driver!=cars_.end()))++first_hits[driver-cars_.begin()];
     }
     // Both cars keep the falling objects active. On the leading lap, the first car
     // to approach the crest triggers the pair once for the whole lobby.
@@ -242,11 +249,12 @@ void LocalRace::step(const std::array<std::uint16_t,max_lan_drivers>& buttons,co
         update_collision_stream(streamed_course_,stream_);
         if(props_)props_->cpu_step(streamed_course_,stream_);
     }
-    if(ice_)step_falling_objects();
+    std::array<unsigned,max_lan_drivers> first_hits{};
+    if(ice_)step_falling_objects(first_hits);
     if(cruise_)step_cruise();
     if(aircraft_)step_aircraft();
     if(spray_)spray_->step(cars_);
-    if(props_)props_->integrate(shapes_,stream_.active_command_offsets,cars_);
+    if(props_)props_->integrate(shapes_,stream_.active_command_offsets,cars_,first_hits);
     std::array<VehicleState*,max_lan_drivers> participants{};
     std::array<RacePosition,max_lan_drivers> previous{};
     std::array<std::array<bool,max_lan_drivers>,max_lan_drivers> touches{};
@@ -318,8 +326,13 @@ void LocalRace::step(const std::array<std::uint16_t,max_lan_drivers>& buttons,co
         body.word(0x1c)&=std::uint16_t(~4u);
         finished[i]=body.word(0x7a)>=3;
     }
-    if(physics_==DrivingPhysics::enhanced && count_>1)
-        resolve_racer_contacts(cars_,previous,tuning_,walls_,shapes_);
+    if(physics_==DrivingPhysics::enhanced) {
+        if(count_>1)resolve_racer_contacts(cars_,previous,tuning_,walls_,shapes_);
+        for(unsigned i=0;i<count_;++i) {
+            update_draft_boost(cars_[i],cars_,tuning_[i]);
+            award_destructible_boost(cars_[i].body,first_hits[i]);
+        }
+    }
     for(unsigned i=0;i<count_;++i)failed[i]=race_failure(cars_[i].body.word(0x40))!=RaceFailure::none;
     if(!streamed_course_.objects.empty())finish_collision_stream(streamed_course_,stream_);
     if(count_==1){

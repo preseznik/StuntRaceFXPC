@@ -58,7 +58,7 @@
       <DataTemplate x:Key="CourseTile">
         <StackPanel>
           <Grid Height="133" ClipToBounds="True" Background="#38393C">
-            <TextBlock Text="Preview unavailable" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" FontSize="12"/>
+            <TextBlock Text="{Binding Placeholder}" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" FontSize="12"/>
             <Image Source="{Binding Picture}" Stretch="UniformToFill"/>
           </Grid>
           <TextBlock Text="{Binding Name}" Foreground="{Binding Foreground,RelativeSource={RelativeSource AncestorType=ListBoxItem}}" HorizontalAlignment="Center" Margin="2,6" FontWeight="Bold"/>
@@ -102,7 +102,7 @@
           <ColumnDefinition Width="31*"/>
         </Grid.ColumnDefinitions>
         <Border Background="#303339">
-          <TextBlock Text="Course capture unavailable" HorizontalAlignment="Center" Margin="0,0,60,0"/>
+          <TextBlock x:Name="PreviewPlaceholder" Text="Course capture unavailable" HorizontalAlignment="Center" Margin="0,0,60,0"/>
         </Border>
         <Image x:Name="Hero" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
         <Path Grid.ColumnSpan="2" Data="M .69,0 L1,0 1,1 .53,1 Z" Fill="{DynamicResource Base}" Stretch="Fill" HorizontalAlignment="Right" Width="{Binding ActualWidth,ElementName=WedgeBounds}"/>
@@ -171,7 +171,7 @@
                 <TextBlock Text="{Binding Text,ElementName=DisplaySummary}" Style="{StaticResource Caption}"/>
               </StackPanel>
               <Grid Background="{DynamicResource Field}" ClipToBounds="True">
-                <TextBlock Text="Course capture unavailable" HorizontalAlignment="Center" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding Text,ElementName=PreviewPlaceholder}" HorizontalAlignment="Center" TextWrapping="Wrap"/>
                 <Image Source="{Binding Source,ElementName=Hero}" Stretch="UniformToFill"/>
               </Grid>
             </DockPanel>
@@ -191,6 +191,7 @@
       </StackPanel>
       <DockPanel x:Name="FieldPane" Grid.Column="1">
         <Button x:Name="ApplySetup" DockPanel.Dock="Bottom" Content="Use setup" Margin="0,10,8,0" Click="OpenHome" Style="{StaticResource Primary}"/>
+        <Button x:Name="SetupRepair" DockPanel.Dock="Bottom" Content="{Binding Content,ElementName=Repair}" Margin="0,10,8,0" Click="RepairGame" Visibility="Collapsed"/>
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="0,0,8,0">
             <TextBlock x:Name="SetupTitle" Text="Race setup" TextTrimming="CharacterEllipsis" Style="{StaticResource Heading}"/>

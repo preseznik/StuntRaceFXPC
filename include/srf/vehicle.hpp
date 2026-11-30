@@ -24,6 +24,7 @@ struct Vehicle {
     std::uint8_t drift_ticks{};
     std::int8_t drift_direction{};
     std::uint8_t drift_charge_ticks{};
+    std::uint8_t draft_ticks{};
 };
 class Rom;
 struct Scene;
@@ -140,6 +141,7 @@ Vehicle create_4wd(std::span<const std::uint8_t> rom,
 Vehicle create_bonus_trailer(std::span<const std::uint8_t> rom,const std::array<std::int16_t,3>& position,
                              std::uint16_t yaw,VehicleState& guide);
 std::array<std::uint16_t,9> vehicle_orientation(const VehicleState&, const VehicleTuning&);
+void update_draft_boost(Vehicle&,std::span<const Vehicle> racers,const VehicleTuning&);
 void begin_vehicle_forces(VehicleState&, const VehicleTuning&, VehicleForces&,
                           bool advance_timing = true);
 void update_vehicle_controls(VehicleState&, const VehicleTuning&, VehicleForces&, const VehicleDriveContext&,

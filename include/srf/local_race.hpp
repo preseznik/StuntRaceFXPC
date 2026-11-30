@@ -66,7 +66,7 @@ private:
     std::vector<NativeProp> snowmen_,grip_gates_;
     std::vector<std::array<bool,max_lan_drivers>> gate_contacts_;
     std::array<std::optional<std::uint64_t>,max_lan_drivers> storm_phases_;
-    void step_falling_objects();
+    void step_falling_objects(std::span<unsigned> first_hits);
     std::array<bool,max_lan_drivers> ravine_traction_{};
     bool ravine_{};
     void step_cruise();

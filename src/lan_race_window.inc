@@ -306,6 +306,7 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
                 digest=(digest^race.car(i).drift_ticks)*16777619u;
                 digest=(digest^race.car(i).drift_charge_ticks)*16777619u;
                 digest=(digest^std::uint8_t(race.car(i).drift_direction))*16777619u;
+                digest=(digest^race.car(i).draft_ticks)*16777619u;
             }
             for(const auto& pose:race.prop_poses()){
                 for(auto value:{pose.position.x,pose.position.y,pose.position.z,int(pose.yaw)})

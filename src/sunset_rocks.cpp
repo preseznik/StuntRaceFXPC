@@ -57,8 +57,10 @@ RockContactResult integrate_prop_contacts(VehicleState& body,std::span<const Roc
             const auto impulse=radial_body_impulse(body,target);
             magnitude=apply({1,narrow(impulse.strength),{narrow(impulse.direction[0]),0,
                                                          narrow(impulse.direction[2])}},0);
-            if(magnitude && (target.target->word(0x16)&2) && (target.target->word(0x64)&1))
+            if(magnitude && !result.player_hit && (target.target->word(0x16)&2) && (target.target->word(0x64)&1)) {
                 result.player_hit=true;
+                result.driver=target.target;
+            }
         }
         if(last_plane_magnitude)*last_plane_magnitude=
             std::holds_alternative<const CollisionShape*>(contact)?narrow(-magnitude):magnitude;

@@ -1,4 +1,6 @@
 #include "srf/audio.hpp"
+#include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -12,6 +14,29 @@ std::vector<std::uint8_t> read(const std::filesystem::path& path) {
     require(size>=0 && size<=4*1024*1024,"Invalid audio package size");
     stream.seekg(0); std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
     require(bool(stream.read(reinterpret_cast<char*>(bytes.data()),size)),"Cannot read audio package"); return bytes;
+}
+void check_custom_course_music(const srf::Rom& rom) {
+    using srf::CourseId;
+    constexpr std::array assignments{
+        std::pair{CourseId::ember_mesa,CourseId::sky_ramp},
+        std::pair{CourseId::kasumi_loop,CourseId::lake_side},
+        std::pair{CourseId::lunar_outpost,CourseId::kings_forest},
+    };
+    const auto easy_ride=srf::extract_easy_ride_audio(rom);
+    const auto original_bank=srf::encode_audio(easy_ride);
+    std::vector<std::int16_t> actual(60*32000*2),expected(actual.size());
+    for(const auto& [course,music_course]:assignments) {
+        auto bank=srf::extract_course_audio(rom,course);
+        const auto source=srf::extract_course_audio(rom,music_course);
+        require(bank.music==source.music,"Custom course uses the wrong music sequence");
+        srf::MusicRenderer(bank).render(actual);
+        srf::MusicRenderer(source).render(expected);
+        require(actual==expected,"Custom course music does not match its source soundtrack");
+        require(std::ranges::any_of(actual,[](auto sample){return sample!=0;}),"Custom course music is silent");
+        bank.music=easy_ride.music;
+        require(srf::encode_audio(bank)==original_bank,"Custom course changed audio outside the music sequence");
+    }
+    std::cout<<"Custom course music and unchanged race effects verified\n";
 }
 }
 int wmain(int argc,wchar_t** argv) {
@@ -115,6 +140,7 @@ int wmain(int argc,wchar_t** argv) {
         block[0]=0xD0; history={};
         const auto invalid_range=srf::decode_brr_block(block,history);
         require(invalid_range[0]==0 && invalid_range[1]==-4096,"BRR hardware invalid-range behavior");
+        if(const auto path=_wgetenv(L"SRF_ROM"))check_custom_course_music(srf::Rom::load(path));
         std::cout<<"Native audio tests passed\n"; return 0;
     } catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
 }

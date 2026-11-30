@@ -75,6 +75,11 @@ void apply_race_pickup(VehicleState& player,RacePickup kind,std::uint8_t fractio
     }
 }
 
+void award_destructible_boost(VehicleState& player,unsigned hits) {
+    if(hits && (player.word(0x64)&1))
+        apply_race_pickup(player,RacePickup::boost,static_cast<std::uint8_t>(4*std::min(hits,32u)));
+}
+
 namespace {
 std::uint16_t word(std::int32_t value) { return static_cast<std::uint16_t>(value); }
 std::int32_t signed_word(std::uint16_t value) {

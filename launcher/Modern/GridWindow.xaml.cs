@@ -24,10 +24,11 @@ internal partial class GridWindow : Window
         public string ContentSection => GameContent.CustomCars.Contains(Id) ? GameContent.CustomSection : GameContent.OfficialSection;
         public override string ToString() => Name;
     }
-    private sealed record Tile(GameCourse Track, BitmapImage? Picture)
+    private sealed record Tile(GameCourse Track, BitmapImage? Picture, bool NeedsRebuild)
     {
         public string Name => Track.Name;
         public string ContentSection => Track.ContentSection;
+        public string Placeholder => NeedsRebuild ? GameContent.RebuildPreviewMessage : "Preview unavailable";
     }
     private static readonly string[] styles = ["Classic", "N64 Mode", "Remastered"];
     private readonly string settingsFile;
@@ -200,6 +201,10 @@ internal partial class GridWindow : Window
             var rebuild = RebuildOffer;
             Repair.Content = rebuild?.ActionText ?? "Open game files";
             Repair.Visibility = Show(build == null && (reason != null || rebuild != null));
+            bool previewNeedsRebuild = settings.QuickRace &&
+                GameContent.PreviewNeedsRebuild(GameContent.Course(RaceLaunch.Course(settings)), car, style, installed.Version);
+            PreviewPlaceholder.Text = previewNeedsRebuild ? GameContent.RebuildPreviewMessage : "Course capture unavailable";
+            SetupRepair.Visibility = Show(page == Page.Setup && previewNeedsRebuild && build == null);
             if (page == Page.Play) Say(loadError ?? buildReadError ?? reason ?? rebuild?.Message);
             if (GalleryVisible) SyncSelectedTile();
         }
@@ -227,7 +232,8 @@ internal partial class GridWindow : Window
             var key = (installed.Stage, car, style, settings.CustomContent);
             if (tileKey == key) return;
             var rows = await Task.WhenAll(Courses(settings.CustomContent).Select(async c => new Tile(c,
-                await pictures.Load(installed.Stage, GameContent.CaptureName(c.Id, car, style, installed.Version), 320))));
+                await pictures.Load(installed.Stage, GameContent.CaptureName(c.Id, car, style, installed.Version), 320),
+                GameContent.PreviewNeedsRebuild(c, car, style, installed.Version))));
             if (closed || generation != pictureGeneration) return;
             syncing = true;
             try { SetContentChoices(Tiles, rows); tileKey = key; SyncSelectedTile(); } finally { syncing = false; }
