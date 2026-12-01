@@ -17,6 +17,15 @@ void bonnet_camera(const Renderer& renderer,const RenderVehicle& vehicle,float y
     controls.target_x=seat[0];controls.target_y=seat[1];controls.target_z=seat[2];
     controls.yaw=yaw;controls.pitch=0;controls.distance=0;
 }
+void headset_race_camera(const Renderer& renderer,const RenderVehicle& vehicle,float yaw,
+                         std::span<const RoadTriangle> road,srf::CourseId course) {
+    if(race_camera.view==RaceCamera::bonnet)bonnet_camera(renderer,vehicle,yaw);
+    else {
+        chase_camera(renderer,vehicle,yaw,road,course);
+        // The headset supplies the cockpit look angle and roll.
+        if(race_camera.view==RaceCamera::cockpit)controls.pitch=0;
+    }
+}
 SceneEye bonnet_eye(const Renderer& renderer,const srf::vr::Eye& tracked) {
     // The original body is 310 units nose to tail and 136 units wide.
     // This gives the compact 4WD a 3.44 m body and keeps the runtime IPD in metres.
@@ -45,7 +54,7 @@ void run_bonnet_drive(HWND window,srf::vr::Drive& drive,Renderer& renderer,const
     auto midpoint=race.racers();
     bool show_midpoint=false;
     float blend=1;
-    std::optional<std::pair<uint64_t,float>> uploaded;
+    std::optional<std::tuple<uint64_t,float,RaceCamera>> uploaded;
     uint64_t scene_updates=0;
     std::string_view last_backdrop;
     bool muted=false,finished=false;
@@ -91,7 +100,7 @@ void run_bonnet_drive(HWND window,srf::vr::Drive& drive,Renderer& renderer,const
         hud.recenter=focused && (controls.recenter || pad.recenter);controls.recenter=false;
         return hud;
     },[&](ID3D11Texture2D* texture,DXGI_FORMAT format,const srf::vr::Eye& eye){
-        const auto pose_id=std::pair{uint64_t(race.phase()),race.phase()?blend:0.f};
+        const auto pose_id=std::tuple{uint64_t(race.phase()),race.phase()?blend:0.f,race_camera.view};
         if(uploaded!=pose_id){
             const auto& cars=race.racers();
             const auto presentation=environment.presentation();
@@ -104,11 +113,11 @@ void run_bonnet_drive(HWND window,srf::vr::Drive& drive,Renderer& renderer,const
                 }
             }
             const auto surface=road.sample(race.bridge_poses());
-            auto poses=vehicle_poses(rom,previous,cars,race.player_index(),blend,false,
+            auto poses=vehicle_poses(rom,previous,cars,race.player_index(),blend,!race_camera.mounted(),
                 look==RaceLook::remastered?&travel:nullptr,surface,look==RaceLook::n64,std::nullopt,&midpoint,native_motion);
             road.seat_vehicles(poses,surface);
             const auto& player=poses[race.player_index()];
-            bonnet_camera(renderer,player,player.heading);
+            headset_race_camera(renderer,player,player.heading,road.camera_surface(race.course_id()),race.course_id());
             renderer.load_race_world(world,poses,rom,race,scenery,blend-1.f,spray,drift_trails);
             uploaded=pose_id;++scene_updates;
         }

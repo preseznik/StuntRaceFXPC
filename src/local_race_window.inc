@@ -142,12 +142,13 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
             const auto& body=race.car(i).body;
             yaw[i]=lerp_angle(previous[i].body.word(0x24),body.word(0x24),blend);
             const auto facing=std::uint8_t(race.car(i).body.word(0x24)>>8);
-            poses[i]=vehicle_pose(rom,previous[i],race.car(i),!(i && cpu),blend,facing);
+            poses[i]=vehicle_pose(rom,previous[i],race.car(i),!(i && cpu),blend,facing,!game_xr || !race_camera.mounted());
         }
         road.seat_vehicles(std::span(poses).first(race.count()),road.sample(race.bridge_poses()));
         const auto ranks=race.standings();
         const auto camera=[&](unsigned i){
-            chase_camera(renderer,poses[i],yaw[i],{},CourseId::easy_ride);
+            if(game_xr)headset_race_camera(renderer,poses[i],yaw[i],{},CourseId::easy_ride);
+            else chase_camera(renderer,poses[i],yaw[i],{},CourseId::easy_ride);
             if(!race_hud_visible && !countdown && !paused){renderer.clear_bonus_overlay();return;}
             std::fill(overlay.begin(),overlay.end(),0);
             std::span<const std::uint32_t> panel;

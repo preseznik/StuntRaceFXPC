@@ -45,8 +45,7 @@ internal static class RaceLaunch
             shadowRays: quality.ShadowRays, wetTireSpray: quality.WetTireSpray, volumetricLighting: quality.VolumetricLighting, lan: lan, customContent: s.CustomContent,
             enhancedPhysics: s.EnhancedPhysics, practice: practice, upscaling: DesktopUpscaling.Read(s),
             exclusiveFullscreen: !vr && display.ExclusiveFullscreen);
-        if (vr && !string.IsNullOrEmpty(s.VrRuntime))
-            launch.Environment["XR_RUNTIME_JSON"] = OpenXrRuntime.Resolve(s.VrRuntime);
+        if (vr) OpenXrRuntime.Configure(launch, s.VrRuntime);
         return launch;
     }
 

@@ -254,7 +254,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARAM data)
         if(controls.race) {
             if(key=='H' && !(data&(1L<<30)))race_hud_visible=!race_hud_visible;
             if(key==VK_F2 && !(data&(1L<<30))) controls.recenter=true;
-            if(key=='C' && !game_xr && race_camera.enabled && !(data&(1L<<30))) {
+            if(key=='C' && (game_xr || race_camera.enabled) && !(data&(1L<<30))) {
                 race_camera.view=static_cast<RaceCamera>((static_cast<int>(race_camera.view)+1)%static_cast<int>(RaceCamera::count));
                 race_camera.center();
             }
@@ -2520,7 +2520,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                         local.y+=3;
                     // The gantry's two inner leg faces coincide with the barrier
                     // faces at +/-1920. Clear the 11-unit rail cap as well.
-                    if(enhanced_scene && model.descriptor_address==0xac9c && std::abs(local.x)==1920)
+                    if(descriptor==0xac9c && std::abs(local.x)==1920)
                         local.x+=local.x<0?24:-24;
                     auto point=transform(local);
                     for(unsigned a=0;a<3;++a) {
@@ -2850,9 +2850,13 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
             if(course_scenery_detail &&
                (sprite.table==0x9971 || sprite.table==0x9973))continue;
             const auto p=sprite.position;
+            // Forest crowns share the trunk's X/Z and overlap its top. Keep
+            // the two cutouts on separate planes for both eyes.
+            constexpr float crown_spacing=4.f;
+            const float spacing=forest_course && sprite.table==0x9973?crown_spacing:0.f;
             // The world pass culls back faces, so face the camera.
             track(MotionGroup::scenery_sprites,sprite.command_offset,sprite.table,0,[&] {
-                draw_sprite({sprite.table,0,{float(p.x),float(p.y),float(p.z)},float(sprite.diameter)},world_winding);
+                draw_sprite({sprite.table,0,{p.x+sy*cp*spacing,p.y+sp*spacing,p.z-cy*cp*spacing},float(sprite.diameter)},world_winding);
             });
         }
         const auto draw_actors=[&](std::span<const srf::SceneryPose> actors,unsigned source) {
@@ -2907,6 +2911,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
             }
         };
         const bool mesh_rivals=enhanced_scene && !n64_mode;
+        const bool cockpit_mesh=rendered_camera()==RaceCamera::cockpit && (mesh_rivals || headset_output);
         const auto rival_mesh=[&](const RenderVehicle& car){return mesh_rivals || (enhanced_scene && car.remote_rally_truck);};
         rival_start=static_cast<UINT>(triangles.size());
         if(rendered_camera()==RaceCamera::isometric) {
@@ -2927,7 +2932,8 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         world_vertex_count=static_cast<UINT>(triangles.size());
         world_line_count=static_cast<UINT>(lines.size());
         vehicle_depth_pass=rom && !vehicles.empty();
-        for(const auto& vehicle:vehicles)if(vehicle.source_model || !enhanced_scene || (!vehicle.player && !rival_mesh(vehicle)))draw_shell(vehicle);
+        for(const auto& vehicle:vehicles)if(vehicle.source_model || (!enhanced_scene && !(cockpit_mesh && vehicle.player)) ||
+            (!vehicle.player && !rival_mesh(vehicle)))draw_shell(vehicle);
         // Wheel and eye sprites draw over the rebuilt actor depth. The trees
         // above belong to the world and occlude cars only at opaque texels.
         const auto surface_count=static_cast<UINT>(triangles.size());
@@ -2949,13 +2955,14 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
             actor_nodes.update(device.Get(),context.Get(),reflection_actors.nodes);
             actor_faces.update(device.Get(),context.Get(),reflection_actors.faces);
         }
-        if(mesh_rivals && rendered_camera()==RaceCamera::cockpit)
+        if(cockpit_mesh)
             for(const auto& vehicle:vehicles)if(vehicle.player && !vehicle.source_model) {
                 if(vehicle.descriptor==srf::lunar_rover_shell)draw_shell(vehicle);
                 if(vehicle.descriptor==n64::f_type_player_shell)draw_shell(vehicle,true);
                 draw_car(vehicle,true);
             }
         for(const auto& vehicle:vehicles)if(vehicle.source_model || (!rival_mesh(vehicle) && (!enhanced_scene || !vehicle.player))) {
+            if(cockpit_mesh && vehicle.player && !vehicle.source_model)continue;
             if(vehicle.descriptor==srf::lunar_rover_shell)draw_car(vehicle);
             else draw_car_sprites(vehicle,true);
         }
@@ -3297,7 +3304,7 @@ private:
         Constants value{std::cos(controls.yaw),std::sin(controls.yaw),std::cos(controls.pitch),std::sin(controls.pitch),
             aspect,controls.zoom,controls.distance,0,controls.target_x,controls.target_y,controls.target_z,0};
         if(enhanced_scene) {value.shadow_origin=shadow_origin;value.shadow_axis=shadow_axis;value.sun=sun;}
-        if(rendered_camera()==RaceCamera::isometric) {
+        if(!eye && rendered_camera()==RaceCamera::isometric) {
             value.isometric=value.cutaway=1;
             value.car_centers=car_centers;
         }
@@ -4305,11 +4312,11 @@ std::wstring race_status(const srf::NativeRace& race,double simulation_hz,bool c
 #include "grid_countdown_art.hpp"
 #include "race_hud.inc"
 #include "grid_countdown_view.inc"
+#include "bonnet_drive.inc"
 #include "rock_field_window.inc"
 #include "local_race_window.inc"
 #include "lan_race_window.inc"
 #include "boot_window.inc"
-#include "bonnet_drive.inc"
 #include "speed_finish_window.inc"
 
 static srf::PlayerCar parse_player_car(std::wstring_view id) {
@@ -4511,11 +4518,11 @@ int wmain(int argc,wchar_t** argv) {
             if(vr)throw std::invalid_argument("Use Windowed or Borderless for the OpenXR companion window.");
             if(upscaler==Upscaler::fsr)throw std::invalid_argument("Temporal FSR uses Direct3D 12. Use Windowed or Borderless, or switch the upscaler.");
         }
-        race_camera.enabled=look==RaceLook::remastered;
+        race_camera.enabled=vr || look==RaceLook::remastered;
 
         if((camera || camera_max_distance || race_camera.look) && !race_camera.enabled)throw std::runtime_error("Camera settings require --remastered.");
         if(camera_max_distance)race_camera.max_distance_m=*camera_max_distance;
-        race_camera.view=vr?RaceCamera::bonnet:camera.value_or(RaceCamera::chase);
+        race_camera.view=camera.value_or(vr?RaceCamera::bonnet:RaceCamera::chase);
         if(vr)race_camera.look=false;
         if(physics==srf::DrivingPhysics::enhanced && (!controls.race || launch_game))
             throw std::invalid_argument("--enhanced-physics requires direct practice, Quick Race or LAN.");
@@ -4882,7 +4889,7 @@ int wmain(int argc,wchar_t** argv) {
                 input=srf::prepare_player_input(race_audio_state,player_before,input,race->countdown_active(),input_events);
             else input=srf::filter_player_boost(player_before,input);
             previous=race->racers(); race->step(input,locked_grid_ticks?0:ticks,steering,halfway,drift_held);
-            if(race_camera.enabled)rival_travel.advance(previous,race->racers());
+            if(look==RaceLook::remastered)rival_travel.advance(previous,race->racers());
             if(host && race->completion().acknowledged_laps>previous_lap && previous_lap<lap_times.size()) {
                 const auto elapsed=race->elapsed_centiseconds();
                 lap_times[previous_lap]=elapsed-last_lap_end;
@@ -5013,7 +5020,7 @@ int wmain(int argc,wchar_t** argv) {
             try {audio=std::make_unique<srf::AudioDevice>(srf::extract_course_audio(*race_rom,course));
                 audio->update({},false,false,true,false);}
             catch(const std::exception& e){xr_log<<"Audio: "<<e.what()<<std::endl;audio.reset();}
-            const auto companion=CreateWindowW(L"STATIC",L"Race running in the headset.  R: restart    F2: recenter    Esc: course selection",
+            const auto companion=CreateWindowW(L"STATIC",L"Race running in the headset.  C: camera    R: restart    F2: recenter    Esc: course selection",
                 WS_CHILD|WS_VISIBLE,12,12,600,60,window,nullptr,GetModuleHandleW(nullptr),nullptr);
             run_bonnet_drive(window,*xr_session,renderer,*race_rom,*race,*scenery,*environment,world,previous,road,rival_travel,look,native_vr_motion,spray?&*spray:nullptr,drift_trails?&*drift_trails:nullptr,controller_path,
                 *grid_art,grid_pixels,audio,step_race,[&]{
@@ -5276,11 +5283,12 @@ int wmain(int argc,wchar_t** argv) {
                     }
                     const float blend=controls.paused?1.f:float(accumulator*simulation_hz);
                     const auto surface=road.sample(race->bridge_poses());
-                    auto poses=vehicle_poses(*race_rom,previous,race->racers(),race->player_index(),blend,!game_xr,race_camera.enabled?&rival_travel:nullptr,surface,look==RaceLook::n64);
+                    auto poses=vehicle_poses(*race_rom,previous,race->racers(),race->player_index(),blend,!game_xr || !race_camera.mounted(),look==RaceLook::remastered?&rival_travel:nullptr,surface,look==RaceLook::n64);
                     road.seat_vehicles(poses,surface);
                     const auto& a=previous[race->player_index()].body;
                     const auto& b=race->racers()[race->player_index()].body;
-                    chase_camera(renderer,poses[race->player_index()],lerp_angle(a.word(0x24),b.word(0x24),blend),road.camera_surface(course),course);
+                    const float heading=lerp_angle(a.word(0x24),b.word(0x24),blend);
+                    if(!game_xr)chase_camera(renderer,poses[race->player_index()],heading,road.camera_surface(course),course);
                     std::optional<unsigned> grid_seconds;
                     bool held_on_grid=false;
                     renderer.grid_sweep=false;
@@ -5302,9 +5310,8 @@ int wmain(int argc,wchar_t** argv) {
                     } else {
                         update_driving_hud(race_hud_visible);
                     }
-                    if(game_xr){
-                        if(!held_on_grid)bonnet_camera(renderer,poses[race->player_index()],lerp_angle(a.word(0x24),b.word(0x24),blend));
-                    }
+                    if(game_xr && !renderer.grid_sweep)
+                        headset_race_camera(renderer,poses[race->player_index()],heading,road.camera_surface(course),course);
                     renderer.set_environment(environment->presentation());
                     renderer.load_race_world(world,poses,*race_rom,*race,*scenery,race->ended()?0.f:blend-1.f,spray?&*spray:nullptr,drift_trails?&*drift_trails:nullptr);
                     auto status=race_status(*race,simulation_hz,championship.has_value(),grid_seconds,held_on_grid);

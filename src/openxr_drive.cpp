@@ -8,14 +8,22 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
+#include <filesystem>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
 namespace srf::vr {
 using Microsoft::WRL::ComPtr;
 namespace {
+struct OpenXrError : std::runtime_error {
+    XrResult code;
+    OpenXrError(XrResult result,const char* where):
+        std::runtime_error(std::string(where)+" (OpenXR "+std::to_string(result)+")"),code(result) {}
+};
 void require(XrResult result,const char* where) {
-    if(XR_FAILED(result))throw std::runtime_error(std::string(where)+" (OpenXR "+std::to_string(result)+")");
+    if(XR_FAILED(result))throw OpenXrError(result,where);
 }
 constexpr XrPosef identity{{0,0,0,1},{0,0,0}};
 constexpr auto stereo=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -159,7 +167,16 @@ struct Drive::Impl {
         XrInstanceProperties props{XR_TYPE_INSTANCE_PROPERTIES};
         require(xrGetInstanceProperties(instance,&props),"Reading runtime");log<<"Runtime "<<props.runtimeName<<std::endl;
         XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO,nullptr,XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
-        require(xrGetSystem(instance,&si,&system),"Finding connected headset");
+        // A runtime started on demand may need a moment to discover its headset.
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        XrSystemId detected{};
+        auto found=xrGetSystem(instance,&si,&detected);
+        while(found==XR_ERROR_FORM_FACTOR_UNAVAILABLE && std::chrono::steady_clock::now()<deadline) {
+            Sleep(100);
+            found=xrGetSystem(instance,&si,&detected);
+        }
+        require(found,"Finding connected headset");
+        system=detected;
         XrSystemProperties system_props{XR_TYPE_SYSTEM_PROPERTIES};
         if(XR_SUCCEEDED(xrGetSystemProperties(instance,system,&system_props)) && system_props.systemName[0])
             log<<"Headset "<<system_props.systemName<<std::endl;
@@ -327,7 +344,45 @@ struct Drive::Impl {
         }catch(...){if(end.type!=XR_TYPE_UNKNOWN){end.layerCount=0;end.layers=nullptr;xrEndFrame(session,&end);}throw;}
     }
 };
-Drive::Drive(std::ostream& log,unsigned hz,unsigned scale):impl(std::make_unique<Impl>(log,hz,scale)){impl->initialize();}
+Drive::Drive(std::ostream& log,unsigned hz,unsigned scale) {
+    const auto* override_path=_wgetenv(L"XR_RUNTIME_JSON");
+    const auto* fallback_paths=_wgetenv(L"SRF_OPENXR_CANDIDATES");
+    std::wstring manifest=override_path?override_path:L"";
+    std::wistringstream candidates(manifest.empty() && fallback_paths?fallback_paths:L"");
+    unsigned attempts=0;
+    for(;;) {
+        ++attempts;
+        if(manifest.empty())log<<"OpenXR runtime: Windows default"<<std::endl;
+        else {
+            const auto utf8=std::filesystem::path(manifest).u8string();
+            log<<"OpenXR runtime manifest: "<<reinterpret_cast<const char*>(utf8.c_str())<<std::endl;
+        }
+        impl=std::make_unique<Impl>(log,hz,scale);
+        try {
+            impl->initialize();
+            return;
+        }
+        catch(const OpenXrError& error) {
+            log<<"OpenXR startup failed: "<<error.what()<<std::endl;
+            const bool try_another=!impl->system && (error.code==XR_ERROR_RUNTIME_UNAVAILABLE ||
+                error.code==XR_ERROR_RUNTIME_FAILURE || error.code==XR_ERROR_INITIALIZATION_FAILED ||
+                error.code==XR_ERROR_FORM_FACTOR_UNAVAILABLE || error.code==XR_ERROR_FORM_FACTOR_UNSUPPORTED ||
+                error.code==XR_ERROR_EXTENSION_NOT_PRESENT || error.code==XR_ERROR_API_VERSION_UNSUPPORTED);
+            if(!try_another || !std::getline(candidates,manifest)) {
+                if(attempts==1)throw;
+                throw std::runtime_error(std::string(error.what())+". Tried "+std::to_string(attempts)+
+                    " OpenXR runtimes. See openxr-last-drive.log for each result.");
+            }
+            impl.reset(); // Release the failed runtime before changing the loader's process-local override.
+            if(_wputenv_s(L"XR_RUNTIME_JSON",manifest.c_str()) || !SetEnvironmentVariableW(L"XR_RUNTIME_JSON",manifest.c_str()))
+                throw std::runtime_error("Could not set the OpenXR runtime for this game process");
+        }
+        catch(const std::exception& error) {
+            log<<"OpenXR startup failed: "<<error.what()<<std::endl;
+            throw;
+        }
+    }
+}
 Drive::~Drive()=default;
 ID3D11Device* Drive::device() const{return impl->device.Get();}
 bool Drive::focused() const {return impl->state==XR_SESSION_STATE_FOCUSED;}

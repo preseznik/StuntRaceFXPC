@@ -6,9 +6,138 @@
 void verify_test_runtime();
 ID3D11Texture2D* test_hud_texture();
 void reset_test_runtime(bool);
+void hide_test_headset_once();
+void require_test_runtime_manifest();
 float test_refresh_request();
 namespace {
 void verify(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+void runtime_fallback() {
+    reset_test_runtime(false);
+    _wputenv_s(L"XR_RUNTIME_JSON",L"");
+    _wputenv_s(L"SRF_OPENXR_CANDIDATES",L"no-headset.json\nother-runtime.json");
+    hide_test_headset_once();
+    {
+        std::ostringstream log;
+        srf::vr::Drive drive(log);
+        verify(drive.device()!=nullptr && log.str().find("OpenXR runtime: Windows default")!=std::string::npos &&
+               log.str().find("OpenXR runtime manifest")==std::string::npos,"A briefly unavailable headset should keep the default runtime");
+    }
+    reset_test_runtime(false);
+    require_test_runtime_manifest();
+    {
+        std::ostringstream log;
+        srf::vr::Drive drive(log);
+        const auto report=log.str();
+        const auto unavailable=report.find("OpenXR runtime: Windows default");
+        const auto no_headset=report.find("OpenXR runtime manifest: no-headset.json");
+        const auto detected=report.find("OpenXR runtime manifest: other-runtime.json");
+        verify(drive.device()!=nullptr && unavailable<no_headset && no_headset<detected &&
+               detected<report.find("Headset Test headset"),"OpenXR did not continue to a runtime with a headset");
+    }
+    reset_test_runtime(false);
+    require_test_runtime_manifest();
+    _wputenv_s(L"XR_RUNTIME_JSON",L"no-headset.json");
+    std::ostringstream log;
+    bool failed=false;
+    try {srf::vr::Drive drive(log);}
+    catch(const std::runtime_error&) {failed=true;}
+    verify(failed && log.str().find("other-runtime.json")==std::string::npos,"OpenXR replaced the explicit override");
+    _wputenv_s(L"XR_RUNTIME_JSON",L"");
+    _wputenv_s(L"SRF_OPENXR_CANDIDATES",L"");
+    reset_test_runtime(false);
+}
+
+void headset_cameras(srf::vr::Drive& drive,const srf::World& world,const srf::Rom& rom,
+                     const srf::NativeRace& race,const srf::CourseScenery& scenery) {
+    game_xr=&drive;
+    for(auto look:{RaceLook::classic,RaceLook::n64,RaceLook::remastered}) {
+        race_camera={};race_camera.enabled=true;race_camera.view=RaceCamera::bonnet;
+        Renderer renderer(nullptr,drive.device(),0,RaceGraphics{look},race.course_id());
+        renderer.load_textures(srf::extract_vehicle_sprites(rom));
+        renderer.load_world(world,0);
+        const auto target=renderer.make_target(320,240);
+        std::vector<BYTE> previous;
+        for(auto view:{RaceCamera::bonnet,RaceCamera::isometric,RaceCamera::chase,RaceCamera::far_chase,RaceCamera::cockpit}) {
+            verify(race_camera.view==view,"C did not advance to the next VR camera");
+            window_proc(nullptr,WM_KEYDOWN,'C',1L<<30);
+            verify(race_camera.view==view,"Holding C repeatedly changed the VR camera");
+            const auto poses=vehicle_poses(rom,race.racers(),race.racers(),race.player_index(),1,!race_camera.mounted());
+            const auto& player=poses[race.player_index()];
+            headset_race_camera(renderer,player,player.heading,{},race.course_id());
+            renderer.load_race_world(world,poses,rom,race,scenery);
+            const float ipd=renderer.normalized_distance(2.88f);
+            renderer.render_eye(target,SceneEye{{-ipd,0,0}});
+            auto left=renderer.readback_bgra(target);
+            renderer.render_eye(target,SceneEye{{ipd,0,0}});
+            verify(left!=renderer.readback_bgra(target),"A VR camera lost stereo separation");
+            verify(left!=previous,"Two VR cameras produced the same view");
+            previous=std::move(left);
+            window_proc(nullptr,WM_KEYDOWN,'C',0);
+        }
+        verify(race_camera.view==RaceCamera::bonnet,"The VR camera cycle did not wrap");
+    }
+    game_xr=nullptr;race_camera={};
+    std::cout<<"Five stereo cameras selected by C in all three graphics styles\n";
+}
+
+void forest_sprite_layers(ID3D11Device* device,const srf::Rom& rom) {
+    constexpr auto course=srf::CourseId::kings_forest;
+    Renderer renderer(nullptr,device,0,RaceGraphics{},course);
+    const auto world=srf::extract_world(rom,srf::extract_course_scene(rom,course));
+    const std::array textures{srf::WorldSprite{0x9971,0,1,1,0,{0xff0000ff}},
+                              srf::WorldSprite{0x9973,0,1,1,0,{0xff00ff00}}};
+    renderer.load_textures(textures);
+    renderer.load_world(world,0);
+    const auto center=renderer.normalize_world({0,-4000,0});
+    controls.target_x=center[0];controls.target_y=center[1];controls.target_z=center[2];
+    controls.yaw=.3f;controls.pitch=0;controls.distance=renderer.normalized_distance(1400);
+    const auto target=renderer.make_target(320,240);
+    const float ipd=renderer.normalized_distance(2.88f);
+    std::array sprites{srf::ScenerySprite{1,{0,-4000,0},0x9971,600},srf::ScenerySprite{1,{0,-4000,0},0x9973,600}};
+    const auto capture=[&](float x) {
+        renderer.load_world(world,0,{},nullptr,{},{},{},{},sprites);
+        renderer.render_eye(target,SceneEye{{x,0,0}});
+        return renderer.readback_bgra(target);
+    };
+    for(float x:{-ipd,ipd}) {
+        const auto first=capture(x);
+        std::swap(sprites[0],sprites[1]);
+        const auto second=capture(x);
+        const auto p=(120*320+160)*4;
+        verify(first[p+1]>200 && first[p+2]<40 && second[p+1]>200 && second[p+2]<40,
+               "King's Forest crown and trunk fought over depth in a stereo eye");
+    }
+    std::cout<<"King's Forest crown wins the overlap in both eyes and both draw orders\n";
+}
+void forest_gantry_clearance(ID3D11Device* device,const srf::Rom& rom) {
+    constexpr auto course=srf::CourseId::kings_forest;
+    constexpr unsigned gantry=0xac9c;
+    const auto world=srf::extract_world(rom,srf::extract_course_scene(rom,course));
+    const auto placement=std::ranges::find(world.instances,gantry,&srf::WorldInstance::visual_descriptor);
+    auto reference=world;
+    const auto model=std::ranges::find(reference.models,gantry,&srf::WorldModel::descriptor_address);
+    verify(placement!=world.instances.end() && model!=reference.models.end(),"King's Forest gantry fixture missing");
+    for(auto& pose:model->frames)for(auto& vertex:pose)
+        if(std::abs(vertex.x)==1920)vertex.x=vertex.x<0?-1896:1896;
+
+    Renderer renderer(nullptr,device,0,RaceGraphics{},course);
+    renderer.set_course_colors(srf::generated::course_packages[static_cast<unsigned>(course)]);
+    renderer.load_world(world,0);
+    const auto center=renderer.normalize_world({float(placement->position.x),-280.f,float(placement->position.z)});
+    controls.target_x=center[0];controls.target_y=center[1];controls.target_z=center[2];
+    controls.yaw=0;controls.pitch=0;controls.distance=renderer.normalized_distance(2800);
+    const auto target=renderer.make_target(640,360);
+    const float ipd=renderer.normalized_distance(2.88f);
+    const auto capture=[&](const srf::World& geometry,float x) {
+        renderer.load_world(geometry,0);
+        renderer.render_eye(target,SceneEye{{x,0,0}});
+        return renderer.readback_bgra(target);
+    };
+    for(float x:{-ipd,ipd}) {
+        const auto actual=capture(world,x);
+        verify(actual==capture(reference,x),"Classic gantry legs did not clear the guardrails in a stereo eye");
+    }
+}
 void desktop_limits(){
     for(unsigned rate:{60,120}){
         DesktopFrameLimit limit(rate);
@@ -129,6 +258,7 @@ int wmain(int argc,wchar_t** argv){
         const auto out=argc>2?std::filesystem::path(argv[2]):std::filesystem::path();
         check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM");
         controls=Controls{};controls.world=controls.race=true;
+        runtime_fallback();
         refresh_settings();
         srf::vr::Drive drive(std::cout);Renderer renderer(nullptr,drive.device());
         const auto world=srf::extract_world(rom);renderer.load_textures(srf::extract_vehicle_sprites(rom));renderer.load_world(world,0);
@@ -181,6 +311,9 @@ int wmain(int argc,wchar_t** argv){
         }
         if(!out.empty())Renderer::write_png(out/"hud.png",hud,256,224);
         std::cout<<"Stereo, head motion, seated recenter, compositor HUD, tracking loss and shutdown passed\n";
+        headset_cameras(drive,world,rom,race,scenery);
+        forest_sprite_layers(drive.device(),rom);
+        forest_gantry_clearance(drive.device(),rom);
         desktop_upscaling(world,rom,race,scenery);
         std::cout<<"Remastered upscaling, resize and native-resolution dashboard passed\n";
         return 0;

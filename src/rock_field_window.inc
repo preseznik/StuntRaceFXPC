@@ -170,10 +170,12 @@ StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selecti
                     controls.yaw=-eye[4]*radians;controls.pitch=eye[3]*radians;controls.zoom=2;controls.distance=0;
                     facing=static_cast<std::uint8_t>(-eye[4]>>8);
                 }
-                auto pose=vehicle_pose(rom,player,player,true,1,facing);
+                auto pose=vehicle_pose(rom,player,player,true,1,facing,!game_xr || !race_camera.mounted() || !drive.drive_started());
                 if(drive.drive_started()) {
                     road.seat_vehicles(std::span(&pose,1),road.sample(drive.bridge_poses()));
-                    chase_camera(renderer,pose,lerp_angle(player.body.word(0x24),player.body.word(0x24),1),{},CourseId::easy_ride);
+                    const auto yaw=lerp_angle(player.body.word(0x24),player.body.word(0x24),1);
+                    if(game_xr)headset_race_camera(renderer,pose,yaw,{},CourseId::easy_ride);
+                    else chase_camera(renderer,pose,yaw,{},CourseId::easy_ride);
                 }
                 renderer.load_stunt_world(*world,pose,rom,session);
                 if(wet)renderer.load_spray(spray,float(drive.phase()));

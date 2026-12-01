@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -22,6 +23,8 @@ ComPtr<ID3D11Device> gpu;
 int chain_count{},events{},frame{-2},submissions{},recenter_count{};
 bool waited{},begun{},session_running{};
 bool advertises_refresh{},refresh_enabled{};
+bool missing_headset{};
+bool select_runtime_by_manifest{};
 float requested_rate{};
 constexpr XrPosef identity{{0,0,0,1},{0,0,0}};
 template<class T> XrResult one(T value,uint32_t capacity,uint32_t* count,T* out){
@@ -56,13 +59,22 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char
     return XR_SUCCESS;
 }
 XRAPI_ATTR XrResult XRAPI_CALL xrCreateInstance(const XrInstanceCreateInfo* info,XrInstance* out){
+    if(select_runtime_by_manifest && !GetEnvironmentVariableW(L"XR_RUNTIME_JSON",nullptr,0))return XR_ERROR_RUNTIME_UNAVAILABLE;
     ensure(!strcmp(info->enabledExtensionNames[0],XR_KHR_D3D11_ENABLE_EXTENSION_NAME));
     refresh_enabled=info->enabledExtensionCount==2;
     if(refresh_enabled)ensure(advertises_refresh && !strcmp(info->enabledExtensionNames[1],XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME));
     *out=reinterpret_cast<XrInstance>(1);return XR_SUCCESS;
 }
 XRAPI_ATTR XrResult XRAPI_CALL xrGetInstanceProperties(XrInstance,XrInstanceProperties* p){strcpy(p->runtimeName,"Windowless test runtime");return XR_SUCCESS;}
-XRAPI_ATTR XrResult XRAPI_CALL xrGetSystem(XrInstance,const XrSystemGetInfo*,XrSystemId* p){*p=1;return XR_SUCCESS;}
+XRAPI_ATTR XrResult XRAPI_CALL xrGetSystem(XrInstance,const XrSystemGetInfo*,XrSystemId* p){
+    if(select_runtime_by_manifest) {
+        wchar_t manifest[64]{};
+        GetEnvironmentVariableW(L"XR_RUNTIME_JSON",manifest,64);
+        if(std::wcscmp(manifest,L"other-runtime.json"))return XR_ERROR_FORM_FACTOR_UNSUPPORTED;
+    }
+    if(std::exchange(missing_headset,false))return XR_ERROR_FORM_FACTOR_UNAVAILABLE;
+    *p=1;return XR_SUCCESS;
+}
 XRAPI_ATTR XrResult XRAPI_CALL xrGetSystemProperties(XrInstance,XrSystemId,XrSystemProperties* p){strcpy(p->systemName,"Test headset");return XR_SUCCESS;}
 XRAPI_ATTR XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance,const char* name,PFN_xrVoidFunction* p){
     if(!strcmp(name,"xrGetD3D11GraphicsRequirementsKHR"))*p=reinterpret_cast<PFN_xrVoidFunction>(requirements);
@@ -163,6 +175,8 @@ void verify_test_runtime(){ensure(!session_running && submissions==6 && recenter
 ID3D11Texture2D* test_hud_texture(){return chains[2].color.Get();}
 void reset_test_runtime(bool refresh){
     ensure(!session_running && !gpu);chains={};chain_count=events=submissions=recenter_count=0;frame=-2;
-    waited=begun=refresh_enabled=false;requested_rate=0;advertises_refresh=refresh;
+    waited=begun=refresh_enabled=missing_headset=select_runtime_by_manifest=false;requested_rate=0;advertises_refresh=refresh;
 }
 float test_refresh_request(){return requested_rate;}
+void hide_test_headset_once(){missing_headset=true;}
+void require_test_runtime_manifest(){select_runtime_by_manifest=true;}
