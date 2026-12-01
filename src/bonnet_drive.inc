@@ -69,6 +69,7 @@ void run_bonnet_drive(HWND window,srf::vr::Drive& drive,Renderer& renderer,const
         return !finished && !game_closing && !controls.back && IsWindow(window)!=FALSE;
     },[&](int64_t predicted,bool focused){
         const auto pad=gamepad?gamepad->poll(focused):srf::GamepadInput{};
+        cycle_race_camera(pad.cycle_camera);
         if(controls.paused && pad.restart){controls.back=true;return srf::vr::Display{};}
         if(pad.pause)controls.paused=!controls.paused;
         if(pad.disconnected)controls.paused=true;

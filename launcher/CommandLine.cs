@@ -814,13 +814,18 @@ internal static class CommandLine
     {
         var file = ControllerProfile.FilePath(Path.Combine(directory, "controller settings č"));
         var defaults = ControllerProfile.Load(file);
-        check(defaults["accelerate"] == "south" && defaults["drift"] == "rightshoulder" && defaults["deadzone"] == "8000" && defaults["steering_mode"] == "digital" && !File.Exists(file),
+        check(defaults["accelerate"] == "south" && defaults["drift"] == "rightshoulder" && defaults["camera_cycle"] == "north" &&
+            defaults["deadzone"] == "8000" && defaults["steering_mode"] == "digital" && !File.Exists(file),
             "Missing controller profile uses defaults without creating a file");
         var profile = ControllerProfile.Parse("# comment\r\n; comment\r\n accelerate = A \r\nboost=none\nsteering_axis=RIGHTX\ndeadzone=1234\ntrigger_threshold=5678\n");
         check(profile["accelerate"] == "south" && profile["boost"] == "none" && profile["steering_axis"] == "rightx" && profile["brake"] == "east" && profile["steering_mode"] == "digital",
             "Controller aliases, comments, remapping and partial defaults round-trip");
         profile.Set("steering_mode", "ANALOG");
         profile.Set("drift", "leftshoulder");
+        profile.Set("camera_cycle", "leftstick");
+        check(ControllerProfile.Parse("accelerate=Y")["camera_cycle"] == "none" &&
+            ControllerProfile.Parse("accelerate=Y\n# camera_cycle=leftstick")["camera_cycle"] == "leftstick",
+            "Legacy Xbox Y overrides are preserved and the camera button can be remapped");
         check(ControllerProfile.Parse("# handbrake=leftshoulder")["drift"] == "leftshoulder" &&
               ControllerProfile.Parse("# drift=none")["drift"] == "none", "Saved and renamed Drift bindings load");
         profile.Save(file);

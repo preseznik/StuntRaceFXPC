@@ -197,6 +197,11 @@ struct RemasteredCamera {
 unsigned desktop_fps=0;
 srf::vr::Drive* game_xr=nullptr;
 bool game_closing=false;
+void cycle_race_camera(bool requested) {
+    if(!requested || (!game_xr && !race_camera.enabled))return;
+    race_camera.view=static_cast<RaceCamera>((static_cast<int>(race_camera.view)+1)%static_cast<int>(RaceCamera::count));
+    race_camera.center();
+}
 #ifdef SRF_NAVIGATION_TEST
 // Only the navigation test executable can advance on the private, non-input desktop.
 bool private_test_desktop() {
@@ -254,10 +259,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARAM data)
         if(controls.race) {
             if(key=='H' && !(data&(1L<<30)))race_hud_visible=!race_hud_visible;
             if(key==VK_F2 && !(data&(1L<<30))) controls.recenter=true;
-            if(key=='C' && (game_xr || race_camera.enabled) && !(data&(1L<<30))) {
-                race_camera.view=static_cast<RaceCamera>((static_cast<int>(race_camera.view)+1)%static_cast<int>(RaceCamera::count));
-                race_camera.center();
-            }
+            cycle_race_camera(key=='C' && !(data&(1L<<30)));
             if(key=='R' && !(data&(1L<<30))) controls.restart=true;
             if(key=='P' && !(data&(1L<<30))) controls.paused=!controls.paused;
             if(key==VK_TAB && !(data&(1L<<30))) controls.wire=!controls.wire;
@@ -5020,7 +5022,7 @@ int wmain(int argc,wchar_t** argv) {
             try {audio=std::make_unique<srf::AudioDevice>(srf::extract_course_audio(*race_rom,course));
                 audio->update({},false,false,true,false);}
             catch(const std::exception& e){xr_log<<"Audio: "<<e.what()<<std::endl;audio.reset();}
-            const auto companion=CreateWindowW(L"STATIC",L"Race running in the headset.  C: camera    R: restart    F2: recenter    Esc: course selection",
+            const auto companion=CreateWindowW(L"STATIC",L"Race running in the headset.  Xbox Y / C: camera    R: restart    F2: recenter    Esc: course selection",
                 WS_CHILD|WS_VISIBLE,12,12,600,60,window,nullptr,GetModuleHandleW(nullptr),nullptr);
             run_bonnet_drive(window,*xr_session,renderer,*race_rom,*race,*scenery,*environment,world,previous,road,rival_travel,look,native_vr_motion,spray?&*spray:nullptr,drift_trails?&*drift_trails:nullptr,controller_path,
                 *grid_art,grid_pixels,audio,step_race,[&]{
@@ -5193,6 +5195,7 @@ int wmain(int argc,wchar_t** argv) {
                 if(race) {
                     const bool focused=game_focused(window);
                     const auto pad=gamepad?gamepad->poll(focused,race_camera.look):srf::GamepadInput{};
+                    cycle_race_camera(pad.cycle_camera);
                     if(race_camera.look) {
                         race_camera.rotate(pad.look_x*elapsed*2.3f,pad.look_y*elapsed*1.7f);
                         if(controls.recenter || pad.recenter) {

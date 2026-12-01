@@ -81,6 +81,7 @@ StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selecti
         const bool focused=game_focused(window);
         const bool racing=page==StuntPage::drive;
         const auto input=racing?combine_player_input(keyboard_control(window),pad?pad->poll(focused,race_camera.look):GamepadInput{}):GamepadInput{};
+        cycle_race_camera(input.cycle_camera);
         const auto held=keys.held()|(!racing && pad?pad->poll_frontend(focused):0);
         if(focused && racing) {
             if(paused && input.restart)return StuntExit::course;

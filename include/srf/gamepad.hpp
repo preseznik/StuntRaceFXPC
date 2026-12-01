@@ -9,7 +9,7 @@
 namespace srf {
 struct GamepadInput {
     std::uint16_t requested=0;
-    bool pause=false,restart=false,disconnected=false,recenter=false;
+    bool pause=false,restart=false,disconnected=false,recenter=false,cycle_camera=false;
     // Present only for an armed proportional stick: -32767 left, +32767 right.
     std::optional<std::int16_t> steering_q15;
     float look_x=0,look_y=0;

@@ -83,6 +83,7 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
         std::array<GamepadInput,2> input{};
         for(unsigned i=0;i<race.count();++i)
             input[i]=combine_player_input(local_keyboard(keys,i!=0),pads[i]?pads[i]->poll(focused,!i && race_camera.look):GamepadInput{});
+        cycle_race_camera(input[0].cycle_camera);
         if(paused && (input[0].restart || input[1].restart))return;
         if((keys.key('R') && !last_r) || input[0].restart || input[1].restart)reset();
         if((keys.key('P') && !last_p) || input[0].pause || input[1].pause)paused=!paused;

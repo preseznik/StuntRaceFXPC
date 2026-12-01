@@ -1,7 +1,7 @@
 Stunt Race FX PC — Build 145
 
 - Automatic VR startup now tries another installed OpenXR runtime if the Windows default cannot start or find your headset. SteamVR is also detected in secondary Steam libraries.
-- Press C with the game’s companion window focused to cycle camera views in Classic, N64 Mode, and Remastered VR.
+- Cycle camera views in Classic, N64 Mode, and Remastered VR with Xbox controller Y or keyboard C. For keyboard input, focus the game’s companion window.
 - Fixed flicker at the King’s Forest gantry bases in Classic and where tree trunks and crowns overlap with high-detail roadside scenery off.
 
 After updating, choose Rebuild game to apply the VR fixes.

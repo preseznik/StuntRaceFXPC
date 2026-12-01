@@ -264,6 +264,13 @@ int wmain(int argc,wchar_t** argv) {
             require(!input.poll(true).restart,"Held restart must not repeat");
             pad.neutral();input.poll(true);pad.button(SDL_GAMEPAD_BUTTON_RIGHT_STICK,true);
             require(input.poll(true).recenter && !input.poll(true).recenter,"VR recenter fires once per click");
+            pad.neutral();input.poll(true);
+            pad.button(SDL_GAMEPAD_BUTTON_SOUTH,true);
+            pad.button(SDL_GAMEPAD_BUTTON_NORTH,true);
+            const auto camera=input.poll(true);
+            require(camera.cycle_camera && camera.requested==0x10,"Xbox Y cycles the camera while accelerating");
+            require(!input.poll(true).cycle_camera,"Held camera button must not repeat");
+            require(!input.poll(false).cycle_camera && !input.poll(true).cycle_camera,"Held camera button must not fire on focus return");
             pad.button(SDL_GAMEPAD_BUTTON_SOUTH,true);require(input.poll(false).requested==0,"Unfocused input must be zero");
             require(input.poll(true).requested==0 && !input.poll(true).restart,"Held inputs after focus must remain disarmed");
             pad.neutral();input.poll(true);pad.button(SDL_GAMEPAD_BUTTON_SOUTH,true);require(input.poll(true).requested==0x10,"Neutral rearm");
@@ -279,13 +286,21 @@ int wmain(int argc,wchar_t** argv) {
         {std::ofstream file(config);file<<"# remap\naccelerate=NORTH\nbrake=south\nboost=east\n# drift=leftshoulder\naccelerate_axis=none\nbrake_axis=none\nsteering_axis=rightx\ndeadzone=12000\n";}
         {
             srf::Gamepad input(config);VirtualPad pad;input.poll(true);
-            pad.button(SDL_GAMEPAD_BUTTON_NORTH,true);require(input.poll(true).requested==0x10,"Remapped north acceleration");
+            pad.button(SDL_GAMEPAD_BUTTON_NORTH,true);const auto north=input.poll(true);
+            require(north.requested==0x10 && !north.cycle_camera,"Legacy north acceleration must not cycle the camera");
             pad.neutral();pad.button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,true);
             require(input.poll(true).requested==srf::drift_button,"Remapped drift");
             pad.neutral();pad.button(SDL_GAMEPAD_BUTTON_SOUTH,true);require(input.poll(true).requested==0x40,"Remapped south brake");
             pad.neutral();pad.axis(SDL_GAMEPAD_AXIS_LEFTX,32767);require(input.poll(true).requested==0,"Disabled old steering axis");
             pad.axis(SDL_GAMEPAD_AXIS_RIGHTX,12000);require(input.poll(true).requested==2,"Remapped steering axis and threshold");
             require(input.poll(true,true).look_x==0,"Remapped steering axis must not rotate camera");
+        }
+        {std::ofstream file(config);file<<"# camera_cycle=leftshoulder\n";}
+        {
+            srf::Gamepad input(config);VirtualPad pad;input.poll(true);
+            pad.button(SDL_GAMEPAD_BUTTON_NORTH,true);require(!input.poll(true).cycle_camera,"Explicit remap replaces Xbox Y");
+            pad.neutral();input.poll(true);pad.button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,true);
+            require(input.poll(true).cycle_camera && !input.poll(true).cycle_camera,"Remapped camera cycles once");
         }
         {std::ofstream file(config);file<<"steering_mode=ANALOG\n";}
         {

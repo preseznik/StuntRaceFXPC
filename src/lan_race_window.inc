@@ -281,6 +281,7 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
         GamepadInput input{};
         if(host) {
             input=combine_player_input(focused?local_keyboard(keys,false):0,pad?pad->poll(focused,race_camera.look):GamepadInput{});
+            cycle_race_camera(input.cycle_camera);
             drift.sample(input.requested,focused && tick>=countdown && physics==DrivingPhysics::enhanced);
         }
         if(!sent && (!host || now>=next) && (!pace_discovery || now-last_step>=std::chrono::milliseconds(32)) &&

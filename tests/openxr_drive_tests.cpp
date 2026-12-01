@@ -2,6 +2,7 @@
 #include "../src/preview.cpp"
 #undef wmain
 #include <tuple>
+#include <SDL3/SDL_gamepad.h>
 
 void verify_test_runtime();
 ID3D11Texture2D* test_hud_texture();
@@ -49,6 +50,25 @@ void runtime_fallback() {
 
 void headset_cameras(srf::vr::Drive& drive,const srf::World& world,const srf::Rom& rom,
                      const srf::NativeRace& race,const srf::CourseScenery& scenery) {
+    constexpr int test_player=7;
+    srf::Gamepad input({},test_player);
+    SDL_VirtualJoystickDesc descriptor{};
+    SDL_INIT_INTERFACE(&descriptor);
+    descriptor.type=SDL_JOYSTICK_TYPE_GAMEPAD;
+    descriptor.naxes=SDL_GAMEPAD_AXIS_COUNT;descriptor.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;
+    descriptor.axis_mask=(1u<<SDL_GAMEPAD_AXIS_COUNT)-1;
+    descriptor.button_mask=(1u<<SDL_GAMEPAD_BUTTON_COUNT)-1;
+    struct VirtualPad {
+        SDL_JoystickID id;
+        ~VirtualPad(){if(id)SDL_DetachVirtualJoystick(id);}
+    } virtual_pad{SDL_AttachVirtualJoystick(&descriptor)};
+    verify(virtual_pad.id!=0,"Could not attach a virtual Xbox-style gamepad");
+    const std::unique_ptr<SDL_Joystick,decltype(&SDL_CloseJoystick)> joystick(SDL_OpenJoystick(virtual_pad.id),SDL_CloseJoystick);
+    verify(joystick && SDL_SetJoystickPlayerIndex(joystick.get(),test_player),"Could not select the VR test gamepad");
+    for(auto trigger:{SDL_GAMEPAD_AXIS_LEFT_TRIGGER,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER})
+        verify(SDL_SetJoystickVirtualAxis(joystick.get(),trigger,-32768),"Could not neutralize the test trigger");
+    input.poll(true);
+
     game_xr=&drive;
     for(auto look:{RaceLook::classic,RaceLook::n64,RaceLook::remastered}) {
         race_camera={};race_camera.enabled=true;race_camera.view=RaceCamera::bonnet;
@@ -58,7 +78,7 @@ void headset_cameras(srf::vr::Drive& drive,const srf::World& world,const srf::Ro
         const auto target=renderer.make_target(320,240);
         std::vector<BYTE> previous;
         for(auto view:{RaceCamera::bonnet,RaceCamera::isometric,RaceCamera::chase,RaceCamera::far_chase,RaceCamera::cockpit}) {
-            verify(race_camera.view==view,"C did not advance to the next VR camera");
+            verify(race_camera.view==view,"The controller did not advance to the next VR camera");
             window_proc(nullptr,WM_KEYDOWN,'C',1L<<30);
             verify(race_camera.view==view,"Holding C repeatedly changed the VR camera");
             const auto poses=vehicle_poses(rom,race.racers(),race.racers(),race.player_index(),1,!race_camera.mounted());
@@ -72,12 +92,20 @@ void headset_cameras(srf::vr::Drive& drive,const srf::World& world,const srf::Ro
             verify(left!=renderer.readback_bgra(target),"A VR camera lost stereo separation");
             verify(left!=previous,"Two VR cameras produced the same view");
             previous=std::move(left);
-            window_proc(nullptr,WM_KEYDOWN,'C',0);
+            verify(SDL_SetJoystickVirtualButton(joystick.get(),SDL_GAMEPAD_BUTTON_NORTH,true),"Could not press Xbox Y");
+            cycle_race_camera(input.poll(true).cycle_camera);
+            const auto next=race_camera.view;
+            cycle_race_camera(input.poll(true).cycle_camera);
+            verify(next!=view && race_camera.view==next,"A press of Xbox Y must cycle exactly once");
+            verify(SDL_SetJoystickVirtualButton(joystick.get(),SDL_GAMEPAD_BUTTON_NORTH,false),"Could not release Xbox Y");
+            input.poll(true);
         }
         verify(race_camera.view==RaceCamera::bonnet,"The VR camera cycle did not wrap");
+        window_proc(nullptr,WM_KEYDOWN,'C',0);
+        verify(race_camera.view==RaceCamera::isometric,"Keyboard C no longer cycles the VR camera");
     }
     game_xr=nullptr;race_camera={};
-    std::cout<<"Five stereo cameras selected by C in all three graphics styles\n";
+    std::cout<<"Five stereo cameras selected by Xbox Y in all three graphics styles; keyboard C also cycles\n";
 }
 
 void forest_sprite_layers(ID3D11Device* device,const srf::Rom& rom) {
