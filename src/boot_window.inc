@@ -27,7 +27,7 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
                     std::unique_ptr<srf::AudioDevice>& audio,
                     RemasteredCamera& driving_camera,const std::filesystem::path& score_directory,
                     std::array<std::vector<srf::StuntRecord>,srf::playable_stunt_courses.size()>& records,
-                    const StuntReplay& replay,const std::optional<srf::Championship>& checkpoint) {
+                    const StuntReplay& replay,const std::optional<srf::Championship>& checkpoint,bool custom_content) {
     BootWindowInput keys;
     GameScreen scope(host,L"Stunt Race FX",stunt_window_proc,&keys);
     auto& renderer=*host.presenter;
@@ -202,7 +202,7 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
                         const auto mode=menu.frame().mode;
                         audio.reset();
                         race_camera=driving_camera;
-                        local_course_board(host,rom,mode==2,selection.car,controller);
+                        local_course_board(host,rom,mode==2,selection.car,controller,pad.get(),custom_content);
                         driving_camera=race_camera;race_camera={};
                         if(mode==3)menu=srf::BootMenu(selection.car,selection.initials,srf::BootMenuEntry::title,mode);
                         else menu.resume_car(mode);

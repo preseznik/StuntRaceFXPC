@@ -1,0 +1,10 @@
+Stunt Race FX PC — Build 147
+
+- Battle Trax now supports two to four local players on one screen. Join with controller A or Start, or use W and Up for the two keyboard setups.
+- Race on all twelve Speed Trax circuits and the four original Battle tracks. Enable Custom content for Ember Mesa, Kasumi Inner Loop and Lunar Outpost.
+- P1 confirms the track before the 20-second countdown starts. P1 can reopen track selection to pause the timer. The race starts early if everyone is ready.
+- The 4WD keeps its original blue body in Classic, N64 Mode and Remastered. The orange Rally Truck is a separate vehicle under Custom content.
+- Wheels now line up with the car on the starting grid and after a restart.
+- The launcher shows rebuild progress across Play, Multiplayer and Settings.
+
+After updating, choose Rebuild game. For LAN races with Custom content, update the launcher and rebuild on each PC.

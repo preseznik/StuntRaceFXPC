@@ -41,6 +41,7 @@ internal partial class GridWindow
         TopNavHeight.Height = new GridLength(atlas ? 52 : 0);
         BottomNavHeight.Height = new GridLength(!desk && !atlas ? 54 : 0);
         Grid.SetRow(NavBar, desk ? 2 : atlas ? 1 : 4);
+        Grid.SetRow(BuildProgressFooter, desk || atlas ? 5 : 4);
         Grid.SetColumnSpan(NavBar, desk ? 1 : 2);
         Grid.SetRowSpan(NavBar, desk ? 2 : 1);
         NavBar.BorderThickness = desk ? new Thickness(0, 0, 1, 0) : atlas ? new Thickness(0, 0, 0, 1) : new Thickness(0, 1, 0, 0);

@@ -7,8 +7,10 @@ struct Face { std::array<Vec,4> corners; Vec color; SurfaceFinish finish=Surface
 using Mesh = std::vector<Face>;
 constexpr unsigned f_type_player_shell=0xa200, f_type_rival_shell=0xa7e8;
 constexpr unsigned coupe_player_shell=0xa2a8, coupe_rival_shell=0xa804;
+constexpr unsigned four_wd_player_shell=0xa28c;
 bool original_player_shell(unsigned descriptor) {
-    return descriptor==srf::lunar_rover_shell || descriptor==srf::cargo_shell || descriptor==srf::kestrel_shell || descriptor==coupe_player_shell || descriptor==f_type_player_shell;
+    return descriptor==srf::lunar_rover_shell || descriptor==srf::cargo_shell || descriptor==srf::kestrel_shell ||
+           descriptor==coupe_player_shell || descriptor==f_type_player_shell || descriptor==four_wd_player_shell;
 }
 constexpr float tire_image_radius=.43f; // Visible tread inside the original square tire sprite.
 constexpr float rover_tire_radius=50.f;
@@ -289,10 +291,12 @@ Mesh single_seat_dash() {
     return mesh;
 }
 
-Mesh rally_cockpit(bool coupe=false) {
-    Mesh mesh=coupe?Mesh{}:rally_hood();
+Mesh rally_cockpit(bool coupe=false,bool stock_4wd=false) {
+    Mesh mesh=coupe || stock_4wd?Mesh{}:rally_hood();
     const Vec charcoal{.13f,.16f,.18f},vinyl{.28f,.32f,.32f};
     auto quad=[&](Vec a,Vec b,Vec c,Vec d,Vec color){mesh.push_back({{a,b,c,d},color});};
+    if(stock_4wd)
+        quad({-68,-68,80},{68,-68,80},{73,-48,70},{-73,-48,70},vinyl);
     quad({-73,-48,70},{73,-48,70},{70,-60,44},{-70,-60,44},vinyl);
     quad({-70,-60,44},{70,-60,44},{73,-10,36},{-73,-10,36},vinyl);
     quad({-73,-10,36},{73,-10,36},{73,19,-85},{-73,19,-85},charcoal);
@@ -356,12 +360,14 @@ void draw_car(std::vector<GpuVertex>& triangles,const RenderVehicle& car,bool n6
         static const Mesh dash=single_seat_dash();
         draw(dash,car.position,1,car.orientation);
     } else if(interior && car.descriptor!=srf::lunar_rover_shell) {
-        static const Mesh cockpit=rally_cockpit(),coupe_cockpit=rally_cockpit(true);
-        draw((car.descriptor==coupe_player_shell || car.descriptor==srf::kestrel_shell)?coupe_cockpit:cockpit,car.position,1,car.orientation);
+        static const Mesh cockpit=rally_cockpit(),coupe_cockpit=rally_cockpit(true),four_wd_cockpit=rally_cockpit(false,true);
+        const auto& cabin=car.descriptor==four_wd_player_shell?four_wd_cockpit:
+            (car.descriptor==coupe_player_shell || car.descriptor==srf::kestrel_shell)?coupe_cockpit:cockpit;
+        draw(cabin,car.position,1,car.orientation);
         return;
     }
-    const bool rally_player=car.remote_rally_truck || (car.player && !original_player_shell(car.descriptor));
-    if(rally_player) {
+    const bool rally_truck=car.descriptor==srf::rally_truck_shell;
+    if(rally_truck) {
         draw(body,car.position,1,car.orientation);
         if(!n64_lighting) {
             static const Mesh hood=rally_hood();
@@ -407,7 +413,7 @@ void draw_car(std::vector<GpuVertex>& triangles,const RenderVehicle& car,bool n6
             continue;
         }
         if(lateral>0)for(unsigned a=0;a<3;++a)mounting[a]=-mounting[a];
-        draw(rally_player?fender:axle,sprite.position,rover?radius*.58f:radius,mounting);
+        draw(rally_truck?fender:axle,sprite.position,rover?radius*.58f:radius,mounting);
     }
 }
 } // namespace n64

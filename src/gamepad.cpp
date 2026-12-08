@@ -90,7 +90,9 @@ struct Gamepad::Impl {
     std::uint16_t frontend_released{};
     std::string name,error;
     const std::optional<unsigned> player;
-    Impl(const std::filesystem::path& config,std::optional<unsigned> index):bindings(read_bindings(config)),player(index) {
+    const SDL_JoystickID device;
+    Impl(const std::filesystem::path& config,std::optional<unsigned> index,SDL_JoystickID id)
+        :bindings(read_bindings(config)),player(index),device(id) {
         // The game owns a Win32 window, not an SDL window. Poll SDL ourselves
         // and gate every result using the actual Win32 foreground state.
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
@@ -99,7 +101,7 @@ struct Gamepad::Impl {
         SDL_SetJoystickEventsEnabled(false);
     }
     ~Impl() {if(pad)SDL_CloseGamepad(pad);SDL_QuitSubSystem(SDL_INIT_GAMEPAD);}
-    bool refresh() {
+    bool refresh(SDL_JoystickID excluded=0) {
         SDL_UpdateGamepads();
         const bool disconnected=pad && !SDL_GamepadConnected(pad);
         if(disconnected) {
@@ -112,12 +114,14 @@ struct Gamepad::Impl {
             int count=0;auto* ids=SDL_GetGamepads(&count);
             if(!ids)error=SDL_GetError();
             for(int i=0;ids && i<count && !pad;++i){
+                if(ids[i]==excluded || (device && ids[i]!=device))continue;
                 if(player && SDL_GetGamepadPlayerIndexForID(ids[i])!=int(*player))continue;
                 pad=SDL_OpenGamepad(ids[i]);
                 if(!pad)error=SDL_GetError();
             }
-            if(player && !pad){
+            if(player && !device && !pad){
                 for(int i=0;ids && i<count && !pad;++i){
+                    if(ids[i]==excluded)continue;
                     if(SDL_GetGamepadPlayerIndexForID(ids[i])>=0)continue;
                     pad=SDL_OpenGamepad(ids[i]);
                     if(pad && !SDL_SetGamepadPlayerIndex(pad,int(*player))){SDL_CloseGamepad(pad);pad=nullptr;}
@@ -128,9 +132,9 @@ struct Gamepad::Impl {
         }
         return disconnected;
     }
-    GamepadInput poll(bool focused,bool camera_look) {
+    GamepadInput poll(bool focused,bool camera_look,SDL_JoystickID excluded) {
         GamepadInput result;
-        result.disconnected=refresh();
+        result.disconnected=refresh(excluded);
         if(!pad)return result;
         const auto button=[&](std::size_t i) {return bindings.buttons[i]!=SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(pad,bindings.buttons[i]);};
         const auto axis=[&](std::size_t i) {return bindings.axes[i]==SDL_GAMEPAD_AXIS_INVALID?0:int(SDL_GetGamepadAxis(pad,bindings.axes[i]));};
@@ -175,9 +179,28 @@ struct Gamepad::Impl {
         return result;
     }
 };
-Gamepad::Gamepad(const std::filesystem::path& config,std::optional<unsigned> player):impl_(std::make_unique<Impl>(config,player)) {}
+Gamepad::Gamepad(const std::filesystem::path& config,std::optional<unsigned> player,std::uint32_t device)
+    :impl_(std::make_unique<Impl>(config,player,device)) {}
 Gamepad::~Gamepad()=default;
-GamepadInput Gamepad::poll(bool focused,bool camera_look) {return impl_->poll(focused,camera_look);}
+GamepadInput Gamepad::poll(bool focused,bool camera_look,const Gamepad* other_player) {
+    auto* other=other_player?other_player->impl_->pad:nullptr;
+    return impl_->poll(focused,camera_look,other?SDL_GetGamepadID(other):0);
+}
+unsigned Gamepad::connected_count() const {
+    SDL_UpdateGamepads();
+    int count=0;
+    SDL_free(SDL_GetGamepads(&count));
+    return static_cast<unsigned>(count);
+}
+std::vector<std::uint32_t> Gamepad::connected_devices() const {
+    SDL_UpdateGamepads();
+    int count=0;
+    auto* ids=SDL_GetGamepads(&count);
+    std::vector<std::uint32_t> result;
+    if(ids)result.assign(ids,ids+count);
+    SDL_free(ids);
+    return result;
+}
 std::uint16_t Gamepad::poll_frontend(bool focused) {
     impl_->refresh();
     if(!impl_->pad || !focused) {impl_->frontend_released=0;return 0;}

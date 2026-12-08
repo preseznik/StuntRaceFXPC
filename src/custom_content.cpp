@@ -545,6 +545,9 @@ void configure_custom_car(PlayerCar car,Vehicle& vehicle,VehicleTuning& tuning) 
                 torque=std::uint8_t(std::min(127u,(unsigned(torque)*eighths+4)/8));
         }
         break;
+    case PlayerCar::rally_truck:
+        vehicle.custom_shell=rally_truck_shell;
+        break;
     default: break;
     }
 }

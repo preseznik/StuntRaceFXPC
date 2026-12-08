@@ -40,9 +40,10 @@ internal sealed partial class MainForm
 
     private void BuildShell()
     {
-        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
         shell.ColumnStyles.Add(new(SizeType.Percent,100));
         shell.RowStyles.Add(new(SizeType.AutoSize)); shell.RowStyles.Add(new(SizeType.Percent,100));
+        shell.RowStyles.Add(new(SizeType.AutoSize));
         var bar = new TableLayoutPanel { ColumnCount = 3, Dock = DockStyle.Top, AutoSize = true,
             Padding = new Padding(18,8,18,8), Margin = Padding.Empty, Tag = SurfaceRole.Card };
         bar.ColumnStyles.Add(new(SizeType.Percent,100)); bar.ColumnStyles.Add(new(SizeType.AutoSize)); bar.ColumnStyles.Add(new(SizeType.AutoSize));
@@ -54,7 +55,9 @@ internal sealed partial class MainForm
         themePicker.SelectedIndexChanged += (_,_) => { if (themePicker.SelectedIndex >= 0 && (int)look != themePicker.SelectedIndex) ApplyLook((LauncherLook)themePicker.SelectedIndex); };
         bar.Controls.AddRange([brand,themeLabel,themePicker]);
         settingsTabs.SizeChanged += (_,_) => ArrangeSettings();
-        shell.Controls.AddRange([bar,tabs]); Controls.Add(shell);
+        progressFooter.MinimumSize = new Size(310, 0);
+        progressFooter.Controls.AddRange([progressLabel, progress]);
+        shell.Controls.AddRange([bar,tabs,progressFooter]); Controls.Add(shell);
         changeSetup.Name = "ChangeSetup";
         changeSetup.Click += (_,_) => { gridEditing = !gridEditing; ArrangePlay(); if (gridEditing) setupScroll.SelectNextControl(null,true,true,true,false); };
         atlas.SelectedIndexChanged += (_,_) => {

@@ -126,13 +126,25 @@ int wmain(int argc,wchar_t** argv) {
         require(SDL_InitSubSystem(SDL_INIT_GAMEPAD),"Initialize SDL gamepad");
         {
             VirtualPad first,second;
-            srf::Gamepad p1({},0),p2({},1);
-            first.neutral();second.neutral();p1.poll(true);p2.poll(true);
+            require(SDL_SetJoystickPlayerIndex(first.joystick,2) && SDL_SetJoystickPlayerIndex(second.joystick,3),
+                    "Give the controllers non-default SDL player indices");
+            srf::Gamepad p1,p2;
+            const auto one=[&]{return p1.poll(true,false,&p2);};
+            const auto two=[&]{return p2.poll(true,false,&p1);};
+            require(p1.connected_count()==2,"Battle Trax must detect both controllers");
+            one();two();
             second.axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,32767);
-            require(!p1.poll(true).requested && p2.poll(true).requested,"Second controller must drive only P2");
+            require(one().requested==0 && two().requested==0x10,"Second controller must drive only P2");
+            second.neutral();
+            first.button(SDL_GAMEPAD_BUTTON_DPAD_LEFT,true);
+            require(one().requested==1 && two().requested==0,"First controller must drive only P1");
+            second.axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,32767);
             first.detach();
-            require(p1.poll(true).disconnected && !p1.poll(true).requested && p2.poll(true).requested,
+            require(one().disconnected && one().requested==0 && two().requested==0x10,
                     "Unplugging P1 must not transfer the P2 controller");
+            VirtualPad replacement;
+            one();replacement.button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT,true);
+            require(one().requested==2 && two().requested==0x10,"Reconnecting P1 must preserve both controller assignments");
         }
         {
             srf::Gamepad input;require(input.poll(true).requested==0,"No controller input");

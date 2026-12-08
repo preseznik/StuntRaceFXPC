@@ -6,6 +6,7 @@ namespace srf {
 inline constexpr std::uint16_t kestrel_shell=0x7000, mesa_land=0x7001, mesa_road=0x7002, mesa_wheel=0x7003, cargo_shell=0x7004, city_land=0x7005, city_road=0x7006;
 inline constexpr std::uint16_t lunar_land=0x7007, lunar_road=0x7008, lunar_module=0x7009, lunar_rocket=0x700a;
 inline constexpr std::uint16_t lunar_rover_shell=0x700b, lunar_start_lights=0x700c;
+inline constexpr std::uint16_t rally_truck_shell=0x700d; // Procedural mesh built by the renderer.
 inline constexpr std::uint8_t lunar_sign_white=29, lunar_sign_amber=30, lunar_sign_teal=31;
 inline constexpr std::uint8_t lunar_light_red=32, lunar_light_green=33;
 inline constexpr Vertex lunar_rocket_berth{-21250,-405,5100};

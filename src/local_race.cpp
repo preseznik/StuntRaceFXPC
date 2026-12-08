@@ -1,6 +1,8 @@
 #include "srf/custom_content.hpp"
 #include "srf/local_race.hpp"
 #include <algorithm>
+#include <cmath>
+#include <numbers>
 
 namespace srf {
 namespace {
@@ -13,10 +15,13 @@ RacePosition position(const VehicleState& b){
 }
 std::array<std::uint16_t,3> bounds(const VehicleState& b){return {b.word(12),b.word(14),b.word(16)};}
 }
-LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar second,bool cpu,std::span<const PlayerCar> extra,DrivingPhysics physics)
+LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar second,bool cpu,std::span<const PlayerCar> extra,
+                     DrivingPhysics physics,bool battle_rules)
     :scene_(supports_lan_course(course.index)?extract_course_scene(rom,static_cast<CourseId>(course.index)):read_local_scene(rom,course.index)),route_(extract_route(scene_)),shapes_(extract_collision(rom,scene_,physics==DrivingPhysics::enhanced?&walls_:nullptr)),
-     opponents_(extract_opponent_tuning(rom)),count_(course.index==practice_course.index?1:2+unsigned(extra.size())),cpu_(cpu && count_==2),lan_(supports_lan_course(course.index)),physics_(physics) {
-    if(count_>max_lan_drivers || (!lan_ && !extra.empty()))throw std::invalid_argument("Invalid local grid size");
+     opponents_(extract_opponent_tuning(rom)),count_(course.index==practice_course.index?1:2+unsigned(extra.size())),cpu_(cpu && count_==2),
+     battle_rules_(battle_rules || std::ranges::find(battle_courses,course.index,&LocalCourse::index)!=battle_courses.end()),physics_(physics) {
+    const bool race_grid=supports_lan_course(course.index);
+    if(count_>max_lan_drivers || (!race_grid && !battle_rules_ && !extra.empty()))throw std::invalid_argument("Invalid local grid size");
     if(physics==DrivingPhysics::enhanced || scene_.authored==CourseId::lunar_outpost)add_visible_course_walls(walls_,rom,scene_);
     grid_.resize(count_);
     ravine_=course.index==static_cast<unsigned>(CourseId::big_ravine);
@@ -76,13 +81,19 @@ LocalRace::LocalRace(const Rom& rom,LocalCourse course,PlayerCar first,PlayerCar
     if(route_.empty())throw std::runtime_error("Local course has no driving route");
     for(unsigned i=0;i<count_;++i){
         GridSlot spawn{};
-        if(lan_) {
+        if(race_grid) {
             spawn=scene_.grid.at(i).value();
         } else {
-            const auto object=std::ranges::find(scene_.objects,i?0x08afd7u:0x08af0fu,&SceneObject::callback_address);
+            const auto object=std::ranges::find(scene_.objects,i%2?0x08afd7u:0x08af0fu,&SceneObject::callback_address);
             if(object==scene_.objects.end())throw std::runtime_error("Local course is missing its grid");
             spawn={object->position,object->orientation};
             spawn.position.y=route_[0].position[1];
+            if(i>=2) {
+                constexpr double row_spacing=640;
+                const double heading=spawn.orientation*std::numbers::pi/128;
+                spawn.position.x+=std::lround(row_spacing*std::sin(heading));
+                spawn.position.z-=std::lround(row_spacing*std::cos(heading));
+            }
         }
         const auto car=count_==1?PlayerCar::four_wd:i>=2?extra[i-2]:i?second:first;
         const unsigned type=static_cast<unsigned>(chassis(car));
@@ -273,7 +284,7 @@ void LocalRace::step(const std::array<std::uint16_t,max_lan_drivers>& buttons,co
         auto& ctx=contexts_[i];ctx.update_phase=std::uint16_t(phase_);ctx.boost_options=scene_.surface_flags;
         body.word(0x90)=body.word(0x40);
         note_input(i,buttons[i]);
-        if(!lan_ && count_==2 && !used_[i] && phase_==70 && !computer_[i]){
+        if(battle_rules_ && cpu_ && !used_[i] && phase_==70 && !computer_[i]){
             computer_[i]=true;
             body.word(0x64)|=8;body.word(0x40)|=0x0200;
         }
@@ -340,10 +351,10 @@ void LocalRace::step(const std::array<std::uint16_t,max_lan_drivers>& buttons,co
         else if(finished[0])result_=0;
         return;
     }
-    // Battle regenerates boost between uses, with a faster refill for the trailing car.
-    if(!lan_ && phase_%8==0){
+    // Battle regenerates boost between uses, with a faster refill for trailing cars.
+    if(battle_rules_ && phase_%8==0){
         const auto ranks=standings();
-        for(unsigned i=0;i<2;++i)if(!(buttons[i]&0x400))
+        for(unsigned i=0;i<count_;++i)if(!(buttons[i]&0x400))
             apply_race_pickup(cars_[i].body,RacePickup::boost,std::uint8_t(ranks[i]));
     }
     unsigned survivors=0,finishers=0,winner=count_,survivor=count_;

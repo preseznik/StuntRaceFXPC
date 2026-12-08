@@ -18,7 +18,9 @@ Under **Settings → Graphics → Remastered**, select **DLSS** or **FSR** and c
 
 Use **WASD** or the arrow keys to drive, **Space** to boost, and **P** to pause. Adjust gamepad bindings in **Settings → Controls**.
 
-Custom courses and vehicles are enabled by default for Quick Race and LAN. You can turn them off in **Settings → Content**.
+In **Full game → Battle Trax**, two to four local players can race on the original Battle courses or any Speed Trax circuit. Join with **A** or **Start** on a controller, or use **W** and **Up** for the two keyboard setups. P1 confirms the course before the timer starts. Press **B** or **Backspace** to return to track selection, or ready up to start early when everyone is ready.
+
+Custom courses and vehicles are enabled by default for Quick Race, LAN and Battle Trax. You can turn them off in **Settings → Content**.
 
 Choose **Lunar Outpost** under **Custom add-ons** in Quick Race to drive its low-gravity jumps and underground tunnel. The **Lunar Rover** appears in the custom vehicle section.
 

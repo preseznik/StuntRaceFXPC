@@ -24,7 +24,7 @@ inline constexpr unsigned max_lan_drivers=4;
 class LocalRace {
 public:
     LocalRace(const Rom&,LocalCourse,PlayerCar first,PlayerCar second,bool cpu,std::span<const PlayerCar> extra={},
-              DrivingPhysics physics=DrivingPhysics::original);
+              DrivingPhysics physics=DrivingPhysics::original,bool battle_rules=false);
     void reset();
     void note_input(unsigned driver,std::uint16_t buttons){
         if(physics_==DrivingPhysics::original)buttons&=~drift_button;
@@ -88,7 +88,7 @@ private:
     std::array<VehicleDriveContext,max_lan_drivers> contexts_{};
     std::array<RaceAudioState,max_lan_drivers> inputs_{};
     unsigned count_,phase_{};
-    bool cpu_,lan_;
+    bool cpu_,battle_rules_;
     DrivingPhysics physics_;
     std::array<bool,max_lan_drivers> used_{},computer_{};
     std::optional<unsigned> result_;

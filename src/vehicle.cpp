@@ -130,6 +130,8 @@ static Vehicle create_chassis(std::span<const std::uint8_t> rom,Word definition,
         wheel.word(0x3c)=negate(wheel.word(0x3c));
         wheel.word(0x12)=field(row);
         if(i<vehicle.wheels.size()) {
+            // The grid can be drawn before the first wheel contact update.
+            wheel.word(0x24)=yaw;
             const auto data=0x48000+wheel.word(0x12);
             const auto descriptor=(rom[data]|unsigned(rom[data+1])<<8)&0x7fff;
             const auto radius=Word(rom[descriptor+16]|unsigned(rom[descriptor+17])<<8);

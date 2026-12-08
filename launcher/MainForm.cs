@@ -86,7 +86,10 @@ internal sealed partial class MainForm : Form
     private string courseTitle = "Easy Ride";
     private readonly RaceBanner preview = new() { Hero = true };
     private readonly TabControl tabs = new LauncherTabs { Name = "LauncherTabs", Alignment = TabAlignment.Left, SizeMode = TabSizeMode.Fixed, ItemSize = new Size(48, 122), Dock = DockStyle.Fill, Padding = new Point(16, 8) };
-    private readonly ProgressBar progress = new() { Dock = DockStyle.Fill, Height = 6, Style = ProgressBarStyle.Blocks };
+    private readonly ProgressBar progress = new() { Name = "BuildProgressBar", AccessibleName = "Game build progress", Dock = DockStyle.Fill, Height = 8 };
+    private readonly Label progressLabel = new() { Dock = DockStyle.Top, AutoSize = true };
+    private readonly TableLayoutPanel progressFooter = new() { Name = "BuildProgressFooter", Anchor = AnchorStyles.Right,
+        AutoSize = true, Width = 310, ColumnCount = 1, Visible = false, Padding = new Padding(0, 5, 0, 6), Margin = new Padding(0, 0, 22, 0) };
     private readonly string settingsFile;
     private CancellationTokenSource? active;
     private bool closeAfterCancel;
@@ -163,7 +166,6 @@ internal sealed partial class MainForm : Form
         fields.Controls.Add(new Label { Text = "Build folder", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1); fields.Controls.Add(output, 1, 1); fields.Controls.Add(browseOutput, 2, 1); files.Controls.Add(fields);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true }; buttons.Controls.AddRange([verify, build, cancel]); files.Controls.Add(buttons);
         files.Controls.Add(Hint("Select ROM → Verify → Build → Launch Game\nFailed or cancelled builds preserve the last successful build.", 0, 18));
-        files.Controls.Add(progress);
         var buildStatus = Hint("");
         status.TextChanged += (_, _) => buildStatus.Text = status.Text;
         files.Controls.Add(buildStatus);
@@ -324,20 +326,31 @@ internal sealed partial class MainForm : Form
         fields.Enabled = verify.Enabled = build.Enabled = launch.Enabled = launchMode.Enabled = displayTarget.Enabled = inspect.Enabled = controller.Enabled = resolution.Enabled = car.Enabled = course.Enabled = visualStyle.Enabled = vrCourse.Enabled = vrCar.Enabled = windowMode.Enabled = false;
         cancel.Enabled = true;
         progress.Style = ProgressBarStyle.Marquee;
+        progressLabel.Text = compile ? "Preparing build…" : "Verifying ROM…";
+        progressFooter.Visible = true;
         status.Text = compile ? "Building native game…" : "Verifying ROM…";
         try
         {
             SaveSettings();
             var uiLog = new Progress<string>(AppendLog);
             var pipeline = new BuildPipeline(BuildPipeline.FindSource(), line => ((IProgress<string>)uiLog).Report(line));
+            var romPath = rom.Text;
+            var outputPath = output.Text;
             if (compile)
             {
-                await pipeline.BuildAsync(rom.Text, output.Text, cancellation.Token);
+                var buildProgress = new Progress<BuildProgress>(step =>
+                {
+                    if (active != cancellation) return;
+                    progress.Style = step.Percent == null ? ProgressBarStyle.Marquee : ProgressBarStyle.Blocks;
+                    progress.Value = step.Percent ?? 0;
+                    progressLabel.Text = step.Percent is int percent ? $"{step.Step}  {percent}%" : step.Step;
+                });
+                await Task.Run(() => pipeline.BuildAsync(romPath, outputPath, cancellation.Token, buildProgress));
                 status.Text = "Build validated. Launch Game is ready.";
             }
             else
             {
-                await pipeline.VerifyAsync(rom.Text, output.Text, cancellation.Token);
+                await Task.Run(() => pipeline.VerifyAsync(romPath, outputPath, cancellation.Token));
                 status.Text = "ROM verified. Ready to build the native game locally.";
             }
         }
@@ -350,6 +363,7 @@ internal sealed partial class MainForm : Form
             fields.Enabled = verify.Enabled = build.Enabled = launchMode.Enabled = displayTarget.Enabled = car.Enabled = course.Enabled = windowMode.Enabled = true;
             resolution.Enabled = windowMode.SelectedIndex == 0;
             cancel.Enabled = false;
+            progressFooter.Visible = false;
             progress.Style = ProgressBarStyle.Blocks;
             RefreshLaunch();
             if (closeAfterCancel) Close();

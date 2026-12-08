@@ -198,14 +198,14 @@ internal partial class GridWindow : Window
             Start.Content = settings.QuickRace ? "START RACE" : "START GAME";
             var reason = installed.BlockReason(settings);
             Start.IsEnabled = reason == null && !starting && build == null;
-            var rebuild = RebuildOffer;
+            var rebuild = build == null ? RebuildOffer : null;
             Repair.Content = rebuild?.ActionText ?? "Open game files";
             Repair.Visibility = Show(build == null && (reason != null || rebuild != null));
             bool previewNeedsRebuild = settings.QuickRace &&
                 GameContent.PreviewNeedsRebuild(GameContent.Course(RaceLaunch.Course(settings)), car, style, installed.Version);
             PreviewPlaceholder.Text = previewNeedsRebuild ? GameContent.RebuildPreviewMessage : "Course capture unavailable";
             SetupRepair.Visibility = Show(page == Page.Setup && previewNeedsRebuild && build == null);
-            if (page == Page.Play) Say(loadError ?? buildReadError ?? reason ?? rebuild?.Message);
+            if (page == Page.Play && build == null) Say(loadError ?? buildReadError ?? reason ?? rebuild?.Message);
             if (GalleryVisible) SyncSelectedTile();
         }
         finally { syncing = false; }

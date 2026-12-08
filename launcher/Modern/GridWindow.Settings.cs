@@ -334,6 +334,14 @@ internal partial class GridWindow
         }; log.Children.Add(visibleLog);
     }
     private string? loadedOutput;
+    private void ShowBuildProgress(BuildProgress status)
+    {
+        BuildProgressLabel.Text = status.Percent is int percent ? $"{status.Step}  {percent}%" : status.Step;
+        BuildProgressBar.IsIndeterminate = status.Percent == null;
+        BuildProgressBar.Value = status.Percent ?? 0;
+        BuildProgressFooter.Visibility = Visibility.Visible;
+    }
+
     private async Task RunBuild(bool compile)
     {
         if (build != null) return;
@@ -344,8 +352,10 @@ internal partial class GridWindow
             settings = settings with { RomPath = path };
         }
         using var cancel = new CancellationTokenSource(); build = cancel;
+        string message;
         try
         {
+            if (compile) ShowBuildProgress(new("Preparing build…"));
             Save(); ShowSettings("Game files"); var snapshot = settings;
             var progress = new Progress<string>(line =>
             {
@@ -353,13 +363,27 @@ internal partial class GridWindow
                 if (visibleLog != null) { visibleLog.Text = string.Join(Environment.NewLine, buildLog); visibleLog.ScrollToEnd(); }
             });
             var pipeline = new BuildPipeline(BuildPipeline.FindSource(), ((IProgress<string>)progress).Report);
-            if (compile) await pipeline.BuildAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token);
-            else await pipeline.VerifyAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token);
-            Say(compile ? "Build complete." : "ROM verified.");
+            if (compile)
+            {
+                var buildProgress = new Progress<BuildProgress>(status =>
+                {
+                    if (!closed && build == cancel) ShowBuildProgress(status);
+                });
+                await Task.Run(() => pipeline.BuildAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token, buildProgress));
+            }
+            else await Task.Run(() => pipeline.VerifyAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token));
+            message = compile ? "Build complete." : "ROM verified.";
         }
-        catch (OperationCanceledException) { Say("Build cancelled."); }
-        catch (Exception ex) { Say(ex.Message); }
-        finally { build = null; if (closeAfterBuild) Close(); else await ReadBuild(); }
+        catch (OperationCanceledException) { message = "Build cancelled."; }
+        catch (Exception ex) { message = ex.Message; }
+        finally
+        {
+            build = null;
+            BuildProgressFooter.Visibility = Visibility.Collapsed;
+            BuildProgressBar.IsIndeterminate = false;
+            if (closeAfterBuild) Close(); else await ReadBuild();
+        }
+        if (!closed) Say(message);
     }
 }
 

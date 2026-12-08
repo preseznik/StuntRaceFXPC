@@ -12,10 +12,10 @@
 
 namespace srf {
 // Original player selection order, CPU03:B6F1. Keep 4WD as the default.
-enum class PlayerCar : std::uint8_t { coupe, four_wd, f_type, kestrel, cargo, lunar_rover };
-constexpr bool custom_car(PlayerCar car) { return car>=PlayerCar::kestrel && car<=PlayerCar::lunar_rover; }
+enum class PlayerCar : std::uint8_t { coupe, four_wd, f_type, kestrel, cargo, lunar_rover, rally_truck };
+constexpr bool custom_car(PlayerCar car) { return car>=PlayerCar::kestrel && car<=PlayerCar::rally_truck; }
 constexpr PlayerCar chassis(PlayerCar car) {
-    if(car==PlayerCar::lunar_rover)return PlayerCar::four_wd;
+    if(car==PlayerCar::lunar_rover || car==PlayerCar::rally_truck)return PlayerCar::four_wd;
     return custom_car(car) ? PlayerCar::coupe : car;
 }
 // One-based course grid slots, indexed by the stable actor order in racers().

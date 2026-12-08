@@ -68,6 +68,8 @@ internal sealed record BuildRecord(string Directory, string RomManifest, string 
     public int RecipeVersion { get; init; } = 1; // Existing builds used the original recipe.
 }
 
+internal sealed record BuildProgress(string Step, int? Percent = null);
+
 internal sealed class BuildPipeline(string source, Action<string> report)
 {
     internal static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
@@ -109,8 +111,10 @@ internal sealed class BuildPipeline(string source, Action<string> report)
         return await RunAsync(romTool, ["verify", "--rom", Path.GetFullPath(rom)], buildSource, report, cancel);
     }
 
-    public async Task<BuildRecord> BuildAsync(string rom, string output, CancellationToken cancel)
+    public async Task<BuildRecord> BuildAsync(string rom, string output, CancellationToken cancel,
+        IProgress<BuildProgress>? progress = null)
     {
+        progress?.Report(new("Preparing build…"));
         ValidateInputs(rom, output);
         output = Path.GetFullPath(output);
         Directory.CreateDirectory(output);
@@ -138,12 +142,14 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             if (workspace != null) toolchain = Toolchain.Load(buildSource);
             var compilerBuild = workspace == null ? CompilerBuildDirectory(output) : Path.Combine(workspace.Root, "obj");
             var romTool = await EnsureRomToolAsync(toolchain, buildSource, compilerBuild, cancel, Log);
+            progress?.Report(new("Verifying ROM and extracting assets…"));
             var manifest = await RunAsync(romTool, ["verify", "--rom", Path.GetFullPath(rom)], buildSource, Log, cancel);
             using var verified = JsonDocument.Parse(manifest);
             var buildRoot = workspace?.Root ?? stage;
             var generated = Path.Combine(buildRoot, "generated");
             await RunAsync(romTool, ["generate", "--rom", Path.GetFullPath(rom), "--output", generated], buildSource, Log, cancel);
             var runtime = Path.Combine(buildRoot, "native");
+            progress?.Report(new("Compiling the game…"));
             await ConfigureAsync(toolchain, buildSource, compilerBuild, generated, runtime, Log, cancel);
             await RunAsync(toolchain.CMake, ["--build", compilerBuild, "--target", "srf_preview", "--parallel", "4"], buildSource, Log, cancel, toolchain);
             var native = Path.Combine(stage, "native");
@@ -158,8 +164,20 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             var executable = Path.Combine(native, "srf_preview.exe");
             var replays = Path.Combine(buildSource, "replays");
             if (!Directory.Exists(replays)) replays = Path.Combine(buildSource, "tests", "fixtures");
+
+            var previewCourses = GameContent.Courses.Concat(GameContent.CustomCourses).ToArray();
+            var customReplays = new[] {
+                (GameContent.CustomCourse, GameContent.CustomCar, "ember_mesa_kestrel_inputs.csv"),
+                (GameContent.CityCourse, GameContent.CargoCar, "kasumi_loop_cargo_inputs.csv"),
+                (GameContent.LunarCourse, "4wd", "lunar_outpost_4wd_inputs.csv")
+            };
+            const int launchAndInstall = 2;
+            var total = GameContent.Courses.Length + previewCourses.Length + customReplays.Length + launchAndInstall;
+            var completed = 0;
+            void ShowStep(string step) => progress?.Report(new(step, 100 * completed / total));
             foreach (var course in GameContent.Courses)
             {
+                ShowStep($"Rendering {course.Name} previews…");
                 var assets = GameContent.AssetDirectory(stage, course.Id);
                 var world = Path.Combine(assets, "world.srfworld");
                 await RunAsync(executable, ["--assets", Path.Combine(assets, "models.srfmesh"), "--world", world, "--course", course.Id,
@@ -178,19 +196,24 @@ internal sealed class BuildPipeline(string source, Action<string> report)
                         "--replay-input", styleReplay, "--steps", course.Id switch { "aqua-tunnel" => "380", "sunset-valley" => "1391", "night-owl" => "388", "kings-forest" => "1853", "sea-breeze" => "505", "white-land" => "1994", "night-cruise" => "1609", "lake-side" => "458", "big-ravine" => "605", "sky-ramp" => "1165", "harbor-city" => "2200", _ => "245" }, "--width", "960", "--height", "540", "--screenshot-no-hud",
                         "--screenshot", Path.Combine(stage, GameContent.StylePreview(course.Id, styledCar, style, GameContent.CurrentVersion))], native, Log, cancel, toolchain);
                 }
+                ShowStep($"Validating {course.Name} race…");
                 var result = await RunAsync(executable, ["--world", world, "--race", "--rom", Path.GetFullPath(rom),
                     "--course", course.Id, "--car", "4wd", "--replay-input", replay, "--restart-check",
                     "--screenshot", Path.Combine(stage, $"race-check-{course.Id}.png")], native, Log, cancel, toolchain);
                 ValidateRaceReplay(result, course);
                 Log($"{course.Name}: complete 3-lap race and deterministic restart validated ({course.ReplayPhases} native phases).");
+                ++completed;
             }
+            ShowStep("Checking game startup…");
             await RunAsync(executable, ["--world", Path.Combine(generated, "world.srfworld"), "--game", "--rom", Path.GetFullPath(rom),
                 "--course", GameContent.DefaultCourse, "--screenshot", Path.Combine(stage, "native-smoke.png")], native, Log, cancel, toolchain);
             cancel.ThrowIfCancellationRequested();
+            ++completed;
             // Authored content shares the base art pack. Generate its own previews
             // without assigning it a stock course replay or a championship slot.
-            foreach (var course in GameContent.Courses.Concat(GameContent.CustomCourses))
+            foreach (var course in previewCourses)
             {
+                ShowStep($"Rendering {course.Name} custom previews…");
                 var world = Path.Combine(GameContent.AssetDirectory(stage, course.Id), "world.srfworld");
                 string[] models = GameContent.IsCustomCourse(course.Id) ? ["coupe", "4wd", "f-type", ..GameContent.CustomCars] : GameContent.CustomCars;
                 foreach (var model in models)
@@ -203,18 +226,19 @@ internal sealed class BuildPipeline(string source, Action<string> report)
                         args.AddRange(["--screenshot", Path.Combine(stage, image)]);
                         await RunAsync(executable, args, native, Log, cancel, toolchain);
                     }
+                ++completed;
             }
-            foreach (var (course, car, fixture) in new[] {
-                (GameContent.CustomCourse, GameContent.CustomCar, "ember_mesa_kestrel_inputs.csv"),
-                (GameContent.CityCourse, GameContent.CargoCar, "kasumi_loop_cargo_inputs.csv"),
-                (GameContent.LunarCourse, "4wd", "lunar_outpost_4wd_inputs.csv") })
+            foreach (var (course, car, fixture) in customReplays)
             {
+                ShowStep($"Validating {course.Name} race…");
                 var replay = await RunAsync(executable, ["--world", Path.Combine(generated, "world.srfworld"),
                     "--race", "--rom", Path.GetFullPath(rom), "--custom-content", "--course", course.Id,
                     "--car", car, "--replay-input", Path.Combine(replays, fixture),
                     "--restart-check", "--screenshot", Path.Combine(stage, $"race-check-{course.Id}.png")], native, Log, cancel, toolchain);
                 ValidateRaceReplay(replay, course);
+                ++completed;
             }
+            ShowStep("Installing the new build…");
             var record = new BuildRecord(id, verified.RootElement.GetRawText(), SourceDigest(buildSource),
                 toolchain.Name, toolchain.DevelopmentOnly, DateTimeOffset.UtcNow)
                 { RomPath = Path.GetFullPath(rom), ContentVersion = GameContent.CurrentVersion, RecipeVersion = CurrentRecipeVersion };
@@ -222,6 +246,8 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             // Promotion is the final operation: no failed or cancelled build replaces the pointer.
             cancel.ThrowIfCancellationRequested();
             AtomicWrite(Path.Combine(output, "last-success.json"), JsonSerializer.Serialize(record, JsonOptions));
+            ++completed;
+            ShowStep("Build complete.");
             Log("Build validated. Launch Game is ready.");
             return record;
         }

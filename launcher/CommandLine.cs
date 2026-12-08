@@ -309,19 +309,22 @@ internal static class CommandLine
         }
         if (!RaceLaunch.Read(path).CustomContent) throw new InvalidDataException("Custom content should default on in a new profile.");
         var build = new BuildRecord("test", "{}", "test", "test", true, DateTimeOffset.UtcNow);
-        foreach (var version in new[] { GameContent.LunarRoverVersion - 1, GameContent.LunarRoverVersion })
+        foreach (var (carId, courseId, minimum) in new[] {
+            (GameContent.LunarRover, GameContent.LunarCourse.Id, GameContent.LunarRoverVersion),
+            (GameContent.RallyTruck, GameContent.DefaultCourse, GameContent.RallyTruckVersion) })
+        foreach (var version in new[] { minimum - 1, minimum })
         {
-            bool available = version >= GameContent.LunarRoverVersion;
+            bool available = version >= minimum;
             bool accepted = false;
             try
             {
-                var args = BuildPipeline.ContentArguments(build with { ContentVersion = version }, GameContent.LunarRover,
-                    false, GameContent.LunarCourse.Id, customContent: true);
-                accepted = args.SequenceEqual(["--car", "lunar-rover", "--custom-content", "--course", "lunar-outpost"]);
+                var args = BuildPipeline.ContentArguments(build with { ContentVersion = version }, carId,
+                    false, courseId, customContent: true);
+                accepted = args.SequenceEqual(["--car", carId, "--custom-content", "--course", courseId]);
             }
             catch (InvalidOperationException) when (!available) { }
-            if (accepted != available || GameContent.SupportsVr(GameContent.LunarCourse, GameContent.LunarRover, version) != available)
-                throw new InvalidDataException($"Incorrect Lunar Rover availability for content version {version}.");
+            if (accepted != available || GameContent.SupportsVr(GameContent.Course(courseId), carId, version) != available)
+                throw new InvalidDataException($"Incorrect {carId} availability for content version {version}.");
         }
         using (var form = new MainForm(path)) {
             _ = form.Handle;

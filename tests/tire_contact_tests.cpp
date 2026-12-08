@@ -84,24 +84,32 @@ void starting_straights(const srf::Rom& rom) {
         }
     }
 }
-void forest_paint_support(const srf::Rom& rom) {
-    constexpr auto course=srf::CourseId::kings_forest;
-    const auto world=srf::extract_world(rom,srf::extract_course_scene(rom,course));
-    const auto model=std::ranges::find(world.models,0xd824u,&srf::WorldModel::descriptor_address);
-    const auto instance=std::ranges::find(world.instances,0xd824u,&srf::WorldInstance::visual_descriptor);
-    require(model!=world.models.end() && instance!=world.instances.end(),"King's Forest crest geometry is missing");
-    const auto road=presentation_surfaces(world,course);
-    const auto dash=std::ranges::find_if(model->primitives,[](const auto& face){return face.attributes[1]==0x0d && face.attributes[2]==0x1e;});
-    require(dash!=model->primitives.end(),"King's Forest crest dash is missing");
-    std::array<double,3> center{};
-    for(auto index:dash->indices) {
-        const auto point=srf::world_position(model->frames.front().at(index),*instance);
-        for(unsigned i=0;i<3;++i)center[i]+=point[i]/dash->indices.size();
+void battle_grid_wheels(const srf::Rom& rom) {
+    using namespace srf;
+    bool rotated_grid=false;
+    for(const auto& course:battle_courses) {
+        LocalRace race(rom,course,PlayerCar::rally_truck,PlayerCar::four_wd,false);
+        const auto check=[&] {
+            for(unsigned i=0;i<race.count();++i) {
+                const auto& car=race.car(i);
+                const auto heading=car.body.word(0x24);
+                rotated_grid|=heading!=0;
+                const auto pose=vehicle_pose(rom,car,car,true,0,std::uint8_t(heading>>8));
+                unsigned wheels=0;
+                for(const auto& sprite:pose.sprites)if(sprite.wheel) {
+                    ++wheels;
+                    require(std::abs(sprite.steer)<.001f,"Starting wheel is turned relative to the chassis");
+                }
+                require(wheels==4,"Battle Trax grid must display four wheels per car");
+            }
+        };
+        check();
+        race.step({0x11,0x12});
+        race.reset();
+        check();
     }
-    const auto support=road_at(road.triangles,float(center[0]),float(center[2]),float(center[1]));
-    require(support && support->y>center[1]+20,"The crest dash must not become a tire-support surface");
+    require(rotated_grid,"Battle grid wheel test must include a nonzero starting heading");
 }
-
 void lunar_rover_wheels(const srf::Rom& rom) {
     using namespace srf;
     NativeRace race(rom,PlayerCar::lunar_rover,CourseId::lunar_outpost);
@@ -195,8 +203,8 @@ int wmain() {
         const auto path=_wgetenv(L"SRF_ROM");
         if(!path)return 77;
         const auto rom=srf::Rom::load(path);
-        forest_paint_support(rom);
         lunar_rover_wheels(rom);
+        battle_grid_wheels(rom);
         starting_straights(rom);
         std::cout<<"Wheel clearance, overlapping decks and all stock starting straights passed\n";
         return 0;

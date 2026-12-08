@@ -19,6 +19,24 @@ bool equal(const std::array<srf::Vehicle,4>& a,const std::array<srf::Vehicle,4>&
     return true;
 }
 
+void check_rally_truck(const srf::Rom& rom) {
+    using namespace srf;
+    NativeRace stock(rom,PlayerCar::four_wd),truck(rom,PlayerCar::rally_truck);
+    const auto& original=stock.racers()[stock.player_index()];
+    const auto& rally=truck.racers()[truck.player_index()];
+    require(original.custom_shell==0 && rally.custom_shell==rally_truck_shell,
+            "The 4WD and Rally Truck must have separate bodywork");
+    const auto start=truck.racers();
+    for(unsigned phase=0;phase<120;++phase) {
+        const auto input=std::uint16_t(phase<100?0x10:0x11);
+        stock.step(input,4);
+        truck.step(input,4);
+        require(equal(stock.racers(),truck.racers()),"Rally Truck changed the shared 4WD handling");
+    }
+    truck.reset();
+    require(rally.custom_shell==rally_truck_shell && equal(start,truck.racers()),"Restart lost the Rally Truck");
+}
+
 void check_lunar_rover(const srf::Rom& rom) {
     using namespace srf;
     const auto stock=extract_4wd_tuning(rom.bytes());
@@ -403,6 +421,7 @@ int wmain(int argc,wchar_t** argv) {
             require(equal(legacy.racers(),explicit_default.racers()),"Default 4WD trajectory changed");
         }
         check_lunar_rover(rom);
+        check_rally_truck(rom);
         check_lunar_surface();
         const auto city=srf::kasumi_scene();
         const auto city_strips=srf::custom_collision(city);

@@ -91,7 +91,6 @@ struct RenderVehicle {
     float road_lift=0;
     bool source_model=false; // The articulated Bonus Trax cab and cargo have their own shells and wheels.
     float heading=0;
-    bool remote_rally_truck=false;
 };
 #include "n64_4wd.inc"
 #include "wet_tire_spray.inc"
@@ -2416,6 +2415,12 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                 const bool ravine_gravel=ravine_style && (descriptor==0xf0f8 || descriptor==0xf114) &&
                     (material==0x89 || material==0x8a);
                 if(open_cockpit && material==0x0d)continue; // exterior canopy, above the F-TYPE's seat
+                // Keep the 4WD's original hood above the front fascia and ahead of the cowl.
+                if(open_cockpit && descriptor==n64::four_wd_player_shell &&
+                   std::ranges::any_of(face.indices,[&](auto index){
+                       const auto& v=pose.at(index);
+                       return v.z<80 || v.y>-48;
+                   }))continue;
                 if(truss && face.indices.size()==4 && (material==0x34 || material==0x36)) {
                     // The two paint indices are opposite windings of the same flat member.
                     if(material==0x34 && !landscape_buffer) {
@@ -2900,7 +2905,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
             });
         };
         const auto draw_car=[&](const RenderVehicle& vehicle,bool interior=false) {
-            track(interior?MotionGroup::cockpit:MotionGroup::car,car_id(vehicle),vehicle.descriptor,vehicle.remote_rally_truck,[&] {
+            track(interior?MotionGroup::cockpit:MotionGroup::car,car_id(vehicle),vehicle.descriptor,0,[&] {
                 n64::draw_car(triangles,vehicle,n64_mode,[this](const auto& p){return normalize_world(p);},interior);
             });
         };
@@ -2914,7 +2919,8 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         };
         const bool mesh_rivals=enhanced_scene && !n64_mode;
         const bool cockpit_mesh=rendered_camera()==RaceCamera::cockpit && (mesh_rivals || headset_output);
-        const auto rival_mesh=[&](const RenderVehicle& car){return mesh_rivals || (enhanced_scene && car.remote_rally_truck);};
+        const auto truck=[](const RenderVehicle& car){return car.descriptor==srf::rally_truck_shell;};
+        const auto rival_mesh=[&](const RenderVehicle& car){return mesh_rivals || truck(car);};
         rival_start=static_cast<UINT>(triangles.size());
         if(rendered_camera()==RaceCamera::isometric) {
             car_centers={};
@@ -2925,21 +2931,22 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         }
         // Draw the entire rival against geometric depth. The later actor pass
         // uses the SNES road priority, which can put a hill behind a hidden car.
-        if(mesh_rivals)for(const auto& vehicle:vehicles)if(!vehicle.player && !vehicle.source_model && !vehicle.remote_rally_truck)draw_shell(vehicle);
+        if(mesh_rivals)for(const auto& vehicle:vehicles)if(!vehicle.player && !vehicle.source_model && !truck(vehicle))draw_shell(vehicle);
         two_sided_world_start=static_cast<UINT>(triangles.size());
         for(const auto& vehicle:vehicles)if(rival_mesh(vehicle) && !vehicle.player && !vehicle.source_model) {
             draw_car(vehicle);
-            if(!vehicle.remote_rally_truck)draw_car_sprites(vehicle,false);
+            if(!truck(vehicle))draw_car_sprites(vehicle,false);
         }
         world_vertex_count=static_cast<UINT>(triangles.size());
         world_line_count=static_cast<UINT>(lines.size());
         vehicle_depth_pass=rom && !vehicles.empty();
-        for(const auto& vehicle:vehicles)if(vehicle.source_model || (!enhanced_scene && !(cockpit_mesh && vehicle.player)) ||
-            (!vehicle.player && !rival_mesh(vehicle)))draw_shell(vehicle);
+        for(const auto& vehicle:vehicles)if(!truck(vehicle) && (vehicle.source_model ||
+            (!enhanced_scene && !(cockpit_mesh && vehicle.player)) ||
+            (!vehicle.player && !rival_mesh(vehicle))))draw_shell(vehicle);
         // Wheel and eye sprites draw over the rebuilt actor depth. The trees
         // above belong to the world and occlude cars only at opaque texels.
         const auto surface_count=static_cast<UINT>(triangles.size());
-        if(enhanced_scene) for(const auto& vehicle:vehicles) if(vehicle.player && !vehicle.source_model) {
+        for(const auto& vehicle:vehicles) if(vehicle.player && !vehicle.source_model && (enhanced_scene || truck(vehicle))) {
             const auto p=normalize_world(vehicle.position);
             shadow_origin={p[0],p[1],p[2],float(world_radius/90)};
             shadow_axis={vehicle.orientation[0],vehicle.orientation[2],vehicle.orientation[6],vehicle.orientation[8]};
@@ -2960,7 +2967,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         if(cockpit_mesh)
             for(const auto& vehicle:vehicles)if(vehicle.player && !vehicle.source_model) {
                 if(vehicle.descriptor==srf::lunar_rover_shell)draw_shell(vehicle);
-                if(vehicle.descriptor==n64::f_type_player_shell)draw_shell(vehicle,true);
+                if(vehicle.descriptor==n64::f_type_player_shell || vehicle.descriptor==n64::four_wd_player_shell)draw_shell(vehicle,true);
                 draw_car(vehicle,true);
             }
         for(const auto& vehicle:vehicles)if(vehicle.source_model || (!rival_mesh(vehicle) && (!enhanced_scene || !vehicle.player))) {
@@ -2994,7 +3001,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
             resize(r.right,r.bottom);
     }
     void render(std::span<const std::uint32_t> demo_frame={},const std::function<void(unsigned)>& battle_camera={},
-                std::span<const std::uint32_t> hud={}) {
+                std::span<const std::uint32_t> hud={},unsigned battle_players=2) {
         sync_size();
         if(game_xr && swapchain) {
             // The companion is a third camera. Give the two headset views priority.
@@ -3009,12 +3016,15 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         if(use_fsr())fsr.begin_scene();
         if(demo_frame.empty() && hud.empty() && bonus_has_dashboard)demo_frame=classic_frame;
         if(battle_camera){
-            if(!game_xr){
-                battle_camera(0);
-                render_scene(target,nullptr,{},0);
+            if(game_xr && battle_players==2){
+                battle_camera(1);
+                render_scene(target,nullptr,{});
+            }else{
+                for(unsigned i=0;i<battle_players;++i){
+                    battle_camera(i);
+                    render_scene(target,nullptr,{},int(i),battle_players);
+                }
             }
-            battle_camera(1);
-            render_scene(target,nullptr,{},game_xr?-1:1);
             battle_camera(0); // The headset always follows player one.
         }else render_scene(target,nullptr,demo_frame);
         if(temporal_display) {
@@ -3214,18 +3224,23 @@ private:
                ((lake_style || harbor_style) && environment.fog_weight>0);
     }
     struct SceneLayout {
-        UINT width,top,height;
+        UINT width,left,top,height;
         float panel_scale,play_height;
-        D3D11_VIEWPORT play_viewport() const {return {0,float(top),float(width),play_height,0,1};}
+        D3D11_VIEWPORT play_viewport() const {return {float(left),float(top),float(width),play_height,0,1};}
     };
-    SceneLayout scene_layout(const SceneTarget& target,int split,bool eye) const {
-        const auto top=split==1?target.height/2:0u;
-        const auto height=split<0?target.height:split==1?target.height-top:target.height/2;
-        const float panel_scale=!eye && !temporal_display && bonus_has_dashboard?std::min(target.width/256.f,height/168.f):0.f;
-        return {target.width,top,height,panel_scale,std::max(1.f,float(height)-std::round(panel_scale*40))};
+    SceneLayout scene_layout(const SceneTarget& target,int split,bool eye,unsigned players=2) const {
+        const bool bottom=split>=int(players==4?2:1);
+        const bool narrow=players==4?split>=0:players==3 && bottom;
+        const bool right=narrow && split==int(players==3?2:(bottom?3:1));
+        const auto top=bottom?target.height/2:0u;
+        const auto left=right?target.width/2:0u;
+        const auto width=!narrow?target.width:right?target.width-left:target.width/2;
+        const auto height=split<0?target.height:bottom?target.height-top:target.height/2;
+        const float panel_scale=!eye && !temporal_display && bonus_has_dashboard?std::min(width/256.f,height/168.f):0.f;
+        return {width,left,top,height,panel_scale,std::max(1.f,float(height)-std::round(panel_scale*40))};
     }
     void draw_desktop_overlays(const SceneTarget& target,const SceneLayout& layout,const D3D11_VIEWPORT& viewport,bool native_aperture=false) {
-        const auto [width,top,view_height,panel_scale,play_height]=layout;
+        const auto [width,left,top,view_height,panel_scale,play_height]=layout;
         const auto& rtv=target.rtv;
         if(weather_rain_ps && !scene_underwater() && (weather.rain>0 || ravine_wet)) {
             context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
@@ -3247,12 +3262,12 @@ private:
             context->PSSetShaderResources(5,1,&unbind);
         }
         if(bonus_has_overlay || bonus_brightness<15 || bonus_scene_weight<1.f) {
-            const D3D11_VIEWPORT full=native_aperture?viewport:D3D11_VIEWPORT{0,float(top),float(width),float(view_height),0,1};
+            const D3D11_VIEWPORT full=native_aperture?viewport:D3D11_VIEWPORT{float(left),float(top),float(width),float(view_height),0,1};
             context->RSSetViewports(1,&full);
             const float scale=std::min(width/208.f,play_height/128.f);
             std::array<float,12> placement{scale,(width-208.f*scale)*.5f,
                 bonus_brightness/15.f,play_height,panel_scale,bonus_scene_weight,(width-256.f*panel_scale)*.5f,bonus_corner_rows,
-                float(bonus_clip_top),float(bonus_clip_bottom),0.f,float(top)};
+                float(bonus_clip_top),float(bonus_clip_bottom),float(left),float(top)};
             if(native_aperture) {
                 placement[0]=1;placement[1]=0;placement[3]=128;placement[4]=0;
                 placement[10]=24;placement[11]=32;
@@ -3272,7 +3287,8 @@ private:
             context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
         }
     }
-    void render_scene(const SceneTarget& target,const SceneEye* eye,std::span<const std::uint32_t> demo_frame,int split=-1) {
+    void render_scene(const SceneTarget& target,const SceneEye* eye,std::span<const std::uint32_t> demo_frame,
+                      int split=-1,unsigned players=2) {
         const auto& [width,height,color,rtv,dsv,depth_srv]=target;
         const unsigned sky=world_palette[0];
         float background[]{controls.world?float(sky&31)/31:.035f,
@@ -3280,16 +3296,16 @@ private:
         if(headset_output && !enhanced_scene)for(int i=0;i<3;++i){
             auto& c=background[i];c=c<=.04045f?c/12.92f:std::pow((c+.055f)/1.055f,2.4f);
         }
-        if(split!=1)context->ClearRenderTargetView(rtv.Get(),background);
+        if(split<=0)context->ClearRenderTargetView(rtv.Get(),background);
         context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,0,0);
         context->OMSetDepthStencilState(reverse_depth.Get(),0);
-        const auto composition=scene_layout(target,split,eye!=nullptr);
+        const auto composition=scene_layout(target,split,eye!=nullptr,players);
         auto viewport=composition.play_viewport();
         float play_height=composition.play_height;
-        float aspect=float(width)/std::max(1.f,viewport.Height);
+        float aspect=float(composition.width)/std::max(1.f,viewport.Height);
         if(!eye && upscaler!=Upscaler::off) {
             // Reserve the native dashboard height before scaling the scene viewport.
-            const auto output=scene_layout(desktop,split,false);
+            const auto output=scene_layout(desktop,split,false,players);
             play_height=viewport.Height=std::max(1.f,output.play_height*height/desktop.height);
             aspect=float(output.width)/output.play_height;
         }
@@ -4329,7 +4345,8 @@ static srf::PlayerCar parse_player_car(std::wstring_view id) {
     if(id==L"kestrel" || id==L"hilly")return PlayerCar::kestrel;
     if(id==L"cargo")return PlayerCar::cargo;
     if(id==L"lunar-rover")return PlayerCar::lunar_rover;
-    throw std::invalid_argument("Supported cars: 4wd, coupe, f-type, kestrel (hilly), cargo, lunar-rover");
+    if(id==L"rally-truck")return PlayerCar::rally_truck;
+    throw std::invalid_argument("Supported cars: 4wd, coupe, f-type, kestrel (hilly), cargo, lunar-rover, rally-truck");
 }
 
 int wmain(int argc,wchar_t** argv) {
@@ -4510,7 +4527,7 @@ int wmain(int argc,wchar_t** argv) {
             else if(arg==L"--width" && i+1<argc) controls.width=std::stoul(argv[++i]);
             else if(arg==L"--height" && i+1<argc) controls.height=std::stoul(argv[++i]);
             else if(arg==L"--validate-assets") validate=true;
-            else throw std::runtime_error("Usage: srf_preview --assets <models.srfmesh> [--world <world.srfworld>] [--game | --practice | --race] [--enhanced-physics] [--remastered [--upscaler off|bilinear|fsr1|dlss|fsr] [--upscaler-quality quality|balanced|performance] [--temporal-debug depth|motion] [--time-of-day 0..23] [--ray-traced-shadows [--shadow-rays 1|2|4]] [--ray-traced-reflections] [--ray-traced-indirect] [--material-roughness] [--car-clear-coat] [--high-detail-road] [--high-detail-scenery] [--wet-tire-spray] [--volumetric-lighting] [--msaa 0|2|4|8] [--weather preset] | --n64 [--n64-240p] [--classic-snes]] [--rom <original.sfc> --course <course-id> [--custom-content] --car 4wd|coupe|f-type|kestrel|cargo|lunar-rover] [--borderless | --exclusive-fullscreen] [--validate-assets | --screenshot <new.png>] [--steps count --control native_word --trace new.jsonl] [--replay-input controls.csv] [--restart-check] [--simulation-hz 14] [--controller-config path] [--model index --descriptor address --yaw radians --pitch radians --zoom factor --width pixels --height pixels]");
+            else throw std::runtime_error("Usage: srf_preview --assets <models.srfmesh> [--world <world.srfworld>] [--game | --practice | --race] [--enhanced-physics] [--remastered [--upscaler off|bilinear|fsr1|dlss|fsr] [--upscaler-quality quality|balanced|performance] [--temporal-debug depth|motion] [--time-of-day 0..23] [--ray-traced-shadows [--shadow-rays 1|2|4]] [--ray-traced-reflections] [--ray-traced-indirect] [--material-roughness] [--car-clear-coat] [--high-detail-road] [--high-detail-scenery] [--wet-tire-spray] [--volumetric-lighting] [--msaa 0|2|4|8] [--weather preset] | --n64 [--n64-240p] [--classic-snes]] [--rom <original.sfc> --course <course-id> [--custom-content] --car 4wd|coupe|f-type|kestrel|cargo|lunar-rover|rally-truck] [--borderless | --exclusive-fullscreen] [--validate-assets | --screenshot <new.png>] [--steps count --control native_word --trace new.jsonl] [--replay-input controls.csv] [--restart-check] [--simulation-hz 14] [--controller-config path] [--model index --descriptor address --yaw radians --pitch radians --zoom factor --width pixels --height pixels]");
         }
         // Validation and screenshots use offscreen surfaces regardless of the
         // caller's desktop window preference, including borderless mode.
@@ -4671,7 +4688,7 @@ int wmain(int argc,wchar_t** argv) {
                 const auto rom=srf::Rom::load(rom_path);
                 if(!screenshot.empty()){capture_boot_title(rom,screenshot);return 0;}
                 const auto next=run_boot_menus(*host,rom,selection,cold_boot,controller_path,next_grid_audio,
-                                               driving_camera,progress_path.parent_path(),stunt_scores,stunt_replay,progress.checkpoint());
+                                               driving_camera,progress_path.parent_path(),stunt_scores,stunt_replay,progress.checkpoint(),custom_content);
                 cold_boot=false;
                 if(next==BootExit::quit)return 0;
                 if(next==BootExit::quick){

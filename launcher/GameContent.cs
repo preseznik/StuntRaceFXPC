@@ -18,20 +18,25 @@ internal static class GameContent
     internal const string CargoCar = "cargo";
     internal const string LunarRover = "lunar-rover";
     internal const int LunarRoverVersion = 139;
+    internal const string RallyTruck = "rally-truck";
+    internal const int RallyTruckVersion = 147;
     internal static string DisplayCar(string id) => id switch
     {
-        CustomCar => CustomCarName, CargoCar => "CARGO", LunarRover => "LUNAR ROVER", _ => id
+        CustomCar => CustomCarName, CargoCar => "CARGO", LunarRover => "LUNAR ROVER", RallyTruck => "RALLY TRUCK", _ => id
     };
     internal static readonly GameCourse CustomCourse = new("ember-mesa", "Ember Mesa", 1655, CustomContentVersion, CustomContentVersion);
     internal static readonly GameCourse CityCourse = new("kasumi-loop", "Kasumi Inner Loop", 2243, 123, 123);
     internal static readonly GameCourse LunarCourse = new("lunar-outpost", "Lunar Outpost", 3253, 138, 138);
     internal static readonly GameCourse[] CustomCourses = [CustomCourse, CityCourse, LunarCourse];
-    internal static readonly string[] CustomCars = [CustomCar, CargoCar, LunarRover];
+    internal static readonly string[] CustomCars = [CustomCar, CargoCar, LunarRover, RallyTruck];
     internal static bool IsCar(string id) => id is "4wd" or "coupe" or "f-type" || CustomCars.Contains(id);
     internal static bool IsCustomCourse(string id) => CustomCourses.Any(c => c.Id == id);
     internal static bool IsCustom(string course, string car) => IsCustomCourse(course) || CustomCars.Contains(car);
     internal static int RequiredCustomVersion(string course, string car) => Math.Max(
-        Course(course).MinimumContentVersion, car switch { LunarRover => LunarRoverVersion, CargoCar => 121, _ => CustomContentVersion });
+        Course(course).MinimumContentVersion, car switch
+        {
+            RallyTruck => RallyTruckVersion, LunarRover => LunarRoverVersion, CargoCar => 121, _ => CustomContentVersion
+        });
     internal static bool PreviewNeedsRebuild(GameCourse course, string car, RaceStyle style, int version) =>
         version >= 0 && (version < course.MinimumContentVersion ||
             (IsCustom(course.Id, car) ? version < RequiredCustomVersion(course.Id, car) :
@@ -138,7 +143,7 @@ internal static class GameContent
     internal const int FourDriverLanVersion = 119;
     internal const int EnhancedPhysicsVersion = 124;
     internal const int RacerPhysicsVersion = 144;
-    internal const int CurrentVersion = 145;
+    internal const int CurrentVersion = RallyTruckVersion;
     internal static string DrivingPhysicsHelp =>
         "Applies to practice, Quick Race and LAN races you host. Hold Shift or the right bumper and steer at speed. " +
         "Blue sparks mean you can release for a boost (0.7 seconds). Gold sparks mean full boost (2 seconds). " +

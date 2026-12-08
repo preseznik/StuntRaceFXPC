@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace srf {
 struct GamepadInput {
@@ -22,14 +23,16 @@ struct CourseMapButtons { bool start{}, accept{}, left{}, right{}; };
 // proportional mode also supplies the native vehicle's steering target.
 class Gamepad {
 public:
-    explicit Gamepad(const std::filesystem::path& config={},std::optional<unsigned> player={});
+    explicit Gamepad(const std::filesystem::path& config={},std::optional<unsigned> player={},std::uint32_t device=0);
     ~Gamepad();
     Gamepad(const Gamepad&)=delete;
     Gamepad& operator=(const Gamepad&)=delete;
-    GamepadInput poll(bool focused,bool camera_look=false);
+    GamepadInput poll(bool focused,bool camera_look=false,const Gamepad* other_player=nullptr);
     MenuButton poll_menu(bool focused);
     std::uint16_t poll_frontend(bool focused); // Held buttons in SNES controller bit order.
     CourseMapButtons poll_course_map(bool focused);
+    unsigned connected_count() const;
+    std::vector<std::uint32_t> connected_devices() const;
     std::string status() const;
 private:
     struct Impl;

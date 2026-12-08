@@ -1,8 +1,14 @@
 namespace {
 WNDPROC screen_proc=nullptr;
+#ifdef SRF_NAVIGATION_TEST
+std::function<void(unsigned,unsigned)> battle_test_input;
+#endif
 LRESULT CALLBACK game_window_proc(HWND window,UINT message,WPARAM key,LPARAM data) {
 #ifdef SRF_NAVIGATION_TEST
     if(message==WM_APP+1 && private_test_desktop()){capture_test_frame=true;return 0;}
+    if(message==WM_APP+2 && battle_test_input && private_test_desktop()){
+        battle_test_input(unsigned(key),unsigned(data));return 0;
+    }
 #endif
     if(message==WM_CLOSE){game_closing=true;return 0;}
     if(game_xr && message==WM_KEYDOWN && key==VK_F2){controls.recenter=true;return 0;}
@@ -145,7 +151,7 @@ bool game_result(GameHost& host,srf::GameResultPage page,
     return accept && !game_closing;
 }
 bool quick_board(GameHost& host,srf::CourseId& course,srf::PlayerCar& car,bool custom){
-    constexpr std::array names{L"Coupe",L"4WD",L"F-Type",L"HILLY",L"CARGO",L"LUNAR ROVER"};
+    constexpr std::array names{L"Coupe",L"4WD",L"F-Type",L"HILLY",L"CARGO",L"LUNAR ROVER",L"RALLY TRUCK"};
     const unsigned count=unsigned(srf::courses.size()+(custom?srf::custom_courses.size():0)),car_count=custom?unsigned(names.size()):3;
     unsigned index=0,vehicle=unsigned(car);
     const auto selected=[&]{return static_cast<srf::CourseId>(index);};

@@ -57,7 +57,7 @@ int play_lan_race(GameHost* host,Renderer& renderer,const srf::Rom& rom,const sr
         for(unsigned i=0;i<grid.size();++i){
             const auto& car=race.car(i);
             poses[i]=vehicle_pose(rom,previous[i],car,i==slot,fraction,std::uint8_t(race.car(slot).body.word(0x24)>>8));
-            poses[i].remote_rally_truck=i!=slot && grid[i]==PlayerCar::four_wd;
+            if(grid[i]==PlayerCar::four_wd)poses[i].descriptor=n64::four_wd_player_shell;
         }
         const auto& b=race.car(slot).body;
         const auto surface=road.sample(race.bridge_poses());

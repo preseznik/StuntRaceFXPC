@@ -65,9 +65,37 @@ void check(const srf::Rom& rom,srf::LocalCourse course,srf::DrivingPhysics physi
         std::cout<<"Course "<<course.index<<" phase "<<solo.phase()<<" CPU laps "<<solo.car(1).body.word(0x7a)<<std::endl;
         require(solo.result()==1 && solo.car(1).body.word(0x7a)==3,"CPU did not complete three laps");
         LocalRace unattended(rom,course,PlayerCar::four_wd,PlayerCar::coupe,false);
-        for(unsigned i=0;i<5000 && !unattended.result();++i)unattended.step({});
-        require(unattended.computer(0) && unattended.computer(1) && unattended.result().has_value(),
-                "Unattended Battle did not finish");
+        for(unsigned i=0;i<100;++i)unattended.step({});
+        require(!unattended.computer(0) && !unattended.computer(1) && !unattended.result(),
+                "Two-player Battle must keep both idle cars under human control");
+        for(unsigned i=0;i<36;++i)unattended.step({0,0x10});
+        require(unattended.car(1).body.word(0x4a)>unattended.car(0).body.word(0x4a),
+                "Player 2 must be able to start driving after the old AI takeover deadline");
+        const std::array extra{PlayerCar::f_type,PlayerCar::four_wd};
+        for(unsigned count:{3u,4u}){
+            LocalRace multiplayer(rom,course,PlayerCar::four_wd,PlayerCar::coupe,false,std::span(extra).first(count-2),physics);
+            require(multiplayer.count()==count,"Wrong expanded Battle grid size");
+            for(unsigned seat=0;seat<count;++seat) {
+                multiplayer.reset();
+                const auto initial=multiplayer.car(seat).body;
+                for(unsigned other=0;other<seat;++other) {
+                    const auto& body=multiplayer.car(other).body;
+                    require(initial.word(0x1e)!=body.word(0x1e) || initial.word(0x22)!=body.word(0x22),
+                            "Battle grid has overlapping seats");
+                }
+                for(unsigned tick=0;tick<100;++tick)multiplayer.step({});
+                require(!multiplayer.result() && !multiplayer.computer(seat),"Idle Battle seat stopped being human");
+                std::array<std::uint16_t,max_lan_drivers> buttons{};
+                buttons[seat]=0x10;
+                for(unsigned tick=0;tick<8;++tick)multiplayer.step(buttons);
+                const auto& moving=multiplayer.car(seat).body;
+                require(std::int16_t(moving.word(0x4a))>0,"Expanded Battle seat cannot accelerate");
+                for(unsigned other=0;other<count;++other){
+                    const bool throttle=(multiplayer.car(other).body.word(0x42)&0x10)!=0;
+                    require(throttle==(other==seat),"Battle throttle reached the wrong seat");
+                }
+            }
+        }
         const auto finish=solo.phase();
         solo.step({0x40,0});require(solo.phase()==finish,"Finished race advanced");
         solo.reset();
@@ -538,11 +566,43 @@ void check_enhanced_physics(const srf::Rom& rom) {
             "Enhanced suspension did not absorb the landing");
 }
 }
+namespace {
+void check_battle_circuit_grids(const srf::Rom& rom) {
+    using namespace srf;
+    constexpr std::array extra{PlayerCar::f_type,PlayerCar::rally_truck};
+    for(const auto& course:lan_courses) {
+        const auto scene=extract_course_scene(rom,static_cast<CourseId>(course.index));
+        for(unsigned count:{2u,3u,4u}) {
+            LocalRace race(rom,course,PlayerCar::four_wd,PlayerCar::coupe,false,
+                           std::span(extra).first(count-2),DrivingPhysics::original,true);
+            require(race.count()==count,"Wrong number of players on the regular Battle grid");
+            for(unsigned seat=0;seat<count;++seat) {
+                race.reset();
+                const auto& grid=scene.grid.at(seat).value();
+                const auto& body=race.car(seat).body;
+                require(body.word(0x1e)==std::uint16_t(grid.position.x) &&
+                        body.word(0x22)==std::uint16_t(grid.position.z) &&
+                        body.word(0x24)==std::uint16_t(grid.orientation<<8),"Battle circuit lost a LAN starting slot");
+                for(unsigned i=0;i<12;++i)race.step({});
+                std::array<std::uint16_t,max_lan_drivers> buttons{};
+                buttons[seat]=0x10;
+                for(unsigned i=0;i<15 && !race.result();++i)race.step(buttons);
+                require(!race.result() && !race.computer(seat) && std::int16_t(body.word(0x4a))>0,
+                        "A player could not drive from the regular Battle grid");
+                for(unsigned other=0;other<count;++other)
+                    require(bool(race.car(other).body.word(0x42)&0x10)==(other==seat),"Battle circuit sent throttle to the wrong driver");
+            }
+        }
+        std::wcout<<course.name<<L": verified 2, 3 and 4 Battle drivers\n";
+    }
+}
+}
 int wmain(){
     try{
         const auto path=_wgetenv(L"SRF_ROM");if(!path)return 77;
         const auto rom=srf::Rom::load(path);
         for(const auto course:srf::battle_courses)check(rom,course);
+        check_battle_circuit_grids(rom);
         check(rom,srf::practice_course);
         check(rom,srf::practice_course,srf::DrivingPhysics::enhanced);
         check_enhanced_physics(rom);
