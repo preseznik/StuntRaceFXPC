@@ -31,6 +31,8 @@ internal sealed class MultiplayerPanel : UserControl
     private readonly TableLayoutPanel sections = LauncherDesign.Columns(100,0);
     private readonly TableLayoutPanel browser = LauncherDesign.CardBox("Available lobbies");
     private string? previewStage, bannerPath;
+    private bool previewsSkipped;
+    private bool flightRaces, watercraftRaces, syncingLobby;
     private int buildVersion;
     private string defaultTrack = GameContent.DefaultCourse;
     private readonly TableLayoutPanel actions = LauncherDesign.Columns(59, 41);
@@ -55,21 +57,17 @@ internal sealed class MultiplayerPanel : UserControl
     internal void SetCustomContent(bool enabled)
     {
         customContent = enabled;
-        UpdateChoices(enabled);
+        RefreshLobby();
         servers.Items.Clear(); servers.Visible = false; emptyHint.Visible = true;
     }
     private void UpdateChoices(bool enabled)
     {
-        if (enabled == car.Items.Contains(GameContent.CustomCarName)) return;
-        if (enabled) {
-            track.Items.AddRange(GameContent.CustomCourses);
-            car.Items.AddRange(GameContent.CustomCars.Select(GameContent.DisplayCar).ToArray());
-        } else {
-            if (track.SelectedItem is GameCourse selected && GameContent.IsCustomCourse(selected.Id)) track.SelectedIndex = 0;
-            if (GameContent.CustomCars.Contains(Car)) car.SelectedIndex = 0;
-            foreach (var course in GameContent.CustomCourses) track.Items.Remove(course);
-            foreach (var id in GameContent.CustomCars) car.Items.Remove(GameContent.DisplayCar(id));
-        }
+        foreach (var course in GameContent.CustomCourses) SetTrack(course, enabled);
+    }
+    private void SetTrack(GameCourse course, bool enabled)
+    {
+        if (enabled && !track.Items.Contains(course)) track.Items.Add(course);
+        else if (!enabled) track.Items.Remove(course);
     }
     private bool busy;
     private string Car => GameContent.CustomCars.FirstOrDefault(id => GameContent.DisplayCar(id) == car.Text) ?? car.Text.ToLowerInvariant();
@@ -162,8 +160,12 @@ internal sealed class MultiplayerPanel : UserControl
         host.Click += async (_, _) => await Execute(() => Connect(true));
         join.Click += async (_, _) => await Execute(() => Connect(false));
         leave.Click += (_, _) => lobby?.Dispose();
-        car.SelectedIndexChanged += async (_, _) => await Execute(() => lobby?.SetDriver(Car, false) ?? Task.CompletedTask);
-        track.SelectedIndexChanged += async (_, _) => await Execute(() => lobby?.SelectCourse(((GameCourse)track.SelectedItem!).Id) ?? Task.CompletedTask);
+        car.SelectedIndexChanged += async (_, _) => { if (!syncingLobby) await Execute(() => lobby?.SetDriver(Car, false) ?? Task.CompletedTask); };
+        track.SelectedIndexChanged += async (_, _) =>
+        {
+            if (!syncingLobby && track.SelectedItem is GameCourse course)
+                await Execute(() => lobby?.SelectCourse(course.Id) ?? Task.CompletedTask);
+        };
         ready.Click += async (_, _) => await Execute(() => lobby!.SetDriver(Car, !lobby.Local.Ready));
         start.Click += async (_, _) => await Execute(() => lobby!.Start(false));
         force.Click += async (_, _) => await Execute(() => lobby!.Start(true));
@@ -177,9 +179,10 @@ internal sealed class MultiplayerPanel : UserControl
         RefreshLobby();
     }
 
-    internal void SetPreviewSource(string? stage, int version, string trackId)
+    internal void SetPreviewSource(string? stage, int version, string trackId, bool skipped, bool flight = false, bool watercraft = false)
     {
-        previewStage = stage; buildVersion = version; defaultTrack = trackId; UpdateBannerImage();
+        previewStage = stage; buildVersion = version; defaultTrack = trackId; previewsSkipped = skipped;
+        flightRaces = flight; watercraftRaces = watercraft; UpdateBannerImage();
     }
 
     private void UpdateBannerImage()
@@ -192,7 +195,8 @@ internal sealed class MultiplayerPanel : UserControl
         var previous = banner.CourseImage; banner.CourseImage = null;
         try
         {
-            if (path != null && File.Exists(path))
+            if (path != null && previewsSkipped) banner.CourseImage = new Bitmap(PreviewArt.WinForms);
+            else if (path != null && File.Exists(path))
             {
                 using var source = Image.FromFile(path); banner.CourseImage = new Bitmap(source);
             }
@@ -334,7 +338,7 @@ internal sealed class MultiplayerPanel : UserControl
         {
             CancelScan(); discoveryError.Text = ""; chat.Items.Clear();
             lobby = new LanLobby(hosting, name.Text, Car, grid => launch(grid, (RaceStyle)style.SelectedIndex), (int)capacity.Value,
-                customContent, EnhancedPhysics, buildVersion >= GameContent.RacerPhysicsVersion);
+                customContent, EnhancedPhysics, buildVersion >= GameContent.RacerPhysicsVersion, flightRaces, watercraftRaces);
             lobby.Changed += RefreshLobby;
             lobby.Log += Append;
             RefreshLobby();
@@ -371,23 +375,40 @@ internal sealed class MultiplayerPanel : UserControl
         room.Visible = active;
         discovery.Visible = !active;
         bool racing = active && lobby!.Racing;
+        bool flying = active && lobby!.Course == GameContent.FlightTrack;
         capacity.Enabled = servers.Enabled = name.Enabled = address.Enabled = host.Enabled = join.Enabled = !active && !busy;
         if (active && lobby!.Connected) capacity.Value = lobby.Drivers.Length;
         leave.Enabled = active;
-        style.Enabled = car.Enabled = !racing;
+        style.Enabled = !racing;
+        car.Enabled = !racing && !flying;
         banner.Text = active ? GameContent.Course(lobby!.Course).Name : "Find a lobby";
         banner.Subtitle = active ? (lobby!.Host ? "LAN lobby   /   Hosting" : "LAN lobby   /   Guest") : "Race with drivers on your local network.";
-        if (active && lobby!.EnhancedPhysics) banner.Subtitle += "   /   Enhanced physics";
+        if (active && lobby!.EnhancedPhysics && !GameContent.IsEvent(lobby.Course)) banner.Subtitle += "   /   Enhanced physics";
         UpdateBannerImage(); banner.Invalidate();
         join.Enabled = !active && !busy && address.Text.Trim().Length > 0;
         trackLabel.Visible = track.Visible = more.Visible = start.Visible = active && lobby!.Host;
         track.Enabled = active && lobby!.Host && !racing;
-        if (active && track.SelectedItem is GameCourse selected && selected.Id != lobby!.Course)
-            track.SelectedItem = GameContent.Course(lobby.Course);
         ready.Enabled = connected && !racing;
-        UpdateChoices(customContent && (!active || lobby!.CustomAllowed));
-        if (racing && !lobby!.Host)
-            car.SelectedIndex = car.FindStringExact(GameContent.DisplayCar(lobby.Local.Car));
+        syncingLobby = true;
+        try
+        {
+            var custom = customContent && (!active || lobby!.CustomAllowed);
+            UpdateChoices(custom);
+            SetTrack(GameContent.CalderaRun, active && lobby!.FlightAllowed);
+            SetTrack(GameContent.CoralWake, active && lobby!.WatercraftAllowed);
+            var mode = active ? lobby!.Course : null;
+            var selected = active ? lobby!.Local.Car : Car;
+            var ids = GameContent.IsEvent(mode) ? GameContent.EventVehicles(mode) : LanLobby.Cars.Concat(custom ? GameContent.CustomCars : []);
+            var names = ids.Select(GameContent.DisplayCar).ToArray();
+            if (!car.Items.Cast<string>().SequenceEqual(names))
+            {
+                car.Items.Clear();
+                car.Items.AddRange(names);
+            }
+            car.SelectedIndex = Math.Max(0, car.FindStringExact(GameContent.DisplayCar(selected)));
+            track.SelectedItem = GameContent.Course(active ? lobby!.Course : GameContent.DefaultCourse);
+        }
+        finally { syncingLobby = false; }
         ready.Text = active && lobby!.Local.Ready ? "Unready" : "Ready";
         force.Text = active && lobby!.Host && !connected && !racing ? "Force Start (CPU)" : "Force Start";
         force.Enabled = active && lobby!.Host && !racing;

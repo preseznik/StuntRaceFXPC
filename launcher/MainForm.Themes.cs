@@ -152,7 +152,7 @@ internal sealed partial class MainForm
         atlas.Visible = show; preview.Visible = !show;
         if (!show || syncingTiles) return;
         var picker = VrSelected ? vrCourse : course;
-        var selectedCar = VrSelected ? VrCarId : CarId;
+        var selectedCar = VrSelected ? VrCarId : RoadCarId;
         var catalog = (stage, selectedCar, SelectedStyle, picker.Items.Count);
         syncingTiles = true;
         try
@@ -195,4 +195,3 @@ internal sealed partial class MainForm
         content.Controls.Add(library);
     }
 }
-

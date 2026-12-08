@@ -62,6 +62,10 @@ internal sealed partial class MainForm
         graphics.Name = "GraphicsShortcut";
         graphics.Click += (_, _) => { graphicsProfile.SelectedItem = LaunchProfile; OpenSettings(settingsTabs.TabPages[0]); };
         setup.Controls.Add(graphics);
+        flightEvent.Click += (_, _) => OpenFlight();
+        setup.Controls.Add(flightEvent);
+        watercraftEvent.Click += (_, _) => OpenWatercraft();
+        setup.Controls.Add(watercraftEvent);
         weather.Items.AddRange(["Clear", "Partly cloudy", "Overcast", "Fog", "Rain"]);
         weather.SelectedIndex = 0;
         for (int hour = 0; hour < 24; hour++) timeOfDay.Items.Add($"{hour:00}:00");
@@ -173,7 +177,7 @@ internal sealed partial class MainForm
     private void BrowseCourses()
     {
         var picker = VrSelected ? vrCourse : course;
-        var selectedCar = VrSelected ? VrCarId : CarId;
+        var selectedCar = VrSelected ? VrCarId : RoadCarId;
         using var gallery = new CourseGallery(picker.Items.Cast<GameCourse>(), (GameCourse)picker.SelectedItem!,
             output.Text, selectedCar, SelectedStyle);
         design.Apply(gallery);

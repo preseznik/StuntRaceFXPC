@@ -38,7 +38,7 @@ internal sealed class ControllerDialog : Form
         {
             var combo = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList,
                 DisplayMember = nameof(Choice.Label), ValueMember = nameof(Choice.Value), AccessibleName = binding.Label };
-            foreach (var value in binding.Axis ? ControllerProfile.Axes : ControllerProfile.Buttons)
+            foreach (var value in ControllerProfile.Choices(binding))
                 combo.Items.Add(new Choice(value, ControllerProfile.LabelFor(value)));
             fields.Add(binding.Key, combo);
             AddRow(binding.Label, combo);

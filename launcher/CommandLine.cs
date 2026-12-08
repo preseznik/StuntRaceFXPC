@@ -41,13 +41,13 @@ internal static class CommandLine
                 bitmap.Save(Required(args, "--output"), System.Drawing.Imaging.ImageFormat.Png);
                 return 0;
             }
-            if (args[0] is not ("--verify-rom" or "--build-preview" or "--build-race")) throw new ArgumentException("Use --verify-rom or --build-race, with --rom <file> --output <folder> [--source <folder>] [--cancel-after-ms <n>]. Or --configure-controller --output <folder>; --self-test --output <folder>.");
+            if (args[0] is not ("--verify-rom" or "--build-preview" or "--build-race")) throw new ArgumentException("Use --verify-rom or --build-race, with --rom <file> --output <folder> [--source <folder>] [--skip-previews] [--cancel-after-ms <n>]. Or --configure-controller --output <folder>; --self-test --output <folder>.");
             var source = Optional(args, "--source") ?? BuildPipeline.FindSource();
             var pipeline = new BuildPipeline(source, Console.WriteLine);
             using var cancel = new CancellationTokenSource();
             if (Optional(args, "--cancel-after-ms") is { } milliseconds) cancel.CancelAfter(int.Parse(milliseconds));
             if (args[0] == "--verify-rom") await pipeline.VerifyAsync(Required(args, "--rom"), Required(args, "--output"), cancel.Token);
-            else await pipeline.BuildAsync(Required(args, "--rom"), Required(args, "--output"), cancel.Token);
+            else await pipeline.BuildAsync(Required(args, "--rom"), Required(args, "--output"), cancel.Token, skipPreviews: args.Contains("--skip-previews"));
             return 0;
         }
         catch (OperationCanceledException) { Console.Error.WriteLine("Cancelled. Previous successful build preserved."); return 2; }

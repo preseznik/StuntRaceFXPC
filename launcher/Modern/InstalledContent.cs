@@ -5,6 +5,9 @@ namespace StuntRaceFX.Launcher.Modern;
 internal sealed record InstalledContent(BuildRecord? Record, string? Stage, HashSet<string> Worlds)
 {
     internal int Version => Record?.ContentVersion ?? -1;
+    internal bool PreviewsSkipped => Record?.PreviewsSkipped == true;
+    internal bool FlightRaces => Record is { FlightRaces: true, FlightRevision: GameContent.FlightRulesRevision };
+    internal bool WatercraftRaces => WatercraftLaunch.SupportsRaces(Record);
 
     internal static InstalledContent Read(string output)
     {
@@ -19,6 +22,10 @@ internal sealed record InstalledContent(BuildRecord? Record, string? Stage, Hash
     {
         if (Stage == null) return "Choose your ROM and build the game in Game files.";
         bool vr = RaceLaunch.Vr(s);
+        if (s.QuickRace && !vr && s.Course == GameContent.FlightTrack)
+            return s.CustomContent && FlightRaces ? null : "Rebuild from Game files to race Caldera Run.";
+        if (s.QuickRace && !vr && s.Course == GameContent.WatercraftEvent)
+            return s.CustomContent && WatercraftRaces ? null : "Rebuild from Game files to race Coral Wake.";
         if (s.QuickRace && s.EnhancedPhysics && Version < GameContent.EnhancedPhysicsVersion)
             return "Rebuild the game or turn off Enhanced physics in Settings → Gameplay.";
         var style = RaceLaunch.Style(s);
@@ -46,8 +53,9 @@ internal sealed class CaptureLibrary
 {
     private readonly Dictionary<(string, int), Task<BitmapImage?>> cache = [];
     private readonly SemaphoreSlim decoders = new(3);
-    internal Task<BitmapImage?> Load(string? stage, string file, int width)
+    internal Task<BitmapImage?> Load(string? stage, string file, int width, bool usePlaceholder = false)
     {
+        if (usePlaceholder) return Task.FromResult<BitmapImage?>(PreviewArt.Wpf);
         if (stage == null) return Task.FromResult<BitmapImage?>(null);
         var key = (Path.Combine(stage, file), width);
         if (cache.TryGetValue(key, out var pending)) return pending;
@@ -73,4 +81,3 @@ internal sealed class CaptureLibrary
     }
     internal void Clear() => cache.Clear();
 }
-

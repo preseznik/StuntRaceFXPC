@@ -20,17 +20,31 @@ internal static class GameContent
     internal const int LunarRoverVersion = 139;
     internal const string RallyTruck = "rally-truck";
     internal const int RallyTruckVersion = 147;
+    internal const string FlightCar = "tern-7", FlightTrack = "caldera-run";
+    internal const int FlightRulesRevision = 2;
+    internal const string WatercraftEvent = "coral-wake", Skimmer = "skimmer", Switchback = "switchback";
+    internal const int WatercraftRulesRevision = 3;
+    internal static readonly string[] WatercraftModels = [Skimmer, Switchback];
+    internal static bool IsEvent(string? course) => course is FlightTrack or WatercraftEvent;
+    internal static string[] EventVehicles(string? course) => course switch
+    {
+        FlightTrack => [FlightCar], WatercraftEvent => WatercraftModels, _ => []
+    };
+    internal static string WatercraftModel(string? id) => id == Switchback ? Switchback : Skimmer;
     internal static string DisplayCar(string id) => id switch
     {
-        CustomCar => CustomCarName, CargoCar => "CARGO", LunarRover => "LUNAR ROVER", RallyTruck => "RALLY TRUCK", _ => id
+        CustomCar => CustomCarName, CargoCar => "CARGO", LunarRover => "LUNAR ROVER", RallyTruck => "RALLY TRUCK",
+        FlightCar => "TERN-7", Skimmer => "SKIMMER", Switchback => "SWITCHBACK", _ => id
     };
     internal static readonly GameCourse CustomCourse = new("ember-mesa", "Ember Mesa", 1655, CustomContentVersion, CustomContentVersion);
     internal static readonly GameCourse CityCourse = new("kasumi-loop", "Kasumi Inner Loop", 2243, 123, 123);
     internal static readonly GameCourse LunarCourse = new("lunar-outpost", "Lunar Outpost", 3253, 138, 138);
+    internal static readonly GameCourse CalderaRun = new(FlightTrack, "Caldera Run", 0, 148, int.MaxValue);
+    internal static readonly GameCourse CoralWake = new(WatercraftEvent, "Coral Wake", 0, 148, int.MaxValue);
     internal static readonly GameCourse[] CustomCourses = [CustomCourse, CityCourse, LunarCourse];
     internal static readonly string[] CustomCars = [CustomCar, CargoCar, LunarRover, RallyTruck];
     internal static bool IsCar(string id) => id is "4wd" or "coupe" or "f-type" || CustomCars.Contains(id);
-    internal static bool IsCustomCourse(string id) => CustomCourses.Any(c => c.Id == id);
+    internal static bool IsCustomCourse(string id) => IsEvent(id) || CustomCourses.Any(c => c.Id == id);
     internal static bool IsCustom(string course, string car) => IsCustomCourse(course) || CustomCars.Contains(car);
     internal static int RequiredCustomVersion(string course, string car) => Math.Max(
         Course(course).MinimumContentVersion, car switch
@@ -44,7 +58,8 @@ internal static class GameContent
     internal const string RebuildPreviewMessage = "Rebuild game to preview";
     internal static bool AllowsCourse(string id, bool custom) => Courses.Any(c => c.Id == id) || custom && IsCustomCourse(id);
     internal const string DefaultCourse = "easy-ride";
-    internal static bool SupportsEnhancedStyles(string course, string car) => IsCar(car) && AllowsCourse(course, true);
+    internal static bool SupportsEnhancedStyles(string course, string car) =>
+        IsEvent(course) ? EventVehicles(course).Contains(car) : IsCar(car) && AllowsCourse(course, true);
     internal static int StyleVersion(string course, string car, RaceStyle style) => IsCustom(course, car) ? RequiredCustomVersion(course, car) : car == "f-type" ? FTypeStyleVersion
         : car == "coupe" ? CoupeStyleVersion
         : course == "harbor-city" ? HarborCityStyleVersion
@@ -143,7 +158,7 @@ internal static class GameContent
     internal const int FourDriverLanVersion = 119;
     internal const int EnhancedPhysicsVersion = 124;
     internal const int RacerPhysicsVersion = 144;
-    internal const int CurrentVersion = RallyTruckVersion;
+    internal const int CurrentVersion = 148;
     internal static string DrivingPhysicsHelp =>
         "Applies to practice, Quick Race and LAN races you host. Hold Shift or the right bumper and steer at speed. " +
         "Blue sparks mean you can release for a boost (0.7 seconds). Gold sparks mean full boost (2 seconds). " +
@@ -165,6 +180,8 @@ internal static class GameContent
         [CustomCourse.Id] = CustomContentVersion,
         [CityCourse.Id] = CityCourse.MinimumContentVersion,
         [LunarCourse.Id] = LunarCourse.MinimumContentVersion,
+        [FlightTrack] = CalderaRun.MinimumContentVersion,
+        [WatercraftEvent] = CoralWake.MinimumContentVersion,
         ["harbor-city"] = AllSpeedTraxLanVersion
     };
     internal static bool SupportsVr(GameCourse course, string car, int version) =>
@@ -188,8 +205,11 @@ internal static class GameContent
         new("harbor-city", "Harbor City", 2613, 12)
     ];
 
-    internal static GameCourse Course(string id) => CustomCourses.Concat(Courses).FirstOrDefault(course => course.Id == id)
-        ?? throw new ArgumentException("Unsupported course.");
+    internal static GameCourse Course(string id) => id switch
+    {
+        FlightTrack => CalderaRun, WatercraftEvent => CoralWake,
+        _ => CustomCourses.Concat(Courses).FirstOrDefault(course => course.Id == id) ?? throw new ArgumentException("Unsupported course.")
+    };
 
     internal static string AssetDirectory(string stage, string course)
     {
@@ -198,7 +218,28 @@ internal static class GameContent
     }
 
     internal static string CaptureName(string course, string car, RaceStyle style, int version) =>
+        course == FlightTrack ? FlightPreviewName(style) : course == WatercraftEvent ? WatercraftPreviewName(style, car) :
         style == RaceStyle.Original ? version >= 2 ? $"preview-{course}-{car}.png" : $"preview-{car}.png"
         : GameContent.StylePreview(course, car, style, version);
 
+    internal static string FlightPreviewName(RaceStyle style) => style switch
+    {
+        RaceStyle.N64 => "preview-caldera-run-tern-7-n64.png",
+        RaceStyle.Remastered => "preview-caldera-run-tern-7-remastered.png",
+        _ => "preview-caldera-run-tern-7.png"
+    };
+
+    internal static string WatercraftPreviewName(RaceStyle style, string? model = null)
+    {
+        var vehicle = model == Switchback ? "-switchback" : "";
+        var suffix = style == RaceStyle.N64 ? "-n64" : style == RaceStyle.Remastered ? "-remastered" : "";
+        return $"preview-coral-wake{vehicle}{suffix}.png";
+    }
+
+    internal static string[] FlightStyleArguments(RaceStyle style, bool lowRaster) => style switch
+    {
+        RaceStyle.N64 => lowRaster ? ["--n64", "--n64-240p"] : ["--n64"],
+        RaceStyle.Remastered => ["--remastered"],
+        _ => []
+    };
 }

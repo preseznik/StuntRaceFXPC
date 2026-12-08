@@ -14,6 +14,7 @@ struct GamepadInput {
     // Present only for an armed proportional stick: -32767 left, +32767 right.
     std::optional<std::int16_t> steering_q15;
     float look_x=0,look_y=0;
+    bool flight_fire=false;
 };
 // Keyboard steering takes priority over the stick and uses original full input.
 GamepadInput combine_player_input(std::uint16_t keyboard,GamepadInput gamepad);
@@ -28,6 +29,8 @@ public:
     Gamepad(const Gamepad&)=delete;
     Gamepad& operator=(const Gamepad&)=delete;
     GamepadInput poll(bool focused,bool camera_look=false,const Gamepad* other_player=nullptr);
+    GamepadInput poll_flight(bool focused,bool right_stick);
+    GamepadInput poll_watercraft(bool focused);
     MenuButton poll_menu(bool focused);
     std::uint16_t poll_frontend(bool focused); // Held buttons in SNES controller bit order.
     CourseMapButtons poll_course_map(bool focused);

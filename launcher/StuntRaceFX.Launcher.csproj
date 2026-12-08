@@ -9,9 +9,10 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>StuntRaceFX.Launcher</AssemblyName>
-    <Version>0.1.147</Version>
+    <Version>0.1.148</Version>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Art/SkippedCoursePreview.png" LogicalName="SkippedCoursePreview.png" />
     <Resource Include="Modern/Fonts/BarlowCondensed-BoldItalic.ttf" />
     <Resource Include="Modern/Fonts/OFL.txt" />
     <Using Include="System.IO" />

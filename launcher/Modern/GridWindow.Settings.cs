@@ -272,7 +272,7 @@ internal partial class GridWindow
         try { config = draft ?? ControllerProfile.Load(path); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { config = new(); Hint(panel, ex.Message); }
         foreach (var binding in ControllerProfile.Bindings)
-            Pick(panel, binding.Label, binding.Axis ? ControllerProfile.Axes : ControllerProfile.Buttons, config[binding.Key], v => config.Set(binding.Key, v), format: ControllerProfile.LabelFor);
+            Pick(panel, binding.Label, ControllerProfile.Choices(binding), config[binding.Key], v => config.Set(binding.Key, v), format: ControllerProfile.LabelFor);
         Pick(panel, "Steering response", new[] { "digital", "analog" }, config["steering_mode"], v => config.Set("steering_mode", v));
         var dead = new TextBox { Text = config["deadzone"] }; var trigger = new TextBox { Text = config["trigger_threshold"] };
         Field(panel, "Stick deadzone (1–30000)", dead); Field(panel, "Trigger threshold (1–30000)", trigger);
@@ -320,6 +320,8 @@ internal partial class GridWindow
         rom.TextChanged += (_, _) => settings = settings with { RomPath = rom.Text };
         output.TextChanged += (_, _) => settings = settings with { OutputPath = output.Text };
         output.LostKeyboardFocus += async (_, _) => { if (output.Text != loadedOutput && !string.IsNullOrWhiteSpace(output.Text)) await ReadBuild(); };
+        Toggle(group, "Skip course previews", settings.SkipPreviews,
+            v => settings = settings with { SkipPreviews = v }, build == null).Name = "SkipPreviews";
         ActionButton(group, "Verify ROM", () => _ = RunBuild(false), build == null);
         ActionButton(group, "Build game", () => _ = RunBuild(true), build == null);
         if (build != null) ActionButton(group, "Cancel build", () => build.Cancel());
@@ -369,7 +371,7 @@ internal partial class GridWindow
                 {
                     if (!closed && build == cancel) ShowBuildProgress(status);
                 });
-                await Task.Run(() => pipeline.BuildAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token, buildProgress));
+                await Task.Run(() => pipeline.BuildAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token, buildProgress, snapshot.SkipPreviews));
             }
             else await Task.Run(() => pipeline.VerifyAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token));
             message = compile ? "Build complete." : "ROM verified.";
@@ -386,4 +388,3 @@ internal partial class GridWindow
         if (!closed) Say(message);
     }
 }
-

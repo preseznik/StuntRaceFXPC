@@ -1,0 +1,22 @@
+Stunt Race FX PC — Build 148
+
+Two new desktop add-ons are available in Classic, N64 Mode with optional 240p rendering, and Remastered. Each has a solo time trial, Quick Race against three bots, and LAN for up to four players with bots filling empty seats.
+
+Caldera Run
+
+- Fly the Tern-7 through 20 rings. Skim a fishing village, circle an offshore aircraft carrier, fly through a natural lava tube, and pass a waterfall lake before crossing the erupting crater.
+- Brake to tighten turns and venture off the racing line for seven boost refill pickups. On Xbox, A accelerates, LT brakes, and X boosts. Choose your flight stick and pitch direction in the add-on dialog.
+- Fire with F or Xbox RT. Scenery hits splash cyan. Hits on other pilots produce a smaller yellow splash and slow them for one second. You can remap firing in Controls.
+
+Coral Wake
+
+- Ride the seated Skimmer or the stand-up Switchback through 16 alternating red and yellow buoy gates. Turn slowly in place, shift your weight to jump and land, and watch the Switchback's handle pole fold as you crouch.
+- Ride bigger swell sets in three stretches. Take optional ramp shortcuts over a fishing boat and a sandy spit, or follow the open-water bypasses to the same gates. A dolphin occasionally swims alongside, flips above the water, and dives.
+- The chase camera lags behind slow pivots and vertical motion. It tilts up gently on larger jumps and settles as you land.
+- While airborne, flick forward then back for a backflip, left then right or right then left for a barrel roll, and back then forward to crouch and dive briefly underwater. On keyboard, use Q then E, A then D or D then A, and E then Q respectively.
+
+Launcher
+
+- Turn on Skip course previews in Settings → Game files for faster builds and rebuilds. The launcher shows a lightweight pixel-art placeholder and still runs asset, startup, and race replay checks. Both launcher interfaces remember your choice.
+
+After updating, choose Rebuild game. Enable Custom content and select Desktop in Quick Race to access the new events. For LAN, update and rebuild on each PC.

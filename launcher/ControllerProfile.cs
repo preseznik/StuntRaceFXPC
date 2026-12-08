@@ -18,14 +18,18 @@ internal sealed class ControllerProfile
         new("restart", "Restart race", "back"),
         new("recenter", "Recenter VR seat", "rightstick"),
         new("camera_cycle", "Cycle camera", "north"),
+        new("flight_fire", "Fire (Tern-7)", "righttrigger"),
         new("steering_axis", "Steering axis", "leftx", true),
         new("accelerate_axis", "Accelerator axis", "righttrigger", true),
         new("brake_axis", "Brake axis", "lefttrigger", true),
+        new("watercraft_pitch_axis", "Pitch (Coral Wake)", "lefty", true),
     ];
     internal static readonly string[] Buttons = ["none", "south", "east", "west", "north", "back", "guide", "start",
         "leftstick", "rightstick", "leftshoulder", "rightshoulder", "dpup", "dpdown", "dpleft", "dpright",
         "misc1", "paddle1", "paddle2", "paddle3", "paddle4", "touchpad", "misc2", "misc3", "misc4", "misc5", "misc6"];
     internal static readonly string[] Axes = ["none", "leftx", "lefty", "rightx", "righty", "lefttrigger", "righttrigger"];
+    internal static string[] Choices(ControllerBinding binding) => binding.Key == "flight_fire"
+        ? [.. Buttons, "lefttrigger", "righttrigger"] : binding.Axis ? Axes : Buttons;
     private readonly Dictionary<string, string> values = Bindings.ToDictionary(binding => binding.Key, binding => binding.Default);
 
     internal ControllerProfile() { values.Add("steering_mode", "digital"); values.Add("deadzone", "8000"); values.Add("trigger_threshold", "4000"); }
@@ -40,7 +44,7 @@ internal sealed class ControllerProfile
         if (binding != null)
         {
             if (!binding.Axis) value = value switch { "a" => "south", "b" => "east", "x" => "west", "y" => "north", _ => value };
-            if (!(binding.Axis ? Axes : Buttons).Contains(value))
+            if (!Choices(binding).Contains(value))
                 throw new InvalidDataException($"Unsupported {binding.Label.ToLowerInvariant()} binding: {value}");
         }
         else if (key == "steering_mode")
@@ -66,7 +70,8 @@ internal sealed class ControllerProfile
         {
             var line = source.Trim();
             if (line.StartsWith("# drift=", StringComparison.Ordinal) || line.StartsWith("# handbrake=", StringComparison.Ordinal) ||
-                line.StartsWith("# camera_cycle=", StringComparison.Ordinal)) line = line[2..];
+                line.StartsWith("# camera_cycle=", StringComparison.Ordinal) || line.StartsWith("# flight_fire=", StringComparison.Ordinal) ||
+                line.StartsWith("# watercraft_pitch_axis=", StringComparison.Ordinal)) line = line[2..];
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith(';')) continue;
             var separator = line.IndexOf('=');
             if (separator <= 0) throw new InvalidDataException("Controller settings require key=value lines.");
@@ -75,7 +80,7 @@ internal sealed class ControllerProfile
             if (!seen.Add(key)) throw new InvalidDataException($"Duplicate controller setting: {key}");
             profile.Set(key, line[(separator + 1)..]);
         }
-        if (!seen.Contains("camera_cycle") && Bindings.Any(b => !b.Axis && b.Key != "camera_cycle" && profile[b.Key] == profile["camera_cycle"]))
+        if (!seen.Contains("camera_cycle") && Bindings.Any(b => !b.Axis && b.Key is not ("camera_cycle" or "flight_fire") && profile[b.Key] == profile["camera_cycle"]))
             profile.Set("camera_cycle", "none");
         return profile;
     }
@@ -83,7 +88,7 @@ internal sealed class ControllerProfile
     internal string Serialize() => "# Stunt Race FX native controller profile\n" +
         string.Join('\n', Bindings.Select(binding => binding.Key).Concat(["steering_mode", "deadzone", "trigger_threshold"])
             // Older native builds ignore bindings they do not recognize in comments.
-            .Select(key => (key switch { "drift" => "# handbrake", "camera_cycle" => "# camera_cycle", _ => key }) + "=" + values[key])) + "\n";
+            .Select(key => (key switch { "drift" => "# handbrake", "camera_cycle" or "flight_fire" or "watercraft_pitch_axis" => "# " + key, _ => key }) + "=" + values[key])) + "\n";
 
     internal void Save(string path)
     {

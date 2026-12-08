@@ -38,7 +38,7 @@ internal partial class GridWindow : Window
     private Page page;
     private bool syncing, closed, starting;
     private int libraryGeneration, pictureGeneration;
-    private (string? Stage, string Car, RaceStyle Style, bool Custom)? tileKey;
+    private (string? Stage, string Car, RaceStyle Style, bool Custom, bool Flight)? tileKey;
     private readonly HashSet<string> collapsedCourseSections = [];
     private string settingsSection = "Graphics";
     private string profile = "";
@@ -82,7 +82,9 @@ internal partial class GridWindow : Window
         });
         CarChoice.SelectionChanged += (_, _) => EditSetup(() =>
         {
-            if (CarChoice.SelectedItem is Vehicle car) settings = RaceLaunch.Vr(settings) ? settings with { VrCar = car.Id } : settings with { Car = car.Id };
+            if (CarChoice.SelectedItem is Vehicle car && car.Id != GameContent.FlightCar)
+                settings = RaceLaunch.Vr(settings) ? settings with { VrCar = car.Id } :
+                    GameContent.WatercraftModels.Contains(car.Id) ? settings with { Watercraft = car.Id } : settings with { Car = car.Id };
         });
         WeatherChoice.SelectionChanged += (_, _) => { if (!syncing && WeatherChoice.SelectedIndex >= 0) settings = settings with { RemasteredWeather = GameContent.WeatherIds[WeatherChoice.SelectedIndex] }; };
         HourChoice.SelectionChanged += (_, _) => { if (!syncing && HourChoice.SelectedIndex >= 0) settings = settings with { RemasteredHour = HourChoice.SelectedIndex }; };
@@ -128,8 +130,12 @@ internal partial class GridWindow : Window
         }
     }
 
-    private Vehicle[] Cars(bool custom) => LanLobby.Cars.Concat(custom ? GameContent.CustomCars : []).Select(id => new Vehicle(id, GameContent.DisplayCar(id).ToUpperInvariant())).ToArray();
-    private GameCourse[] Courses(bool custom) => GameContent.Courses.Concat(custom ? GameContent.CustomCourses : []).ToArray();
+    private Vehicle[] Cars(bool custom, string? course = null) =>
+        (GameContent.IsEvent(course) ? GameContent.EventVehicles(course) : LanLobby.Cars.Concat(custom ? GameContent.CustomCars : []))
+            .Select(id => new Vehicle(id, GameContent.DisplayCar(id).ToUpperInvariant())).ToArray();
+    private GameCourse[] Courses(bool custom, bool flight = false, bool watercraft = false) => GameContent.Courses
+        .Concat(custom ? GameContent.CustomCourses : []).Concat(custom && flight ? [GameContent.CalderaRun] : [])
+        .Concat(custom && watercraft ? [GameContent.CoralWake] : []).ToArray();
     private static void SetContentChoices(ItemsControl picker, System.Collections.IEnumerable choices)
     {
         var view = new CollectionViewSource { Source = choices };
@@ -168,8 +174,8 @@ internal partial class GridWindow : Window
             var car = RaceLaunch.Car(settings); var style = RaceLaunch.Style(settings); bool vr = RaceLaunch.Vr(settings);
             DeskFull.IsChecked = !settings.QuickRace; DeskQuick.IsChecked = settings.QuickRace;
             ModeChoice.SelectedIndex = settings.QuickRace ? 1 : 0; DisplayChoice.SelectedIndex = vr ? 1 : 0;
-            int carCount = LanLobby.Cars.Length + (settings.CustomContent ? GameContent.CustomCars.Length : 0);
-            if (CarChoice.Items.Count != carCount) SetContentChoices(CarChoice, Cars(settings.CustomContent));
+            var cars = Cars(settings.CustomContent, settings.QuickRace && !vr ? settings.Course : null);
+            if (CarChoice.Items.Count != cars.Length) SetContentChoices(CarChoice, cars);
             CarChoice.SelectedValuePath = nameof(Vehicle.Id); CarChoice.SelectedValue = car;
             StyleChoice.SelectedIndex = (int)style;
             Conditions.Visibility = Show(style == RaceStyle.Remastered);
@@ -183,8 +189,8 @@ internal partial class GridWindow : Window
             DeskCourseField.Visibility = Show(DeskHome && settings.QuickRace);
             if (DeskCourseField.Visibility == Visibility.Visible)
             {
-                int trackCount = GameContent.Courses.Length + (settings.CustomContent ? GameContent.CustomCourses.Length : 0);
-                if (DeskCourse.Items.Count != trackCount) SetContentChoices(DeskCourse, Courses(settings.CustomContent));
+                var courses = Courses(settings.CustomContent, !vr, !vr);
+                if (DeskCourse.Items.Count != courses.Length) SetContentChoices(DeskCourse, courses);
                 DeskCourse.SelectedValue = RaceLaunch.Course(settings);
             }
             Tiles.Visibility = Show(!DeskHome && settings.QuickRace);
@@ -198,6 +204,10 @@ internal partial class GridWindow : Window
             Start.Content = settings.QuickRace ? "START RACE" : "START GAME";
             var reason = installed.BlockReason(settings);
             Start.IsEnabled = reason == null && !starting && build == null;
+            HeroWatercraft.Visibility = InlineWatercraft.Visibility = HeroFlight.Visibility = InlineFlight.Visibility =
+                Show(settings.QuickRace && settings.CustomContent && !vr);
+            HeroWatercraft.IsEnabled = InlineWatercraft.IsEnabled = HeroFlight.IsEnabled = InlineFlight.IsEnabled =
+                !starting && build == null && loadError == null;
             var rebuild = build == null ? RebuildOffer : null;
             Repair.Content = rebuild?.ActionText ?? "Open game files";
             Repair.Visibility = Show(build == null && (reason != null || rebuild != null));
@@ -205,7 +215,9 @@ internal partial class GridWindow : Window
                 GameContent.PreviewNeedsRebuild(GameContent.Course(RaceLaunch.Course(settings)), car, style, installed.Version);
             PreviewPlaceholder.Text = previewNeedsRebuild ? GameContent.RebuildPreviewMessage : "Course capture unavailable";
             SetupRepair.Visibility = Show(page == Page.Setup && previewNeedsRebuild && build == null);
-            if (page == Page.Play && build == null) Say(loadError ?? buildReadError ?? reason ?? rebuild?.Message);
+            if (page == Page.Play && build == null)
+                Say(loadError ?? buildReadError ?? reason ?? rebuild?.Message ??
+                    (settings.QuickRace && installed.PreviewsSkipped ? "Course previews skipped." : null));
             if (GalleryVisible) SyncSelectedTile();
         }
         finally { syncing = false; }
@@ -219,7 +231,7 @@ internal partial class GridWindow : Window
         if (page == Page.Play && look != LauncherLook.CourseAtlas)
         {
             var file = settings.QuickRace ? GameContent.CaptureName(RaceLaunch.Course(settings), car, style, installed.Version) : "native-smoke.png";
-            var image = await pictures.Load(installed.Stage, file, 960);
+            var image = await pictures.Load(installed.Stage, file, 960, settings.QuickRace && installed.PreviewsSkipped);
             if (!closed && generation == pictureGeneration) Hero.Source = image;
         }
         else if (GalleryVisible && !settings.QuickRace)
@@ -229,11 +241,13 @@ internal partial class GridWindow : Window
         }
         else if (GalleryVisible)
         {
-            var key = (installed.Stage, car, style, settings.CustomContent);
+            var flight = !RaceLaunch.Vr(settings);
+            var roadCar = flight ? settings.Car : settings.VrCar;
+            var key = (installed.Stage, roadCar, style, settings.CustomContent, flight);
             if (tileKey == key) return;
-            var rows = await Task.WhenAll(Courses(settings.CustomContent).Select(async c => new Tile(c,
-                await pictures.Load(installed.Stage, GameContent.CaptureName(c.Id, car, style, installed.Version), 320),
-                GameContent.PreviewNeedsRebuild(c, car, style, installed.Version))));
+            var rows = await Task.WhenAll(Courses(settings.CustomContent, flight, flight).Select(async c => new Tile(c,
+                await pictures.Load(installed.Stage, GameContent.CaptureName(c.Id, roadCar, style, installed.Version), 320, installed.PreviewsSkipped),
+                GameContent.PreviewNeedsRebuild(c, roadCar, style, installed.Version))));
             if (closed || generation != pictureGeneration) return;
             syncing = true;
             try { SetContentChoices(Tiles, rows); tileKey = key; SyncSelectedTile(); } finally { syncing = false; }
@@ -352,6 +366,33 @@ internal partial class GridWindow : Window
         try { Save(); var snapshot = settings; using var game = await Task.Run(() => RaceLaunch.Start(snapshot)); if (!closed) Say("Game launched."); }
         catch (Exception ex) { Say(ex.Message); }
         finally { starting = false; Start.IsEnabled = installed.BlockReason(settings) == null && build == null; }
+    }
+
+    private void OpenFlight(object sender, RoutedEventArgs e)
+    {
+        if (starting || build != null) return;
+        var owner = new System.Windows.Forms.NativeWindow();
+        owner.AssignHandle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        try
+        {
+            if (FlightLaunch.Choose(CurrentSettings(), look, owner) is not { } choice) return;
+            settings = settings with { FlightRightStick = choice.RightStick, InvertFlightPitch = choice.InvertPitch };
+            Save();
+            using var game = FlightLaunch.Start(settings);
+            Say("Caldera Run launched.");
+        }
+        catch (Exception error) { Say(error.Message); }
+        finally { owner.ReleaseHandle(); }
+    }
+
+    private void OpenWatercraft(object sender, RoutedEventArgs e)
+    {
+        if (starting || build != null) return;
+        var owner = new System.Windows.Forms.NativeWindow();
+        owner.AssignHandle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        try { if (WatercraftLaunch.Show(CurrentSettings(), look, owner)) Say("Coral Wake launched."); }
+        catch (Exception error) { Say(error.Message); }
+        finally { owner.ReleaseHandle(); }
     }
 
     private void WindowKey(object sender, KeyEventArgs e)

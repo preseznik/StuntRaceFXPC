@@ -17,7 +17,10 @@ internal static class RaceLaunch
     internal static DisplaySettings Display(LauncherSettings s, string profile) => s.GraphicsProfiles?.GetValueOrDefault(profile) ??
         (s.GraphicsProfiles == null ? new(s.Resolution, s.Borderless, s.DesktopFps, s.ExclusiveFullscreen) : new());
     internal static string Course(LauncherSettings s) => Vr(s) ? s.VrCourse : s.Course;
-    internal static string Car(LauncherSettings s) => Vr(s) ? s.VrCar : s.Car;
+    internal static string Car(LauncherSettings s) => Vr(s) ? s.VrCar : s.QuickRace ? s.Course switch
+    {
+        GameContent.FlightTrack => GameContent.FlightCar, GameContent.WatercraftEvent => GameContent.WatercraftModel(s.Watercraft), _ => s.Car
+    } : s.Car;
     internal static Process Start(LauncherSettings s, LanGrid? lan = null, RaceStyle? lanStyle = null) =>
         BuildPipeline.Start(Prepare(s, lan, lanStyle));
 
@@ -28,6 +31,10 @@ internal static class RaceLaunch
         if (practice)
             s = s with { QuickRace = true, NormalVr = false, EasyRideVr = Vr(s), Car = "4wd", VrCar = "4wd",
                 Course = GameContent.DefaultCourse, VrCourse = GameContent.DefaultCourse, QuickRaceStyle = "Original", VrStyle = "Original" };
+        if (lan?.Course == GameContent.FlightTrack || (lan == null && s.QuickRace && !Vr(s) && s.Course == GameContent.FlightTrack))
+            return FlightLaunch.Prepare(s, true, lan, lanStyle);
+        if (lan?.Course == GameContent.WatercraftEvent || (lan == null && s.QuickRace && !Vr(s) && s.Course == GameContent.WatercraftEvent))
+            return WatercraftLaunch.Prepare(s, true, lan, lanStyle);
         var vr = lan == null && Vr(s);
         var quality = RemasteredQuality.Read(s, vr);
         var style = lanStyle ?? Style(s);
@@ -76,11 +83,11 @@ internal static class RaceLaunch
             Course = !legacy && GameContent.AllowsCourse(s.Course, s.CustomContent) ? s.Course : GameContent.DefaultCourse,
             Car = legacy ? "4wd" : ValidCar(s.Car),
             VrCar = ValidCar(s.VrCar),
-            VrCourse = GameContent.AllowsCourse(s.VrCourse, s.CustomContent) ? s.VrCourse : GameContent.DefaultCourse,
+            VrCourse = !GameContent.IsEvent(s.VrCourse) && GameContent.AllowsCourse(s.VrCourse, s.CustomContent) ? s.VrCourse : GameContent.DefaultCourse,
+            Watercraft = GameContent.WatercraftModel(s.Watercraft),
             VrQuality = RemasteredQuality.Read(s, true),
             Upscaling = DesktopUpscaling.Read(s),
             GraphicsProfiles = profiles
         };
     }
 }
-

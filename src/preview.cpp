@@ -6,6 +6,8 @@
 #include "srf/native_race.hpp"
 #include "srf/audio_device.hpp"
 #include "srf/gamepad.hpp"
+#include "srf/flight.hpp"
+#include "srf/watercraft.hpp"
 #include "openxr_drive.hpp"
 #include "desktop_frame_limit.hpp"
 #include "srf/game_frontend.hpp"
@@ -43,6 +45,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -959,6 +962,39 @@ float4 drift_pixel(Pixel p):SV_TARGET {
     alpha*=1-smoothstep(.1,1,length(uv)+billow);
     return float4(float3(.72,.71,.69)*alpha,alpha);
 }
+#ifdef ENHANCED_SCENE
+float3 flight_material(float3 uv,float3 base,float seconds) {
+    float2 p=uv.xy;
+    if(uv.z < -64.5) {
+        float seams=max(panel_joint(p.x,12,.075),panel_joint(p.y,6,.06));
+        return base*(1-.28*seams+.17*(grain(p*.77)-.5));
+    }
+    if(uv.z < -63.5) {
+        float2 flow=p*float2(.072,.18)+seconds*float2(.08,-.28);
+#ifdef N64_MODE
+        float ripple=filtered_tile(flow*.28).g;
+#else
+        float ripple=grain(flow+1.6*grain(flow*.29));
+#endif
+        return base*(.89+.21*ripple)+float3(.07,.105,.115)*smoothstep(.59,.87,ripple);
+    }
+    if(uv.z < -62.5) {
+        float bars=grain(p*float2(.18,.56));
+        return base*(.90+.17*bars+.16*(grain(p*3.1)-.5));
+    }
+    if(uv.z < -61.5) {
+        float strata=grain(float2(p.x*.095,p.y*.31)+.75*grain(p*.12));
+        return base*(.74+.43*strata+.23*(grain(p*.95)-.5));
+    }
+#ifdef N64_MODE
+    float leaf=filtered_tile(p*.19).g;
+#else
+    float leaf=grain(p*float2(1.5,2.4));
+#endif
+    float patches=grain(p*.032);
+    return base*(.77+.34*patches+.21*leaf)+float3(.045,.037,.008)*smoothstep(.44,.80,patches);
+}
+#endif
 float4 pixel_main(Pixel p):SV_TARGET {
 #ifdef N64_MODE
     // A soft chassis shadow on the road also shades painted lines and chequers.
@@ -1043,7 +1079,7 @@ float4 pixel_main(Pixel p):SV_TARGET {
 #if ROAD_DETAIL
         across=road_coordinates(p.uv,p.color,p.world_pos.xz*sun.w);
 #endif
-        float3 albedo=scene_material(p.uv,p.color,weather_seconds,across);
+        float3 albedo=p.uv.z<=-60 ? flight_material(p.uv,p.color,weather_seconds) : scene_material(p.uv,p.color,weather_seconds,across);
         // Palette-tinted pavement already includes the current course fog.
         if(panorama_fog>0 && (p.uv.z>-20.5 || p.uv.z < -36.5 || (p.uv.z < -32.5 && p.uv.z > -34.5)))albedo=lerp(albedo,panorama_fog_color.rgb,panorama_fog);
         // At grazing angles wet asphalt catches the color of the low cloud deck.
@@ -1094,6 +1130,15 @@ float4 pixel_main(Pixel p):SV_TARGET {
             float3 reflection=reflect(-sun.xyz,normal);
             lit+=direct*.44*pow(saturate(dot(reflection,normalize(eye-p.world_pos))),38);
         }
+        if(abs(p.uv.z+64)<.1 && normal.y>.7) {
+            float2 wave=p.uv.xy*float2(.11,.23)+weather_seconds*float2(.12,-.33);
+            float2 ripples=float2(grain(wave),grain(wave+31))-.5;
+            float3 surface=normalize(normal+float3(ripples.x,0,ripples.y)*.105);
+            float3 view=finish_view(p.world_pos);
+            float fresnel=pow(1-saturate(dot(surface,view)),4);
+            lit=lerp(lit,mist_color(sun.xyz)*.72,fresnel*.56);
+            lit+=direct*.44*pow(saturate(dot(reflect(-sun.xyz,surface),view)),55);
+        }
 #if ROAD_DETAIL
         if(detail && wet>0) {
             float3 v=finish_view(p.world_pos);
@@ -1124,7 +1169,7 @@ float4 pixel_main(Pixel p):SV_TARGET {
     float3 haze=night_lighting>=0 ? lerp(float3(.63,.36,.23),float3(.065,.08,.15),night_lighting)
                                   : lerp(float3(.65,.73,.71),float3(.52,.27,.19),sunset_dusk);
     if(p.uv.z<0) {
-        float3 surface=scene_material(p.uv,p.color,0);
+        float3 surface=p.uv.z<=-60 ? flight_material(p.uv,p.color,0) : scene_material(p.uv,p.color,0);
         if(panorama_fog>0 && p.uv.z>-20.5)surface=lerp(surface,panorama_fog_color.rgb,panorama_fog);
         if(abs(p.uv.z+4)<.1) {
             float3 n=normalize(cross(ddx(p.view_pos),ddy(p.view_pos)));
@@ -2236,6 +2281,14 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         spray_count=static_cast<UINT>(mist.size());
         if(spray_count)upload_vertices(mist,spray_vertices);
     }
+    void set_flight_mesh(std::span<const GpuVertex> mesh) {
+        upload_vertices(mesh,landscape_buffer);
+        landscape_vertex_count=static_cast<UINT>(mesh.size());
+        world_radius=270000; // Flight uses metres directly, unlike the ROM's 90 units per metre.
+        shadow_origin={0,-1,0,600}; // Island-distance N64 haze with no road-contact shadow.
+        world_palette[0]=18|(27<<5)|(29<<10);
+    }
+    void update_flight_mesh(const std::vector<GpuVertex>& mesh) { upload(mesh,{},0); }
     void load_stunt_world(const srf::World& world,const RenderVehicle& player,const srf::Rom& rom,
                           const srf::RockFieldSession& session) {
         weather.seconds=static_cast<float>(session.tick/srf::RockFieldSession::field_rate);
@@ -4325,6 +4378,10 @@ std::wstring race_status(const srf::NativeRace& race,double simulation_hz,bool c
 
 #include "boot_window_input.inc"
 #include "game_host.inc"
+#include "flight_scene.inc"
+#include "flight_window.inc"
+#include "watercraft_scene.inc"
+#include "watercraft_window.inc"
 #include "speed_bonus_window.inc"
 #include "course_map_window.inc"
 #include "grid_countdown_art.hpp"
@@ -4366,6 +4423,10 @@ int wmain(int argc,wchar_t** argv) {
         std::filesystem::path assets,world_path,rom_path,trace_path,input_path,controller_path,progress_path;
         bool custom_content=false;
         bool practice=false;
+        bool flight=false;
+        FlightOptions flight_options;
+        bool watercraft=false;
+        WatercraftOptions watercraft_options;
         auto physics=srf::DrivingPhysics::original;
         bool restart_check=false,borderless=false,screenshot_no_hud=false,gpu_timing=false;
         std::vector<srf::PlayerCar> lan_grid;
@@ -4381,6 +4442,51 @@ int wmain(int argc,wchar_t** argv) {
         for(int i=1;i<argc;++i) {
             const std::wstring arg=argv[i];
             if(arg==L"--custom-content")custom_content=true;
+            else if(arg==L"--watercraft" && i+1<argc) {
+                if(std::wstring_view(argv[++i])!=L"coral-wake")throw std::invalid_argument("Unknown watercraft event.");
+                watercraft=true;
+            }
+            else if(arg==L"--water-view" && i+1<argc) {
+                watercraft_options.view=argv[++i];
+                if(watercraft_options.view!=L"waves" && watercraft_options.view!=L"boat" &&
+                   watercraft_options.view!=L"beach" && watercraft_options.view!=L"dolphin")
+                    throw std::invalid_argument("--water-view requires waves, boat, beach or dolphin.");
+            }
+            else if(arg==L"--watercraft-models" && i+1<argc) {
+                using srf::watercraft::Model;
+                std::wstring_view list=argv[++i];
+                watercraft_options.drivers=0;
+                while(true) {
+                    if(watercraft_options.drivers>=watercraft_options.models.size())
+                        throw std::invalid_argument("Coral Wake supports up to four models.");
+                    const auto comma=list.find(L',');
+                    const auto id=list.substr(0,comma);
+                    if(id!=L"skimmer" && id!=L"switchback")throw std::invalid_argument("Unknown Coral Wake watercraft.");
+                    watercraft_options.models[watercraft_options.drivers++]=id==L"switchback"?Model::switchback:Model::skimmer;
+                    if(comma==std::wstring_view::npos)break;
+                    list.remove_prefix(comma+1);
+                }
+            }
+            else if(arg==L"--flight" && i+1<argc){
+                if(std::wstring_view(argv[++i])!=L"caldera-run")throw std::invalid_argument("Unknown flight event.");
+                flight=true;
+            }
+            else if(arg==L"--flight-right-stick")flight_options.right_stick=true;
+            else if(arg==L"--flight-drivers" && i+1<argc) {
+                const std::wstring_view count=argv[++i];
+                if(count.size()!=1 || count.front()<L'1' || count.front()>L'0'+srf::flight::Grid::capacity)
+                    throw std::invalid_argument("Flight supports one to four pilots.");
+                flight_options.drivers=unsigned(count.front()-L'0');
+            }
+            else if(arg==L"--invert-flight-pitch")flight_options.invert_pitch=true;
+            else if(arg==L"--flight-view" && i+1<argc) {
+                flight_options.view=argv[++i];
+                if(flight_options.view!=L"lagoon" && flight_options.view!=L"village" && flight_options.view!=L"carrier" &&
+                   flight_options.view!=L"entrance" && flight_options.view!=L"tunnel" &&
+                   flight_options.view!=L"exit" && flight_options.view!=L"outlet" &&
+                   flight_options.view!=L"waterfall" && flight_options.view!=L"crater")
+                    throw std::invalid_argument("--flight-view requires lagoon, village, carrier, entrance, tunnel, exit, outlet, waterfall or crater.");
+            }
             else if(arg==L"--assets" && i+1<argc) assets=argv[++i];
             else if(arg==L"--world" && i+1<argc) { world_path=argv[++i]; controls.world=true; controls.yaw=0; controls.pitch=-1.1f; }
             else if(arg==L"--screenshot" && i+1<argc) screenshot=argv[++i];
@@ -4575,7 +4681,7 @@ int wmain(int argc,wchar_t** argv) {
         if(n64_low_raster && look!=RaceLook::n64)throw std::runtime_error("--n64-240p requires --n64.");
         if(native_vr_motion && !vr)throw std::runtime_error("--vr-native-motion requires VR.");
         if(vr && n64_low_raster)throw std::runtime_error("Use --vr-scale to set headset resolution.");
-        if(look!=RaceLook::classic && (!controls.race || validate))
+        if(!flight && !watercraft && look!=RaceLook::classic && (!controls.race || validate))
             throw std::runtime_error("Enhanced styles require a race.");
         if(vr && (!controls.race || !screenshot.empty() || validate || steps || restart_check || !trace_path.empty() || fixed_control))
             throw std::runtime_error("VR requires interactive play on a supported course.");
@@ -4587,6 +4693,24 @@ int wmain(int argc,wchar_t** argv) {
         if(!std::isfinite(simulation_hz) || simulation_hz<1 || simulation_hz>120 || steps>1000000 || fixed_control>65535 ||
            !std::isfinite(controls.yaw) || !std::isfinite(controls.pitch) || !std::isfinite(controls.zoom) || controls.zoom<=0 || controls.zoom>80 || controls.width<64 || controls.width>7680 || controls.height<64 || controls.height>4320)
             throw std::runtime_error("Camera or image dimensions are out of range");
+        if(watercraft) {
+            if(flight || controls.race || launch_game || vr || (lan_drop_in && lan_slot<1) ||
+               (lan_slot>=0 && (watercraft_options.drivers<2 || unsigned(lan_slot)>=watercraft_options.drivers || validate)))
+                throw std::invalid_argument("Coral Wake supports desktop rides and two-to-four rider LAN grids.");
+            watercraft_options.validate=validate;
+            const RaceGraphics graphics{look,n64_low_raster || classic_snes,time_of_day.value_or(12),
+                msaa.value_or(0),RaceWeather{0,.00062f}};
+            return play_watercraft(watercraft_options,controller_path,screenshot,borderless,graphics,lan_slot,lan_drop_in);
+        }
+        if(flight) {
+            if(controls.race || launch_game || vr || (lan_drop_in && lan_slot<1) ||
+               (lan_slot>=0 && (flight_options.drivers<2 || unsigned(lan_slot)>=flight_options.drivers || validate)))
+                throw std::invalid_argument("Caldera Run supports desktop flight and two-to-four pilot LAN grids.");
+            flight_options.validate=validate;
+            const RaceGraphics flight_graphics{look,n64_low_raster || classic_snes,time_of_day.value_or(12),
+                msaa.value_or(0),RaceWeather{0,.00062f}};
+            return play_flight(flight_options,controller_path,screenshot,borderless,flight_graphics,lan_slot,lan_drop_in);
+        }
         if(assets.empty() && !world_path.empty()) assets=world_path.parent_path()/"models.srfmesh";
         if(assets.empty()) throw std::runtime_error("Select a generated mesh package with --assets");
         if(launch_game && (world_path.empty() || rom_path.empty() || descriptor || validate || steps || fixed_control || restart_check || (!screenshot.empty() && (!trace_path.empty() || !input_path.empty()))))

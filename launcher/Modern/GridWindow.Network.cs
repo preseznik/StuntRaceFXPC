@@ -20,7 +20,8 @@ internal partial class GridWindow
         int generation = ++lobbyPreviewGeneration;
         var course = lobby is { Closed: false } session ? session.Course : Servers.SelectedItem is DiscoveredLobby pick ? pick.Course : null;
         if (course == null || LanCar.SelectedItem is not Vehicle car) { NetworkPreview.Visibility = Visibility.Collapsed; return; }
-        var photo = await pictures.Load(installed.Stage, GameContent.CaptureName(course, car.Id, (RaceStyle)LanStyle.SelectedIndex, installed.Version), 550);
+        var skipped = installed.PreviewsSkipped;
+        var photo = await pictures.Load(installed.Stage, GameContent.CaptureName(course, car.Id, (RaceStyle)LanStyle.SelectedIndex, installed.Version), 550, skipped);
         if (closed || generation != lobbyPreviewGeneration) return;
         LobbyPhoto.Source = photo;
         PreviewCaption.Text = GameContent.Course(course).Name + (photo == null ? " · Preview unavailable" : "");
@@ -85,7 +86,8 @@ internal partial class GridWindow
             {
                 var (snapshot, style) = Dispatcher.CheckAccess() ? LaunchSelection() : Dispatcher.Invoke(LaunchSelection);
                 return RaceLaunch.Start(snapshot, grid, style);
-            }, (int)Seats.SelectedItem, settings.CustomContent, settings.EnhancedPhysics, installed.Version >= GameContent.RacerPhysicsVersion);
+            }, (int)Seats.SelectedItem, settings.CustomContent, settings.EnhancedPhysics, installed.Version >= GameContent.RacerPhysicsVersion,
+                installed.FlightRaces, installed.WatercraftRaces);
             (LauncherSettings, RaceStyle) LaunchSelection() => (settings, (RaceStyle)LanStyle.SelectedIndex);
             lobby = session;
             session.Log += line => Dispatcher.InvokeAsync(() =>
@@ -115,19 +117,20 @@ internal partial class GridWindow
         try
         {
             bool custom = settings.CustomContent && (!active || session!.CustomAllowed);
-            var cars = Cars(custom);
+            bool flying = active && session!.Course == GameContent.FlightTrack;
+            var cars = Cars(custom, active ? session!.Course : null);
             string selected = active ? session!.Local.Car : (LanCar.SelectedItem as Vehicle)?.Id ?? "4wd";
             if (LanCar.Items.Count != cars.Length) SetContentChoices(LanCar, cars);
             LanCar.SelectedValuePath = nameof(Vehicle.Id); LanCar.SelectedValue = selected;
             if (LanCar.SelectedIndex < 0) LanCar.SelectedIndex = 0;
-            var courses = Courses(custom);
-            if (LanCourse.Items.Count != courses.Length) SetContentChoices(LanCourse, courses);
+            var courses = Courses(custom, session?.FlightAllowed == true, session?.WatercraftAllowed == true);
+            if (!LanCourse.Items.Cast<GameCourse>().SequenceEqual(courses)) SetContentChoices(LanCourse, courses);
             if (active) LanCourse.SelectedItem = GameContent.Course(session!.Course);
-            NetworkTitle.Text = active ? GameContent.Course(session!.Course).Name + (session.EnhancedPhysics ? " · Enhanced physics" : "") : "Find a lobby";
+            NetworkTitle.Text = active ? GameContent.Course(session!.Course).Name + (session.EnhancedPhysics && !GameContent.IsEvent(session.Course) ? " · Enhanced physics" : "") : "Find a lobby";
             FindCard.Visibility = HostCard.Visibility = Show(!active); ChatCard.Visibility = RosterCard.Visibility = Show(active);
             HostCourse.Visibility = Go.Visibility = Force.Visibility = Show(host);
             Host.IsEnabled = !connecting; Join.IsEnabled = !connecting && Address.Text.Trim().Length > 0;
-            DriverName.IsEnabled = !active && !connecting; LanCar.IsEnabled = LanStyle.IsEnabled = !racing;
+            DriverName.IsEnabled = !active && !connecting; LanCar.IsEnabled = !racing && !flying; LanStyle.IsEnabled = !racing;
             LanCourse.IsEnabled = !racing;
             _ = RefreshLobbyPreview();
             if (!active) return;
@@ -162,4 +165,3 @@ internal partial class GridWindow
     private async void SendClick(object sender, RoutedEventArgs e) => await Send();
     private async void ChatKey(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { e.Handled = true; await Send(); } }
 }
-

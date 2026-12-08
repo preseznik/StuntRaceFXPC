@@ -34,7 +34,7 @@ internal sealed class CourseTiles : ListView
     private readonly ImageList thumbnails = new() { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(176, 104) };
     private readonly ListViewGroup official = new(GameContent.OfficialSection) { CollapsedState = ListViewGroupCollapsedState.Expanded };
     private readonly ListViewGroup custom = new(GameContent.CustomSection) { CollapsedState = ListViewGroupCollapsedState.Expanded };
-    private (string Car, RaceStyle Style, int Version) captureSource;
+    private (string Car, RaceStyle Style, int Version, bool Skipped) captureSource;
     internal LauncherDesign Design = LauncherDesign.For(LauncherLook.RaceDesk);
     internal CourseTiles()
     {
@@ -59,11 +59,15 @@ internal sealed class CourseTiles : ListView
             }
             else if (picture.Height > 0)
             {
-                var (car, style, version) = captureSource;
-                var message = GameContent.PreviewNeedsRebuild((GameCourse)item.Tag!, car, style, version)
-                    ? GameContent.RebuildPreviewMessage : "No capture";
-                TextRenderer.DrawText(e.Graphics,message,Font,picture,selected ? Design.OnAccent : Design.Muted,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                var (car, style, version, skipped) = captureSource;
+                if (skipped) e.Graphics.DrawImage(PreviewArt.WinForms, picture);
+                else
+                {
+                    var message = GameContent.PreviewNeedsRebuild((GameCourse)item.Tag!, car, style, version)
+                        ? GameContent.RebuildPreviewMessage : "No capture";
+                    TextRenderer.DrawText(e.Graphics,message,Font,picture,selected ? Design.OnAccent : Design.Muted,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
             }
             var label = new Rectangle(b.Left+3,picture.Bottom,b.Width-6,b.Bottom-picture.Bottom);
             TextRenderer.DrawText(e.Graphics,item.Text,Font,label,selected ? Design.OnAccent : Design.Text,
@@ -84,12 +88,12 @@ internal sealed class CourseTiles : ListView
             BuildRecord? record = null;
             try { if (!string.IsNullOrWhiteSpace(output)) record = BuildPipeline.LastSuccess(output); }
             catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ArgumentException or UnauthorizedAccessException) { }
-            captureSource = (car, style, record?.ContentVersion ?? -1);
+            captureSource = (car, style, record?.ContentVersion ?? -1, record?.PreviewsSkipped == true);
             foreach (var course in catalog)
             {
                 var group = GameContent.IsCustomCourse(course.Id) ? custom : official;
                 var item = new ListViewItem(course.Name, group) { Tag = course };
-                if (record != null)
+                if (record is { PreviewsSkipped: false })
                 {
                     var stage = Path.Combine(output, "builds", record.Directory);
                     var file = GameContent.CaptureName(course.Id, car, style, record.ContentVersion);

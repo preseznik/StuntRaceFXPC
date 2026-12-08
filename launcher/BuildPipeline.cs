@@ -66,6 +66,13 @@ internal sealed record BuildRecord(string Directory, string RomManifest, string 
     public string RomPath { get; init; } = "";
     public int ContentVersion { get; init; }
     public int RecipeVersion { get; init; } = 1; // Existing builds used the original recipe.
+    public bool PreviewsSkipped { get; init; }
+    public bool FlightReady { get; init; }
+    public bool FlightVisualStyles { get; init; }
+    public bool FlightRaces { get; init; }
+    public int FlightRevision { get; init; }
+    public bool WatercraftReady { get; init; }
+    public int WatercraftRevision { get; init; }
 }
 
 internal sealed record BuildProgress(string Step, int? Percent = null);
@@ -112,7 +119,7 @@ internal sealed class BuildPipeline(string source, Action<string> report)
     }
 
     public async Task<BuildRecord> BuildAsync(string rom, string output, CancellationToken cancel,
-        IProgress<BuildProgress>? progress = null)
+        IProgress<BuildProgress>? progress = null, bool skipPreviews = false)
     {
         progress?.Report(new("Preparing build…"));
         ValidateInputs(rom, output);
@@ -165,36 +172,41 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             var replays = Path.Combine(buildSource, "replays");
             if (!Directory.Exists(replays)) replays = Path.Combine(buildSource, "tests", "fixtures");
 
-            var previewCourses = GameContent.Courses.Concat(GameContent.CustomCourses).ToArray();
+            var previewCourses = skipPreviews ? Array.Empty<GameCourse>() : GameContent.Courses.Concat(GameContent.CustomCourses).ToArray();
+            if (skipPreviews) Log("Skipping course previews. Game and race validation still run.");
             var customReplays = new[] {
                 (GameContent.CustomCourse, GameContent.CustomCar, "ember_mesa_kestrel_inputs.csv"),
                 (GameContent.CityCourse, GameContent.CargoCar, "kasumi_loop_cargo_inputs.csv"),
                 (GameContent.LunarCourse, "4wd", "lunar_outpost_4wd_inputs.csv")
             };
-            const int launchAndInstall = 2;
-            var total = GameContent.Courses.Length + previewCourses.Length + customReplays.Length + launchAndInstall;
+            const int launchAndInstall = 3;
+            var total = GameContent.Courses.Length + previewCourses.Length + customReplays.Length + launchAndInstall + 1;
             var completed = 0;
             void ShowStep(string step) => progress?.Report(new(step, 100 * completed / total));
             foreach (var course in GameContent.Courses)
             {
-                ShowStep($"Rendering {course.Name} previews…");
+                ShowStep($"Validating {course.Name} assets…");
                 var assets = GameContent.AssetDirectory(stage, course.Id);
                 var world = Path.Combine(assets, "world.srfworld");
                 await RunAsync(executable, ["--assets", Path.Combine(assets, "models.srfmesh"), "--world", world, "--course", course.Id,
                     "--validate-assets"], native, Log, cancel, toolchain);
-                foreach (var car in new[] { "4wd", "coupe", "f-type" })
-                    await RunAsync(executable, ["--world", world, "--race", "--rom", Path.GetFullPath(rom),
-                        "--course", course.Id, "--car", car, "--steps", "50", "--width", "960", "--height", "540",
-                        "--restart-check", "--screenshot-no-hud", "--screenshot", Path.Combine(stage, $"preview-{course.Id}-{car}.png")], native, Log, cancel, toolchain);
                 var replay = Path.Combine(replays, course.Id.Replace('-', '_') + "_clean_inputs.csv");
-                foreach (var styledCar in new[] { "4wd", "coupe", "f-type" })
+                if (!skipPreviews)
                 {
-                    var styleReplay = styledCar == "4wd" ? replay : Path.Combine(replays,
-                        $"{course.Id.Replace('-', '_')}_{styledCar.Replace('-', '_')}_inputs.csv");
-                    foreach (var style in new[] { RaceStyle.N64, RaceStyle.Remastered })
-                        await RunAsync(executable, ["--world", world, "--course", course.Id, "--car", styledCar, "--race", style == RaceStyle.N64 ? "--n64" : "--remastered", "--rom", Path.GetFullPath(rom),
-                        "--replay-input", styleReplay, "--steps", course.Id switch { "aqua-tunnel" => "380", "sunset-valley" => "1391", "night-owl" => "388", "kings-forest" => "1853", "sea-breeze" => "505", "white-land" => "1994", "night-cruise" => "1609", "lake-side" => "458", "big-ravine" => "605", "sky-ramp" => "1165", "harbor-city" => "2200", _ => "245" }, "--width", "960", "--height", "540", "--screenshot-no-hud",
-                        "--screenshot", Path.Combine(stage, GameContent.StylePreview(course.Id, styledCar, style, GameContent.CurrentVersion))], native, Log, cancel, toolchain);
+                    ShowStep($"Rendering {course.Name} previews…");
+                    foreach (var car in new[] { "4wd", "coupe", "f-type" })
+                        await RunAsync(executable, ["--world", world, "--race", "--rom", Path.GetFullPath(rom),
+                            "--course", course.Id, "--car", car, "--steps", "50", "--width", "960", "--height", "540",
+                            "--restart-check", "--screenshot-no-hud", "--screenshot", Path.Combine(stage, $"preview-{course.Id}-{car}.png")], native, Log, cancel, toolchain);
+                    foreach (var styledCar in new[] { "4wd", "coupe", "f-type" })
+                    {
+                        var styleReplay = styledCar == "4wd" ? replay : Path.Combine(replays,
+                            $"{course.Id.Replace('-', '_')}_{styledCar.Replace('-', '_')}_inputs.csv");
+                        foreach (var style in new[] { RaceStyle.N64, RaceStyle.Remastered })
+                            await RunAsync(executable, ["--world", world, "--course", course.Id, "--car", styledCar, "--race", style == RaceStyle.N64 ? "--n64" : "--remastered", "--rom", Path.GetFullPath(rom),
+                            "--replay-input", styleReplay, "--steps", course.Id switch { "aqua-tunnel" => "380", "sunset-valley" => "1391", "night-owl" => "388", "kings-forest" => "1853", "sea-breeze" => "505", "white-land" => "1994", "night-cruise" => "1609", "lake-side" => "458", "big-ravine" => "605", "sky-ramp" => "1165", "harbor-city" => "2200", _ => "245" }, "--width", "960", "--height", "540", "--screenshot-no-hud",
+                            "--screenshot", Path.Combine(stage, GameContent.StylePreview(course.Id, styledCar, style, GameContent.CurrentVersion))], native, Log, cancel, toolchain);
+                    }
                 }
                 ShowStep($"Validating {course.Name} race…");
                 var result = await RunAsync(executable, ["--world", world, "--race", "--rom", Path.GetFullPath(rom),
@@ -238,10 +250,37 @@ internal sealed class BuildPipeline(string source, Action<string> report)
                 ValidateRaceReplay(replay, course);
                 ++completed;
             }
+            ShowStep("Validating Caldera Run…");
+            var flight = await RunAsync(executable, ["--flight", "caldera-run", "--validate-assets"], native, Log, cancel, toolchain);
+            if (!flight.Contains("\"flight_ready\":true", StringComparison.Ordinal))
+                throw new InvalidDataException("Caldera Run did not complete its validation lap.");
+            var flightGrid = await RunAsync(executable, ["--flight", "caldera-run", "--flight-drivers", "4", "--validate-assets"], native, Log, cancel, toolchain);
+            if (!flightGrid.Contains("\"flight_grid\":4", StringComparison.Ordinal))
+                throw new InvalidDataException("Caldera Run's four pilots did not finish their validation race.");
+            if (!skipPreviews)
+                foreach (var style in new[] { RaceStyle.Original, RaceStyle.N64, RaceStyle.Remastered })
+                    await RunAsync(executable, ["--flight", "caldera-run", .. GameContent.FlightStyleArguments(style, true),
+                        "--width", "960", "--height", "540", "--screenshot", Path.Combine(stage, GameContent.FlightPreviewName(style))],
+                        native, Log, cancel, toolchain);
+            ++completed;
+            ShowStep("Validating Coral Wake…");
+            var watercraft = await RunAsync(executable, ["--watercraft", GameContent.WatercraftEvent,
+                "--watercraft-models", "skimmer,switchback,skimmer,switchback", "--validate-assets"], native, Log, cancel, toolchain);
+            if (!watercraft.Contains("\"watercraft_ready\":true,\"gates\":16,\"riders\":4", StringComparison.Ordinal))
+                throw new InvalidDataException("Coral Wake's four riders did not complete the validation race.");
+            if (!skipPreviews)
+                foreach (var model in GameContent.WatercraftModels)
+                    foreach (var style in new[] { RaceStyle.Original, RaceStyle.N64, RaceStyle.Remastered })
+                        await RunAsync(executable, ["--watercraft", GameContent.WatercraftEvent, "--watercraft-models", model, .. GameContent.FlightStyleArguments(style, true),
+                            "--width", "960", "--height", "540", "--screenshot", Path.Combine(stage, GameContent.WatercraftPreviewName(style, model))],
+                            native, Log, cancel, toolchain);
+            ++completed;
             ShowStep("Installing the new build…");
             var record = new BuildRecord(id, verified.RootElement.GetRawText(), SourceDigest(buildSource),
                 toolchain.Name, toolchain.DevelopmentOnly, DateTimeOffset.UtcNow)
-                { RomPath = Path.GetFullPath(rom), ContentVersion = GameContent.CurrentVersion, RecipeVersion = CurrentRecipeVersion };
+                { RomPath = Path.GetFullPath(rom), ContentVersion = GameContent.CurrentVersion, RecipeVersion = CurrentRecipeVersion,
+                    PreviewsSkipped = skipPreviews, FlightReady = true, FlightVisualStyles = true, FlightRaces = true,
+                    FlightRevision = GameContent.FlightRulesRevision, WatercraftReady = true, WatercraftRevision = GameContent.WatercraftRulesRevision };
             AtomicWrite(Path.Combine(stage, "build-record.json"), JsonSerializer.Serialize(record, JsonOptions));
             // Promotion is the final operation: no failed or cancelled build replaces the pointer.
             cancel.ThrowIfCancellationRequested();

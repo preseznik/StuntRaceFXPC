@@ -21,6 +21,10 @@ internal sealed partial class MainForm : Form
     private readonly TextBox log = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9) };
     private readonly Button verify = new() { Text = "Verify ROM", AutoSize = true };
     private readonly Button build = new() { Text = "Build game", AutoSize = true };
+    private readonly CheckBox skipPreviews = new() { Name = "SkipPreviews", Text = "Skip course previews", AutoSize = true };
+    private readonly Button flightEvent = new() { Name = "CalderaRun", Text = "Caldera Run · Custom add-on…", AutoSize = true };
+    private readonly Button watercraftEvent = new() { Name = "CoralWake", Text = "Coral Wake · Custom add-on…", AutoSize = true };
+    private bool flightRightStick, invertFlightPitch;
     private readonly Button launch = new() { Name = "LaunchGame", Text = "Launch Game", AutoSize = true, Padding = new Padding(18, 5, 18, 5) };
     private readonly LaunchModePicker launchMode = new();
     private readonly ComboBox displayTarget = new() { Name = "DisplayTarget", DropDownStyle = ComboBoxStyle.DropDownList, Width = 116, AccessibleName = "Display", Anchor = AnchorStyles.Left };
@@ -95,8 +99,11 @@ internal sealed partial class MainForm : Form
     private bool closeAfterCancel;
     private bool classicDefault, switchingInterface;
     private string? previewPath;
+    private string roadCar = "4wd", watercraftVehicle = GameContent.Skimmer;
+    private bool syncingCourseCar;
     private string VrCarId => ((CarChoice)vrCar.SelectedItem!).Id;
     private string CarId => ((CarChoice)car.SelectedItem!).Id;
+    private string RoadCarId => GameContent.IsCar(CarId) ? CarId : roadCar;
     private string CourseId => ((GameCourse)course.SelectedItem!).Id;
     private GameCourse SelectedVrCourse => (GameCourse)vrCourse.SelectedItem!;
     private bool NormalVr => VrSelected && !QuickRaceSelected;
@@ -164,6 +171,7 @@ internal sealed partial class MainForm : Form
         };
         fields.Controls.Add(new Label { Text = "Game ROM", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0); fields.Controls.Add(rom, 1, 0); fields.Controls.Add(browseRom, 2, 0);
         fields.Controls.Add(new Label { Text = "Build folder", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1); fields.Controls.Add(output, 1, 1); fields.Controls.Add(browseOutput, 2, 1); files.Controls.Add(fields);
+        files.Controls.Add(skipPreviews);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true }; buttons.Controls.AddRange([verify, build, cancel]); files.Controls.Add(buttons);
         files.Controls.Add(Hint("Select ROM → Verify → Build → Launch Game\nFailed or cancelled builds preserve the last successful build.", 0, 18));
         var buildStatus = Hint("");
@@ -202,6 +210,7 @@ internal sealed partial class MainForm : Form
                     box.Items.Remove(choice);
                 }
             }
+            if (!customContent.Checked) { SetChoice(course, GameContent.CalderaRun); SetChoice(course, GameContent.CoralWake); }
             foreach (var id in GameContent.CustomCars) {
                 var choice = new CarChoice(id, GameContent.DisplayCar(id));
                 SetChoice(car, choice); SetChoice(vrCar, choice);
@@ -209,6 +218,7 @@ internal sealed partial class MainForm : Form
             foreach (var track in GameContent.CustomCourses) {
                 SetChoice(course, track); SetChoice(vrCourse, track);
             }
+            if (customContent.Checked) { SetChoice(course, GameContent.CalderaRun); SetChoice(course, GameContent.CoralWake); }
             networkPanel.SetCustomContent(customContent.Checked);
             RefreshLaunch();
         };
@@ -254,8 +264,13 @@ internal sealed partial class MainForm : Form
         graphicsProfile.SelectedIndex = 0;
         launchMode.ModeChanged += (_, _) => SelectRaceProfile();
         displayTarget.SelectedIndexChanged += (_, _) => SelectRaceProfile();
-        course.SelectedIndexChanged += (_, _) => SelectRaceProfile();
-        car.SelectedIndexChanged += (_, _) => SelectRaceProfile();
+        course.SelectedIndexChanged += (_, _) => { SyncEventVehicle(); SelectRaceProfile(); };
+        car.SelectedIndexChanged += (_, _) =>
+        {
+            if (syncingCourseCar) return;
+            if (car.SelectedItem is CarChoice choice && GameContent.WatercraftModels.Contains(choice.Id)) watercraftVehicle = choice.Id;
+            SelectRaceProfile();
+        };
         visualStyle.SelectedIndexChanged += (_, _) => {
             if (VrSelected) vrStyle = SelectedStyle;
             else if (QuickRaceSelected && GameContent.SupportsEnhancedStyles(CourseId, CarId)) preferredStyle = SelectedStyle;
@@ -322,6 +337,7 @@ internal sealed partial class MainForm : Form
         using var cancellation = new CancellationTokenSource();
         active = cancellation;
         classicLauncher.Enabled = false;
+        skipPreviews.Enabled = false;
         RefreshDrivingSettings();
         fields.Enabled = verify.Enabled = build.Enabled = launch.Enabled = launchMode.Enabled = displayTarget.Enabled = inspect.Enabled = controller.Enabled = resolution.Enabled = car.Enabled = course.Enabled = visualStyle.Enabled = vrCourse.Enabled = vrCar.Enabled = windowMode.Enabled = false;
         cancel.Enabled = true;
@@ -338,6 +354,7 @@ internal sealed partial class MainForm : Form
             var outputPath = output.Text;
             if (compile)
             {
+                var skip = skipPreviews.Checked;
                 var buildProgress = new Progress<BuildProgress>(step =>
                 {
                     if (active != cancellation) return;
@@ -345,7 +362,7 @@ internal sealed partial class MainForm : Form
                     progress.Value = step.Percent ?? 0;
                     progressLabel.Text = step.Percent is int percent ? $"{step.Step}  {percent}%" : step.Step;
                 });
-                await Task.Run(() => pipeline.BuildAsync(romPath, outputPath, cancellation.Token, buildProgress));
+                await Task.Run(() => pipeline.BuildAsync(romPath, outputPath, cancellation.Token, buildProgress, skip));
                 status.Text = "Build validated. Launch Game is ready.";
             }
             else
@@ -359,6 +376,7 @@ internal sealed partial class MainForm : Form
         finally
         {
             active = null;
+            skipPreviews.Enabled = true;
             classicLauncher.Enabled = customContent.Enabled;
             fields.Enabled = verify.Enabled = build.Enabled = launchMode.Enabled = displayTarget.Enabled = car.Enabled = course.Enabled = windowMode.Enabled = true;
             resolution.Enabled = windowMode.SelectedIndex == 0;
@@ -463,6 +481,10 @@ internal sealed partial class MainForm : Form
             rom.Text = settings.RomPath;
             if (!string.IsNullOrWhiteSpace(settings.OutputPath)) output.Text = settings.OutputPath;
             customContent.Checked = settings.CustomContent;
+            skipPreviews.Checked = settings.SkipPreviews;
+            flightRightStick = settings.FlightRightStick;
+            invertFlightPitch = settings.InvertFlightPitch;
+            watercraftVehicle = GameContent.WatercraftModel(settings.Watercraft);
             car.SelectedItem = car.Items.Cast<CarChoice>().FirstOrDefault(c => c.Id == settings.Car) ?? car.Items[0];
             course.SelectedItem = course.Items.Cast<GameCourse>().FirstOrDefault(c => c.Id == settings.Course) ?? course.Items[0];
             vrCar.SelectedItem = vrCar.Items.Cast<CarChoice>().FirstOrDefault(c => c.Id == settings.VrCar) ?? vrCar.Items[0];
@@ -513,19 +535,39 @@ internal sealed partial class MainForm : Form
         { AppendLog("Could not load settings: " + error.Message); }
     }
 
+    private void SyncEventVehicle()
+    {
+        if (car.SelectedItem is not CarChoice selected || course.SelectedItem is not GameCourse track) return;
+        var eventCars = GameContent.EventVehicles(track.Id);
+        bool road = GameContent.IsCar(selected.Id);
+        if (eventCars.Contains(selected.Id) || (eventCars.Length == 0 && road)) return;
+        syncingCourseCar = true;
+        try
+        {
+            if (road) roadCar = selected.Id;
+            car.Items.Clear();
+            var choices = eventCars.Length > 0 ? eventCars : LanLobby.Cars.Concat(customContent.Checked ? GameContent.CustomCars : []);
+            foreach (var id in choices) car.Items.Add(new CarChoice(id, GameContent.DisplayCar(id).ToUpperInvariant()));
+            var expected = track.Id == GameContent.WatercraftEvent ? watercraftVehicle : roadCar;
+            car.SelectedItem = car.Items.Cast<CarChoice>().FirstOrDefault(c => c.Id == expected) ?? car.Items[0];
+        }
+        finally { syncingCourseCar = false; }
+    }
+
     private LauncherSettings CurrentSettings()
     {
         if (editingProfile != null) profiles[editingProfile] = ReadDisplay();
         var display = LaunchDisplay();
         CaptureQuality();
-        var settings = new LauncherSettings(rom.Text, output.Text, CarId, display.Resolution, display.Borderless, CourseId, QuickRaceSelected, VrSelected,
+        var settings = new LauncherSettings(rom.Text, output.Text, RoadCarId, display.Resolution, display.Borderless, CourseId, QuickRaceSelected, VrSelected,
             display.DesktopFps, SelectedNumber(vrRefresh), SelectedNumber(vrScale), SelectedVrCourse.Id, N64ModeSelected, n64LowRaster.Checked, RemasteredSelected, profiles, timeOfDay.SelectedIndex,
             RemasteredWeather: GameContent.WeatherIds[weather.SelectedIndex], RemasteredCamera: GameContent.CameraIds[camera.SelectedIndex],
             CameraLook: cameraLook.Checked, MaxCameraDistance: cameraDistance.Value, QuickRaceStyle: preferredStyle.ToString(), NormalStyle: normalStyle.ToString(),
             NormalVr: NormalVr, VrCar: VrCarId, ClassicSnes: classicSnes.Checked, HideRaceHud: hideRaceHud.Checked,
             VrStyle: vrStyle.ToString(), SmoothVrMotion: smoothVrMotion.Checked, VrRuntime: (vrRuntime.SelectedItem as OpenXrRuntime)?.Id ?? "", CustomContent: customContent.Checked,
             LauncherTheme: look.ToString(), ClassicLauncher: classicDefault, WpfTheme: wpfTheme, VrQuality: vrQuality,
-            EnhancedPhysics: enhancedPhysics.Checked, Upscaling: ReadUpscaling(), ExclusiveFullscreen: display.ExclusiveFullscreen);
+            EnhancedPhysics: enhancedPhysics.Checked, Upscaling: ReadUpscaling(), ExclusiveFullscreen: display.ExclusiveFullscreen,
+            SkipPreviews: skipPreviews.Checked, FlightRightStick: flightRightStick, InvertFlightPitch: invertFlightPitch, Watercraft: watercraftVehicle);
         var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         var size = IsHandleCreated && bounds.Width > 0 && bounds.Height > 0
             ? new LauncherWindowSize(bounds.Width * 96.0 / DeviceDpi, bounds.Height * 96.0 / DeviceDpi, maximized)
@@ -553,6 +595,8 @@ internal sealed partial class MainForm : Form
     {
         if (car.SelectedItem == null || course.SelectedItem == null) return;
         var quick = QuickRaceSelected;
+        var flight = quick && !VrSelected && CourseId == GameContent.FlightTrack;
+        var watercraft = quick && !VrSelected && CourseId == GameContent.WatercraftEvent;
         var enhanced = N64ModeSelected || RemasteredSelected;
         desktopCourseHeading.Visible = course.Visible = desktopCarHeading.Visible = car.Visible = quick && !VrSelected;
         var styleAvailable = GameContent.SupportsEnhancedStyles(CourseId, CarId);
@@ -564,7 +608,7 @@ internal sealed partial class MainForm : Form
         conditions.Visible = RemasteredSelected;
         launch.Text = quick ? "Start race" : "Start game";
         preview.AccessibleName = enhanced && quick ? $"{visualStyle.Text} {(VrSelected ? vrCar.Text : car.Text)} on {(VrSelected ? SelectedVrCourse.Name : course.Text)}" : NormalVr ? "Original title screen in VR" : VrSelected ? $"{vrCar.Text} on {SelectedVrCourse.Name}" : quick ? $"{car.Text} on {course.Text}" : "Game startup preview";
-        session.Text = NormalVr ? "Use your gamepad or keyboard to navigate the menus in the headset." : VrSelected ? $"{vrCar.Text} • Bonnet view • F2 or right stick to recenter." : quick ? "Three laps against three opponents." : "Start at the title screen and choose an event in-game.";
+        session.Text = NormalVr ? "Use your gamepad or keyboard to navigate the menus in the headset." : VrSelected ? $"{vrCar.Text} • Bonnet view • F2 or right stick to recenter." : flight ? "20 rings against three opponents." : watercraft ? "16 buoy gates against three riders." : quick ? "Three laps against three opponents." : "Start at the title screen and choose an event in-game.";
         controller.Enabled = active == null && !string.IsNullOrWhiteSpace(output.Text);
         BuildRecord? record = null;
         try { if (!string.IsNullOrWhiteSpace(output.Text)) record = BuildPipeline.LastSuccess(output.Text); }
@@ -585,7 +629,11 @@ internal sealed partial class MainForm : Form
             upscalingBlock = BuildPipeline.ExclusiveFullscreenBlockReason(record,
                 DesktopUpscaling.AppliesTo(quick, VrSelected, SelectedStyle) && upscaling.Method == "fsr") ?? upscalingBlock;
         if (graphicsProfile.SelectedItem as string == "VR") lastVrSession.Text = OpenXrRuntime.LastSession(stage);
-        var courseAvailable = stage != null && File.Exists(Path.Combine(GameContent.AssetDirectory(stage, LaunchCourse), "world.srfworld"));
+        if (flight || watercraft) upscalingBlock = null;
+        var flightBuilt = record is { FlightRaces: true, FlightRevision: GameContent.FlightRulesRevision };
+        var watercraftBuilt = WatercraftLaunch.SupportsRaces(record);
+        var courseAvailable = flight ? flightBuilt : watercraft ? watercraftBuilt :
+            stage != null && File.Exists(Path.Combine(GameContent.AssetDirectory(stage, LaunchCourse), "world.srfworld"));
         launch.Enabled = active == null && (NormalVr ? courseAvailable && record?.ContentVersion >= GameContent.SeamlessVersion
             : VrSelected ? courseAvailable && GameContent.SupportsVr(SelectedVrCourse, VrCarId, record?.ContentVersion ?? -1)
             : quick ? courseAvailable && (enhanced ? record?.ContentVersion >= GameContent.StyleVersion(CourseId, CarId, SelectedStyle) : compatible)
@@ -673,7 +721,7 @@ internal sealed partial class MainForm : Form
                 : !launch.Enabled && VrSelected ? $"Rebuild from Game files to enable {vrCar.Text} on {SelectedVrCourse.Name} in VR."
                 : !launch.Enabled ? (quick ? "Rebuild from Game files to use this race selection." : "Choose Quick Race or rebuild for Normal mode.")
                 : !quick && record.ContentVersion < GameContent.OriginalBootVersion ? "Rebuild for the original Nintendo splash and menus."
-                : rebuildOffer?.Message ?? "Ready to launch.";
+                : rebuildOffer?.Message ?? (quick && record.PreviewsSkipped ? "Ready to launch. Course previews skipped." : "Ready to launch.");
         remedy.Text = rebuildOffer?.ActionText ?? "Open game files…";
         remedy.Visible = active == null && (!launch.Enabled || rebuildOffer != null);
         UpdateConditionsSummary(nightRace);
@@ -689,14 +737,20 @@ internal sealed partial class MainForm : Form
         if (path != previewPath)
         {
             previewPath = path; var previous = preview.CourseImage; preview.CourseImage = null; previous?.Dispose();
-            try { if (path != null && File.Exists(path)) { using var image = Image.FromFile(path); preview.CourseImage = new Bitmap(image); } }
+            try
+            {
+                if (path != null && quick && record?.PreviewsSkipped == true) preview.CourseImage = new Bitmap(PreviewArt.WinForms);
+                else if (path != null && File.Exists(path)) { using var image = Image.FromFile(path); preview.CourseImage = new Bitmap(image); }
+            }
             catch (Exception error) when (error is IOException or ArgumentException or OutOfMemoryException) { AppendLog("Preview unavailable: " + error.Message); }
         }
         preview.Text = quick ? (VrSelected ? SelectedVrCourse.Name : course.Text) : "Full game";
         preview.Mode = quick ? "QUICK RACE" : "FULL GAME";
+        watercraftEvent.Visible = flightEvent.Visible = quick && customContent.Checked && !VrSelected;
+        watercraftEvent.Enabled = flightEvent.Enabled = active == null;
         preview.Subtitle = quick ? $"{(VrSelected ? vrCar.Text : car.Text)} · {visualStyle.Text} · {displayTarget.Text}" : session.Text;
         preview.Invalidate();
-        networkPanel?.SetPreviewSource(stage,record?.ContentVersion ?? 0,CourseId);
+        networkPanel?.SetPreviewSource(stage,record?.ContentVersion ?? 0,CourseId,record?.PreviewsSkipped == true,flightBuilt,watercraftBuilt);
         if (designReady) UpdateAtlas(stage);
 
     }
@@ -706,6 +760,26 @@ internal sealed partial class MainForm : Form
         if (disposing) { gridNavigation?.Dispose(); var image = preview.CourseImage; preview.CourseImage = null; image?.Dispose(); }
         base.Dispose(disposing);
     }
+    private void OpenFlight()
+    {
+        try
+        {
+            if (FlightLaunch.Choose(CurrentSettings(), look, this) is not { } choice) return;
+            flightRightStick = choice.RightStick;
+            invertFlightPitch = choice.InvertPitch;
+            SaveSettings();
+            using var game = FlightLaunch.Start(CurrentSettings());
+            status.Text = "Caldera Run launched.";
+        }
+        catch (Exception error) { ShowError(error); }
+    }
+
+    private void OpenWatercraft()
+    {
+        try { if (WatercraftLaunch.Show(CurrentSettings(), look, this)) status.Text = "Coral Wake launched."; }
+        catch (Exception error) { ShowError(error); }
+    }
+
     private void ShowError(Exception error) { status.Text = "Failed — see Diagnostics."; AppendLog(error.Message); OpenSettings(filesPage); }
     private readonly UpdatePrompt updatePrompt = new();
     private Task CheckUpdates(bool manual) => updatePrompt.Check(manual,

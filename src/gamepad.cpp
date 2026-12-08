@@ -10,17 +10,20 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <span>
 #include <stdexcept>
 
 namespace srf {
 namespace {
 struct Bindings {
-    std::array<SDL_GamepadButton,10> buttons{SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+    static constexpr std::size_t camera=9,flight_fire=10,watercraft_trim=3;
+    std::array<SDL_GamepadButton,11> buttons{SDL_GAMEPAD_BUTTON_DPAD_LEFT,
         SDL_GAMEPAD_BUTTON_DPAD_RIGHT,SDL_GAMEPAD_BUTTON_SOUTH,SDL_GAMEPAD_BUTTON_EAST,
         SDL_GAMEPAD_BUTTON_WEST,SDL_GAMEPAD_BUTTON_START,SDL_GAMEPAD_BUTTON_BACK,SDL_GAMEPAD_BUTTON_RIGHT_STICK,
-        SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,SDL_GAMEPAD_BUTTON_NORTH};
-    std::array<SDL_GamepadAxis,3> axes{SDL_GAMEPAD_AXIS_LEFTX,
-        SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,SDL_GAMEPAD_AXIS_LEFT_TRIGGER};
+        SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,SDL_GAMEPAD_BUTTON_NORTH,SDL_GAMEPAD_BUTTON_INVALID};
+    std::array<SDL_GamepadAxis,4> axes{SDL_GAMEPAD_AXIS_LEFTX,
+        SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,SDL_GAMEPAD_AXIS_LEFTY};
+    SDL_GamepadAxis fire_axis=SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
     int deadzone=8000,trigger_threshold=4000;
     bool analog=false;
 };
@@ -34,13 +37,14 @@ Bindings read_bindings(const std::filesystem::path& path) {
     if(path.empty() || !std::filesystem::exists(path))return result;
     std::ifstream input(path);
     if(!input)throw std::runtime_error("Cannot read controller settings");
-    const std::array<std::string,10> names{"steer_left","steer_right","accelerate","brake","boost","pause","restart","recenter","drift","camera_cycle"};
-    const std::array<std::string,3> axis_names{"steering_axis","accelerate_axis","brake_axis"};
+    const std::array<std::string,11> names{"steer_left","steer_right","accelerate","brake","boost","pause","restart","recenter","drift","camera_cycle","flight_fire"};
+    const std::array<std::string,4> axis_names{"steering_axis","accelerate_axis","brake_axis","watercraft_pitch_axis"};
     std::map<std::string,bool> seen;
     std::string line;
     while(std::getline(input,line)) {
         line=trim(line);
-        if(line.starts_with("# drift=") || line.starts_with("# handbrake=") || line.starts_with("# camera_cycle="))line.erase(0,2);
+        if(line.starts_with("# drift=") || line.starts_with("# handbrake=") || line.starts_with("# camera_cycle=") ||
+           line.starts_with("# flight_fire=") || line.starts_with("# watercraft_pitch_axis="))line.erase(0,2);
         if(line.empty() || line[0]=='#' || line[0]==';')continue;
         const auto split=line.find('=');
         if(split==std::string::npos)throw std::runtime_error("Invalid controller settings line");
@@ -51,6 +55,13 @@ Bindings read_bindings(const std::filesystem::path& path) {
         seen[key]=true;
         bool found=false;
         for(std::size_t i=0;i<names.size();++i)if(key==names[i]) {
+            if(i==Bindings::flight_fire) {
+                result.fire_axis=SDL_GAMEPAD_AXIS_INVALID;
+                if(value=="lefttrigger" || value=="righttrigger") {
+                    result.fire_axis=value=="lefttrigger"?SDL_GAMEPAD_AXIS_LEFT_TRIGGER:SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+                    found=true;break;
+                }
+            }
             // SDL 3.4 keeps a/b/x/y as its string API despite position enums.
             const auto token=value=="south"?"a":value=="east"?"b":value=="west"?"x":value=="north"?"y":value.c_str();
             const auto button=SDL_GetGamepadButtonFromString(token);
@@ -76,8 +87,9 @@ Bindings read_bindings(const std::filesystem::path& path) {
         if(!found)throw std::runtime_error("Unknown controller setting: "+key);
     }
     // Older profiles may already use Y for a different driving action.
-    if(!seen.contains("camera_cycle") && std::ranges::count(result.buttons,SDL_GAMEPAD_BUTTON_NORTH)>1)
-        result.buttons.back()=SDL_GAMEPAD_BUTTON_INVALID;
+    const auto driving_buttons=std::span(result.buttons).first(Bindings::flight_fire);
+    if(!seen.contains("camera_cycle") && std::ranges::count(driving_buttons,SDL_GAMEPAD_BUTTON_NORTH)>1)
+        result.buttons[Bindings::camera]=SDL_GAMEPAD_BUTTON_INVALID;
     return result;
 }
 }
@@ -132,7 +144,7 @@ struct Gamepad::Impl {
         }
         return disconnected;
     }
-    GamepadInput poll(bool focused,bool camera_look,SDL_JoystickID excluded) {
+    GamepadInput poll(bool focused,bool camera_look,SDL_JoystickID excluded,int flight_stick=0,bool weapons=true) {
         GamepadInput result;
         result.disconnected=refresh(excluded);
         if(!pad)return result;
@@ -146,21 +158,38 @@ struct Gamepad::Impl {
         const int target=steering<0?-magnitude:magnitude;
         const bool left=left_button || (proportional?target<0:(!bindings.analog && steering<=-bindings.deadzone));
         const bool right=right_button || (proportional?target>0:(!bindings.analog && steering>=bindings.deadzone));
-        const bool throttle=button(2) || axis(1)>=bindings.trigger_threshold;
-        const bool brake=button(3) || axis(2)>=bindings.trigger_threshold;
+        const auto speed_axis=[&](std::size_t channel) {
+            return (!flight_stick || !weapons || bindings.fire_axis!=bindings.axes[channel]) && axis(channel)>=bindings.trigger_threshold;
+        };
+        const bool throttle=button(2) || speed_axis(1);
+        const bool brake=button(3) || speed_axis(2);
         const bool boost=button(4),pause=button(5),restart=button(6),recenter=button(7);
-        const bool drift=button(8),camera=button(9);
-        const bool neutral=!(left || right || throttle || brake || boost || pause || restart || recenter || drift || camera);
+        const bool drift=button(8),camera=button(Bindings::camera);
+        const bool fire=flight_stick && weapons && (button(Bindings::flight_fire) || (bindings.fire_axis!=SDL_GAMEPAD_AXIS_INVALID &&
+            SDL_GetGamepadAxis(pad,bindings.fire_axis)>=bindings.trigger_threshold));
+        const auto stick=[&](SDL_GamepadAxis id) {
+            if(id==SDL_GAMEPAD_AXIS_INVALID)return 0.f;
+            const int raw=std::clamp(int(SDL_GetGamepadAxis(pad,id)),-32767,32767);
+            const float amount=float(std::max(0,std::abs(raw)-bindings.deadzone))/(32767-bindings.deadzone);
+            return raw<0?-amount:amount;
+        };
+        const auto flight_x=flight_stick?stick(!weapons?bindings.axes[0]:flight_stick==1?SDL_GAMEPAD_AXIS_LEFTX:SDL_GAMEPAD_AXIS_RIGHTX):0.f;
+        const auto flight_y=flight_stick?stick(!weapons?bindings.axes[Bindings::watercraft_trim]:
+            flight_stick==1?SDL_GAMEPAD_AXIS_LEFTY:SDL_GAMEPAD_AXIS_RIGHTY):0.f;
+        const bool steering_active=flight_stick?(flight_x!=0 || flight_y!=0 || (!weapons && (left || right))):(left || right);
+        const bool neutral=!(steering_active || throttle || brake || boost || pause || restart || recenter || drift || camera || fire);
         if(!focused) {armed=false;previous_pause=previous_restart=previous_recenter=previous_camera=false;return result;}
         // Attach/focus changes must not turn held Start/Back into actions or
         // resume with a stale throttle. Require one neutral observation first.
         if(!armed) {armed=neutral;return result;}
-        if(camera_look) {
+        if(flight_stick) {
+            result.look_x=flight_x;result.look_y=flight_y;
+            result.flight_fire=fire;
+        }else if(camera_look) {
             auto look=[&](SDL_GamepadAxis id) {
-                if(std::find(bindings.axes.begin(),bindings.axes.end(),id)!=bindings.axes.end())return 0.f;
-                const int raw=std::clamp(int(SDL_GetGamepadAxis(pad,id)),-32767,32767);
-                const float amount=float(std::max(0,std::abs(raw)-bindings.deadzone))/(32767-bindings.deadzone);
-                return raw<0?-amount:amount;
+                const auto driving_axes=std::span(bindings.axes).first(Bindings::watercraft_trim);
+                if(std::ranges::find(driving_axes,id)!=driving_axes.end())return 0.f;
+                return stick(id);
             };
             result.look_x=look(SDL_GAMEPAD_AXIS_RIGHTX);
             result.look_y=look(SDL_GAMEPAD_AXIS_RIGHTY);
@@ -182,6 +211,12 @@ struct Gamepad::Impl {
 Gamepad::Gamepad(const std::filesystem::path& config,std::optional<unsigned> player,std::uint32_t device)
     :impl_(std::make_unique<Impl>(config,player,device)) {}
 Gamepad::~Gamepad()=default;
+GamepadInput Gamepad::poll_flight(bool focused,bool right_stick) {
+    return impl_->poll(focused,false,0,right_stick?2:1);
+}
+GamepadInput Gamepad::poll_watercraft(bool focused) {
+    return impl_->poll(focused,false,0,1,false);
+}
 GamepadInput Gamepad::poll(bool focused,bool camera_look,const Gamepad* other_player) {
     auto* other=other_player?other_player->impl_->pad:nullptr;
     return impl_->poll(focused,camera_look,other?SDL_GetGamepadID(other):0);
