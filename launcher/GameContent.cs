@@ -1,6 +1,11 @@
 namespace StuntRaceFX.Launcher;
 
 internal enum RaceStyle { Original, N64, Remastered }
+internal enum EventSpeed { Entry, Sport, Pro }
+internal sealed record SpeedOption(EventSpeed Speed, string Label)
+{
+    public override string ToString() => Label;
+}
 
 internal sealed record GameCourse(string Id, string Name, int ReplayPhases, int MinimumContentVersion, int VrVersion = GameContent.AllCoursesVrVersion)
 {
@@ -21,16 +26,43 @@ internal static class GameContent
     internal const string RallyTruck = "rally-truck";
     internal const int RallyTruckVersion = 147;
     internal const string FlightCar = "tern-7", FlightTrack = "caldera-run";
-    internal const int FlightRulesRevision = 2;
+    internal const int FlightRulesRevision = 3;
     internal const string WatercraftEvent = "coral-wake", Skimmer = "skimmer", Switchback = "switchback";
-    internal const int WatercraftRulesRevision = 3;
+    internal const int WatercraftRulesRevision = 4;
     internal static readonly string[] WatercraftModels = [Skimmer, Switchback];
     internal static bool IsEvent(string? course) => course is FlightTrack or WatercraftEvent;
+    internal static string? VehicleEvent(string? id) => id switch
+    {
+        FlightCar => FlightTrack, Skimmer or Switchback => WatercraftEvent, _ => null
+    };
+    internal static string VehicleSection(string id) => VehicleEvent(id) switch
+    {
+        FlightTrack => "Custom air", WatercraftEvent => "Custom water",
+        _ => CustomCars.Contains(id) ? "Custom land" : OfficialSection
+    };
+    internal static readonly EventSpeed[] EventSpeeds = [EventSpeed.Entry, EventSpeed.Sport, EventSpeed.Pro];
+    internal static SpeedOption[] SpeedOptions(string course) => EventSpeeds.Select(speed => new SpeedOption(speed, SpeedLabel(course, speed))).ToArray();
+    internal static EventSpeed ValidSpeed(EventSpeed speed) => EventSpeeds.Contains(speed) ? speed : EventSpeed.Entry;
+    internal static string SpeedLabel(string course, EventSpeed speed) => (course, speed) switch
+    {
+        (FlightTrack, EventSpeed.Entry) => "Trainer · 8 kN",
+        (FlightTrack, EventSpeed.Pro) => "Pro · 16 kN",
+        (FlightTrack, _) => "Sport · 12 kN",
+        (_, EventSpeed.Entry) => "Entry · 90 hp",
+        (_, EventSpeed.Pro) => "Pro · 170 hp",
+        _ => "Sport · 130 hp"
+    };
+    internal static EventSpeed SpeedFor(LauncherSettings settings, string course) =>
+        ValidSpeed(course == FlightTrack ? settings.FlightSpeed : settings.WatercraftSpeed);
+    internal static LauncherSettings WithSpeed(LauncherSettings settings, string course, EventSpeed speed) =>
+        course == FlightTrack ? settings with { FlightSpeed = speed } : settings with { WatercraftSpeed = speed };
     internal static string[] EventVehicles(string? course) => course switch
     {
         FlightTrack => [FlightCar], WatercraftEvent => WatercraftModels, _ => []
     };
     internal static string WatercraftModel(string? id) => id == Switchback ? Switchback : Skimmer;
+    internal static string VehicleId(string name) => CustomCars.FirstOrDefault(id =>
+        string.Equals(DisplayCar(id), name, StringComparison.OrdinalIgnoreCase)) ?? name.ToLowerInvariant();
     internal static string DisplayCar(string id) => id switch
     {
         CustomCar => CustomCarName, CargoCar => "CARGO", LunarRover => "LUNAR ROVER", RallyTruck => "RALLY TRUCK",
@@ -158,7 +190,7 @@ internal static class GameContent
     internal const int FourDriverLanVersion = 119;
     internal const int EnhancedPhysicsVersion = 124;
     internal const int RacerPhysicsVersion = 144;
-    internal const int CurrentVersion = 148;
+    internal const int CurrentVersion = 149;
     internal static string DrivingPhysicsHelp =>
         "Applies to practice, Quick Race and LAN races you host. Hold Shift or the right bumper and steer at speed. " +
         "Blue sparks mean you can release for a boost (0.7 seconds). Gold sparks mean full boost (2 seconds). " +

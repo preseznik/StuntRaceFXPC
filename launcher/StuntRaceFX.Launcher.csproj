@@ -8,8 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Art/Launcher.ico</ApplicationIcon>
     <AssemblyName>StuntRaceFX.Launcher</AssemblyName>
-    <Version>0.1.148</Version>
+    <Version>0.1.149</Version>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Art/SkippedCoursePreview.png" LogicalName="SkippedCoursePreview.png" />

@@ -2,15 +2,21 @@ namespace StuntRaceFX.Launcher;
 
 internal sealed class ContentComboBox : ComboBox
 {
+    [System.ComponentModel.DefaultValue(false)]
+    internal bool VehicleSections { get; init; }
     internal ContentComboBox()
     {
         DropDownStyle = ComboBoxStyle.DropDownList;
         DrawMode = DrawMode.OwnerDrawVariable;
     }
 
-    private string Section(int index) => Items[index] is GameCourse course ? course.ContentSection :
-        GameContent.CustomCars.Any(id => string.Equals(GameContent.DisplayCar(id), GetItemText(Items[index]), StringComparison.OrdinalIgnoreCase))
+    private string Section(int index)
+    {
+        if (Items[index] is GameCourse course) return course.ContentSection;
+        var id = GameContent.VehicleId(GetItemText(Items[index]) ?? "");
+        return VehicleSections ? GameContent.VehicleSection(id) : GameContent.CustomCars.Contains(id)
             ? GameContent.CustomSection : GameContent.OfficialSection;
+    }
 
     private bool StartsSection(int index) => index == 0 || Section(index) != Section(index - 1);
     private int HeadingHeight => Font.Height + LogicalToDeviceUnits(6);

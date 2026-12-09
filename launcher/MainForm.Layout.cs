@@ -55,6 +55,13 @@ internal sealed partial class MainForm
         Field(desktopCourseHeading, course); Field(vrCourseHeading, vrCourse);
         fields.Controls.Add(browseCourses);
         Field(desktopCarHeading, car); Field(vrCarHeading, vrCar);
+        Field(eventSpeedLabel, eventSpeedChoice);
+        eventSpeedChoice.SelectedIndexChanged += (_, _) =>
+        {
+            if (eventSpeedChoice.SelectedItem is not SpeedOption speed) return;
+            if (Equals(eventSpeedChoice.Tag, GameContent.FlightTrack)) flightSpeed = speed.Speed;
+            else watercraftSpeed = speed.Speed;
+        };
         Field(Hint("Display"), displayTarget); Field(styleHeading, visualStyle);
         setup.Controls.Add(fields);
         browseCourses.Click += (_, _) => BrowseCourses();

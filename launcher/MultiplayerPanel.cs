@@ -14,7 +14,10 @@ internal sealed class MultiplayerPanel : UserControl
     private readonly Label scanStatus = Label("");
     private CancellationTokenSource? scan;
     private bool tabOpen;
-    private readonly ComboBox track = new ContentComboBox { Width = 150 }, car = new ContentComboBox { Width = 150 };
+    private readonly ComboBox track = new ContentComboBox { Width = 150 }, car = new ContentComboBox { Width = 150, VehicleSections = true };
+    private readonly ComboBox speed = List();
+    private readonly Control speedField;
+    private EventSpeed flightSpeed, watercraftSpeed;
     private readonly NumericUpDown capacity = new() { Minimum = 2, Maximum = LanLobby.MaxDrivers, Value = LanLobby.MaxDrivers, Width = 46, AccessibleName = "Lobby capacity" };
     private readonly ComboBox style = List("Classic", "N64 Mode", "Remastered");
     private readonly Button ready = Button("Ready"), start = Button("Start"), more = Button("More…");
@@ -70,7 +73,7 @@ internal sealed class MultiplayerPanel : UserControl
         else if (!enabled) track.Items.Remove(course);
     }
     private bool busy;
-    private string Car => GameContent.CustomCars.FirstOrDefault(id => GameContent.DisplayCar(id) == car.Text) ?? car.Text.ToLowerInvariant();
+    private string Car => GameContent.VehicleId(car.Text);
 
     internal MultiplayerPanel(Func<LanGrid, RaceStyle, Process> launch)
     {
@@ -80,7 +83,8 @@ internal sealed class MultiplayerPanel : UserControl
         track.Items.AddRange(GameContent.LanCourseVersions.Keys.Where(id => GameContent.AllowsCourse(id, false)).Select(GameContent.Course).ToArray()); track.SelectedIndex = 0;
         car.Items.AddRange(["4WD", "Coupe", "F-Type"]); car.SelectedIndex = 0;
         track.Name = "LanTrack"; car.Name = "LanCar"; style.Name = "LanStyle";
-        track.AccessibleName = "Track"; car.AccessibleName = "Your car"; style.AccessibleName = "Your visual style";
+        track.AccessibleName = "Track"; car.AccessibleName = "Your vehicle"; style.AccessibleName = "Your visual style";
+        speed.Name = "LanSpeed"; speed.AccessibleName = "LAN speed class";
         foreach (string column in new[] { "Seat", "Driver", "Car", "Status" }) drivers.Columns.Add(column);
         drivers.SizeChanged += (_, _) => {
             int unit = Math.Max(1, (drivers.ClientSize.Width - 8) / 10);
@@ -89,8 +93,11 @@ internal sealed class MultiplayerPanel : UserControl
         };
         servers.Dock = DockStyle.Top; servers.Height = 68; servers.Visible = false;
         choices = LauncherDesign.Columns(48, 52);
-        choices.Controls.Add(LauncherDesign.FieldBox("Your car", car));
+        choices.Controls.Add(LauncherDesign.FieldBox("Your vehicle", car));
         choices.Controls.Add(LauncherDesign.FieldBox("Your visual style", style));
+        speedField = LauncherDesign.FieldBox("Speed class", speed);
+        choices.Controls.Add(speedField, 0, 1);
+        choices.SetColumnSpan(speedField, 2);
         discoveryChoices.Controls.Add(choices);
         var identity = LauncherDesign.Columns(34, 66);
         identity.Controls.Add(LauncherDesign.FieldBox("Driver name", name)); identity.Controls.Add(discoveryChoices);
@@ -161,6 +168,16 @@ internal sealed class MultiplayerPanel : UserControl
         join.Click += async (_, _) => await Execute(() => Connect(false));
         leave.Click += (_, _) => lobby?.Dispose();
         car.SelectedIndexChanged += async (_, _) => { if (!syncingLobby) await Execute(() => lobby?.SetDriver(Car, false) ?? Task.CompletedTask); };
+        speed.SelectedIndexChanged += async (_, _) =>
+        {
+            if (syncingLobby || speed.SelectedItem is not SpeedOption option) return;
+            if (lobby is { Host: true, Closed: false } session) await Execute(() => session.SelectSpeed(option.Speed));
+            else if (lobby is not { Closed: false })
+            {
+                if (GameContent.VehicleEvent(Car) == GameContent.FlightTrack) flightSpeed = option.Speed;
+                else watercraftSpeed = option.Speed;
+            }
+        };
         track.SelectedIndexChanged += async (_, _) =>
         {
             if (!syncingLobby && track.SelectedItem is GameCourse course)
@@ -338,7 +355,7 @@ internal sealed class MultiplayerPanel : UserControl
         {
             CancelScan(); discoveryError.Text = ""; chat.Items.Clear();
             lobby = new LanLobby(hosting, name.Text, Car, grid => launch(grid, (RaceStyle)style.SelectedIndex), (int)capacity.Value,
-                customContent, EnhancedPhysics, buildVersion >= GameContent.RacerPhysicsVersion, flightRaces, watercraftRaces);
+                customContent, EnhancedPhysics, buildVersion >= GameContent.RacerPhysicsVersion, flightRaces, watercraftRaces, flightSpeed, watercraftSpeed);
             lobby.Changed += RefreshLobby;
             lobby.Log += Append;
             RefreshLobby();
@@ -398,7 +415,9 @@ internal sealed class MultiplayerPanel : UserControl
             SetTrack(GameContent.CoralWake, active && lobby!.WatercraftAllowed);
             var mode = active ? lobby!.Course : null;
             var selected = active ? lobby!.Local.Car : Car;
-            var ids = GameContent.IsEvent(mode) ? GameContent.EventVehicles(mode) : LanLobby.Cars.Concat(custom ? GameContent.CustomCars : []);
+            var ids = GameContent.IsEvent(mode) ? GameContent.EventVehicles(mode) : LanLobby.Cars.Concat(custom ? GameContent.CustomCars : [])
+                .Concat(custom && !active && watercraftRaces ? GameContent.WatercraftModels : [])
+                .Concat(custom && !active && flightRaces ? [GameContent.FlightCar] : []);
             var names = ids.Select(GameContent.DisplayCar).ToArray();
             if (!car.Items.Cast<string>().SequenceEqual(names))
             {
@@ -406,6 +425,20 @@ internal sealed class MultiplayerPanel : UserControl
                 car.Items.AddRange(names);
             }
             car.SelectedIndex = Math.Max(0, car.FindStringExact(GameContent.DisplayCar(selected)));
+            var speedCourse = mode ?? GameContent.VehicleEvent(Car);
+            speedField.Visible = GameContent.IsEvent(speedCourse);
+            speed.Enabled = !racing && (!active || lobby!.Host);
+            if (GameContent.IsEvent(speedCourse))
+            {
+                if (!Equals(speed.Tag, speedCourse))
+                {
+                    speed.Tag = speedCourse;
+                    speed.Items.Clear();
+                    speed.Items.AddRange(GameContent.SpeedOptions(speedCourse!));
+                }
+                speed.SelectedIndex = Array.IndexOf(GameContent.EventSpeeds,
+                    active ? lobby!.Speed : speedCourse == GameContent.FlightTrack ? flightSpeed : watercraftSpeed);
+            }
             track.SelectedItem = GameContent.Course(active ? lobby!.Course : GameContent.DefaultCourse);
         }
         finally { syncingLobby = false; }

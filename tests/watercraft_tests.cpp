@@ -279,6 +279,21 @@ void check_routes() {
 }
 
 int main() {
-    try {check_surface();check_chase();check_jump_camera();check_tricks();check_pivot_and_trim();check_run();check_grid();check_routes();return 0;}
+    try {
+        check_surface();check_chase();check_jump_camera();check_tricks();check_pivot_and_trim();check_run();check_grid();check_routes();
+        const Course course;
+        const std::array models{Model::skimmer,Model::switchback,Model::skimmer,Model::switchback};
+        for(const auto speed:{srf::EventSpeed::entry,srf::EventSpeed::sport,srf::EventSpeed::pro}) {
+            Grid grid(course,models,speed);
+            for(unsigned tick=0;tick<Run::rate*160 && !grid.finished();++tick) {
+                std::array<Input,4> inputs{};
+                for(unsigned seat=0;seat<inputs.size();++seat)inputs[seat]=bot_input(course,grid.pilots()[seat],seat,&grid.water());
+                grid.step(inputs);
+            }
+            for(const auto& rider:grid.pilots())require(rider.finished() && rider.recoveries()==0,
+                "Each watercraft class must clear every gate without recovery");
+        }
+        return 0;
+    }
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

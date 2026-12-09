@@ -2,6 +2,7 @@ namespace {
 struct FlightOptions {
     bool right_stick{},invert_pitch{},validate{};
     unsigned drivers=1;
+    srf::EventSpeed speed{};
     std::wstring_view view=L"lagoon";
 };
 
@@ -172,7 +173,7 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
     using namespace srf::flight;
     const Course course;
     if(options.validate && options.drivers>1) {
-        Grid checks(course,options.drivers);
+        Grid checks(course,options.drivers,options.speed);
         while(!checks.finished()) {
             std::array<Input,Grid::capacity> inputs{};
             for(unsigned i=0;i<options.drivers;++i)inputs[i]=bot_input(course,checks.pilots()[i],i);
@@ -183,9 +184,9 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
         return 0;
     }
     if(lan_seat>=0)return play_flight_lan(options,course,controller,screenshot,borderless,graphics,unsigned(lan_seat),drop_in);
-    Run solo(course);
+    Run solo(course,0,1,options.speed);
     std::optional<Grid> grid;
-    if(options.drivers>1 && !options.validate && screenshot.empty())grid.emplace(course,options.drivers);
+    if(options.drivers>1 && !options.validate && screenshot.empty())grid.emplace(course,options.drivers,options.speed);
     const auto& run=grid?grid->pilots()[0]:solo;
     if(options.validate || !screenshot.empty()) {
         const auto lagoon=options.view==L"lagoon";

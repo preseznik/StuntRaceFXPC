@@ -215,6 +215,10 @@
             <ComboBox x:Name="CarChoice" AutomationProperties.Name="Vehicle">
               <ComboBox.GroupStyle><StaticResource ResourceKey="ContentChoiceGroup"/></ComboBox.GroupStyle>
             </ComboBox>
+            <StackPanel x:Name="SpeedField" Visibility="Collapsed">
+              <TextBlock Text="Speed class" Style="{StaticResource Caption}"/>
+              <ComboBox x:Name="SpeedChoice" AutomationProperties.Name="Speed class"/>
+            </StackPanel>
             <TextBlock Text="Visual style" Style="{StaticResource Caption}"/>
             <ComboBox x:Name="StyleChoice" AutomationProperties.Name="Visual style"/>
             <StackPanel x:Name="Conditions">
@@ -315,10 +319,14 @@
               <TextBlock Text="Your driver" FontWeight="Bold" FontSize="20"/>
               <TextBlock Text="Driver name" Style="{StaticResource Caption}"/>
               <TextBox x:Name="DriverName" AutomationProperties.Name="Driver name" MaxLength="32"/>
-              <TextBlock Text="Your car" Style="{StaticResource Caption}"/>
-              <ComboBox x:Name="LanCar" AutomationProperties.Name="Your car">
+              <TextBlock Text="Your vehicle" Style="{StaticResource Caption}"/>
+              <ComboBox x:Name="LanCar" AutomationProperties.Name="Your vehicle">
                 <ComboBox.GroupStyle><StaticResource ResourceKey="ContentChoiceGroup"/></ComboBox.GroupStyle>
               </ComboBox>
+              <StackPanel x:Name="LanSpeedField" Visibility="Collapsed">
+                <TextBlock Text="Speed class" Style="{StaticResource Caption}"/>
+                <ComboBox x:Name="LanSpeed" AutomationProperties.Name="LAN speed class"/>
+              </StackPanel>
               <TextBlock Text="Your visual style" Style="{StaticResource Caption}"/>
               <ComboBox x:Name="LanStyle" AutomationProperties.Name="Your visual style"/>
             </StackPanel>

@@ -19,9 +19,8 @@ using Visibility = System.Windows.Visibility;
 internal partial class GridWindow : Window
 {
     private enum Page { Play, Setup, Network, Settings }
-    private sealed record Vehicle(string Id, string Name)
+    private sealed record Vehicle(string Id, string Name, string ContentSection)
     {
-        public string ContentSection => GameContent.CustomCars.Contains(Id) ? GameContent.CustomSection : GameContent.OfficialSection;
         public override string ToString() => Name;
     }
     private sealed record Tile(GameCourse Track, BitmapImage? Picture, bool NeedsRebuild)
@@ -86,6 +85,11 @@ internal partial class GridWindow : Window
                 settings = RaceLaunch.Vr(settings) ? settings with { VrCar = car.Id } :
                     GameContent.WatercraftModels.Contains(car.Id) ? settings with { Watercraft = car.Id } : settings with { Car = car.Id };
         });
+        SpeedChoice.SelectionChanged += (_, _) =>
+        {
+            if (!syncing && SpeedChoice.SelectedItem is SpeedOption speed)
+                settings = GameContent.WithSpeed(settings, settings.Course, speed.Speed);
+        };
         WeatherChoice.SelectionChanged += (_, _) => { if (!syncing && WeatherChoice.SelectedIndex >= 0) settings = settings with { RemasteredWeather = GameContent.WeatherIds[WeatherChoice.SelectedIndex] }; };
         HourChoice.SelectionChanged += (_, _) => { if (!syncing && HourChoice.SelectedIndex >= 0) settings = settings with { RemasteredHour = HourChoice.SelectedIndex }; };
         foreach (string section in new[] { "Graphics", "Controls", "Gameplay", "Content", "Game files", "Appearance" })
@@ -130,9 +134,20 @@ internal partial class GridWindow : Window
         }
     }
 
-    private Vehicle[] Cars(bool custom, string? course = null) =>
-        (GameContent.IsEvent(course) ? GameContent.EventVehicles(course) : LanLobby.Cars.Concat(custom ? GameContent.CustomCars : []))
-            .Select(id => new Vehicle(id, GameContent.DisplayCar(id).ToUpperInvariant())).ToArray();
+    private Vehicle[] Cars(bool custom, string? course = null, bool flight = false, bool watercraft = false, bool multiplayer = false) =>
+        (GameContent.IsEvent(course) ? GameContent.EventVehicles(course) : LanLobby.Cars.Concat(custom ? GameContent.CustomCars : [])
+            .Concat(custom && watercraft ? GameContent.WatercraftModels : []).Concat(custom && flight ? [GameContent.FlightCar] : []))
+            .Select(id => new Vehicle(id, GameContent.DisplayCar(id).ToUpperInvariant(), multiplayer ? GameContent.VehicleSection(id) :
+                GameContent.VehicleSection(id) == GameContent.OfficialSection ? GameContent.OfficialSection : GameContent.CustomSection)).ToArray();
+    private static void SetSpeedChoices(ComboBox picker, string course, EventSpeed selected)
+    {
+        if (!Equals(picker.Tag, course))
+        {
+            picker.Tag = course;
+            picker.ItemsSource = GameContent.SpeedOptions(course);
+        }
+        picker.SelectedIndex = Array.IndexOf(GameContent.EventSpeeds, selected);
+    }
     private GameCourse[] Courses(bool custom, bool flight = false, bool watercraft = false) => GameContent.Courses
         .Concat(custom ? GameContent.CustomCourses : []).Concat(custom && flight ? [GameContent.CalderaRun] : [])
         .Concat(custom && watercraft ? [GameContent.CoralWake] : []).ToArray();
@@ -175,8 +190,11 @@ internal partial class GridWindow : Window
             DeskFull.IsChecked = !settings.QuickRace; DeskQuick.IsChecked = settings.QuickRace;
             ModeChoice.SelectedIndex = settings.QuickRace ? 1 : 0; DisplayChoice.SelectedIndex = vr ? 1 : 0;
             var cars = Cars(settings.CustomContent, settings.QuickRace && !vr ? settings.Course : null);
-            if (CarChoice.Items.Count != cars.Length) SetContentChoices(CarChoice, cars);
+            if (!CarChoice.Items.Cast<Vehicle>().SequenceEqual(cars)) SetContentChoices(CarChoice, cars);
             CarChoice.SelectedValuePath = nameof(Vehicle.Id); CarChoice.SelectedValue = car;
+            bool eventRace = settings.QuickRace && !vr && GameContent.IsEvent(settings.Course);
+            SpeedField.Visibility = Show(eventRace);
+            if (eventRace) SetSpeedChoices(SpeedChoice, settings.Course, GameContent.SpeedFor(settings, settings.Course));
             StyleChoice.SelectedIndex = (int)style;
             Conditions.Visibility = Show(style == RaceStyle.Remastered);
             HourChoice.SelectedIndex = Math.Clamp(settings.RemasteredHour, 0, 23);
@@ -363,36 +381,39 @@ internal partial class GridWindow : Window
     {
         if (!Start.IsEnabled || starting) return;
         starting = true; Start.IsEnabled = false;
-        try { Save(); var snapshot = settings; using var game = await Task.Run(() => RaceLaunch.Start(snapshot)); if (!closed) Say("Game launched."); }
+        try
+        {
+            if (settings.QuickRace && !RaceLaunch.Vr(settings) && GameContent.IsEvent(settings.Course))
+            {
+                var dialog = new EventSetupDialog(this, gamepad, settings, installed, pictures, settings.Course, true);
+                if (dialog.ShowDialog() != true) return;
+                settings = dialog.Choice;
+                RefreshSetup();
+            }
+            Save(); var snapshot = settings;
+            using var game = await Task.Run(() => RaceLaunch.Start(snapshot));
+            if (!closed) Say("Game launched.");
+        }
         catch (Exception ex) { Say(ex.Message); }
         finally { starting = false; Start.IsEnabled = installed.BlockReason(settings) == null && build == null; }
     }
 
-    private void OpenFlight(object sender, RoutedEventArgs e)
+    private void OpenFlight(object sender, RoutedEventArgs e) => OpenTimeTrial(GameContent.FlightTrack);
+    private void OpenWatercraft(object sender, RoutedEventArgs e) => OpenTimeTrial(GameContent.WatercraftEvent);
+    private void OpenTimeTrial(string course)
     {
         if (starting || build != null) return;
-        var owner = new System.Windows.Forms.NativeWindow();
-        owner.AssignHandle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
         try
         {
-            if (FlightLaunch.Choose(CurrentSettings(), look, owner) is not { } choice) return;
-            settings = settings with { FlightRightStick = choice.RightStick, InvertFlightPitch = choice.InvertPitch };
+            var dialog = new EventSetupDialog(this, gamepad, settings, installed, pictures, course, false);
+            if (dialog.ShowDialog() != true) return;
+            settings = dialog.Choice;
+            RefreshSetup();
             Save();
-            using var game = FlightLaunch.Start(settings);
-            Say("Caldera Run launched.");
+            using var game = course == GameContent.FlightTrack ? FlightLaunch.Start(settings) : BuildPipeline.Start(WatercraftLaunch.Prepare(settings));
+            Say($"{GameContent.Course(course).Name} launched.");
         }
         catch (Exception error) { Say(error.Message); }
-        finally { owner.ReleaseHandle(); }
-    }
-
-    private void OpenWatercraft(object sender, RoutedEventArgs e)
-    {
-        if (starting || build != null) return;
-        var owner = new System.Windows.Forms.NativeWindow();
-        owner.AssignHandle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
-        try { if (WatercraftLaunch.Show(CurrentSettings(), look, owner)) Say("Coral Wake launched."); }
-        catch (Exception error) { Say(error.Message); }
-        finally { owner.ReleaseHandle(); }
     }
 
     private void WindowKey(object sender, KeyEventArgs e)

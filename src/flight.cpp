@@ -144,7 +144,7 @@ bool crosses_gate(const Gate& gate,Vec from,Vec to,float clearance) {
     return dot(offset,offset)<=opening*opening;
 }
 
-Run::Run(const Course& course,unsigned seat,unsigned drivers):course_(course) {
+Run::Run(const Course& course,unsigned seat,unsigned drivers,EventSpeed speed):course_(course),power_(event_power(speed)) {
     const auto right=unit(cross(Vec{0,1,0},course.gates.front().center-course.start));
     start_=course.start+right*(26.f*(float(seat)-.5f*float(drivers-1)));
     restart();
@@ -153,7 +153,7 @@ Run::Run(const Course& course,unsigned seat,unsigned drivers):course_(course) {
 void Run::respawn() {
     const auto pos=next_gate_?course_.gates[next_gate_-1].center+course_.gates[next_gate_-1].direction*12.f:start_;
     const auto direction=course_.gates[next_gate_].center-pos;
-    craft_={pos,yaw_to(direction),pitch_to(direction),0,cruise,1,false};
+    craft_={pos,yaw_to(direction),pitch_to(direction),0,cruise*power_,1,false};
     pulses_={};
     impacts_={};
     refill_ticks_=fire_cooldown_=slow_ticks_=0;
@@ -247,7 +247,7 @@ bool Run::move(Input input) {
     if(slowed)--slow_ticks_;
     craft_.boosting=input.boost && !input.brake && !slowed && craft_.boost_charge>.015f;
     craft_.boost_charge=std::clamp(craft_.boost_charge+(craft_.boosting?-.48f:input.boost && !slowed?0.f:.23f)*dt,0.f,1.f);
-    const auto target_speed=input.brake?52.f:craft_.boosting?258.f:input.accelerate?122.f:cruise;
+    const auto target_speed=(input.brake?52.f:craft_.boosting?258.f:input.accelerate?122.f:cruise)*power_;
     const auto response=input.brake?5.2f:craft_.boosting?3.8f:3.f;
     craft_.speed+=(target_speed*(slowed?.68f:1.f)-craft_.speed)*(response*dt);
     const auto to=craft_.position+forward(craft_.yaw,craft_.pitch)*(craft_.speed*dt);
@@ -277,7 +277,7 @@ bool Run::move(Input input) {
 
 std::uint32_t Run::digest(std::uint32_t seed) const {
     for(auto metric:{craft_.position.x,craft_.position.y,craft_.position.z,craft_.yaw,craft_.pitch,craft_.bank,
-                     craft_.speed,craft_.boost_charge})seed=(seed^std::bit_cast<std::uint32_t>(metric))*16777619u;
+                     craft_.speed,craft_.boost_charge,power_})seed=(seed^std::bit_cast<std::uint32_t>(metric))*16777619u;
     for(auto state:{next_gate_,countdown_,recoveries_,unsigned(time_),slow_ticks_,fire_cooldown_})seed=(seed^state)*16777619u;
     for(bool collected:collected_)seed=(seed^unsigned(collected))*16777619u;
     for(const auto& pulse:pulses_) {
@@ -288,10 +288,10 @@ std::uint32_t Run::digest(std::uint32_t seed) const {
     return seed;
 }
 
-Grid::Grid(const Course& course,unsigned drivers):course_(course) {
+Grid::Grid(const Course& course,unsigned drivers,EventSpeed speed):course_(course) {
     if(drivers<2 || drivers>capacity)throw std::invalid_argument("Flight grids support two to four pilots.");
     pilots_.reserve(drivers);
-    for(unsigned seat=0;seat<drivers;++seat)pilots_.emplace_back(course,seat,drivers);
+    for(unsigned seat=0;seat<drivers;++seat)pilots_.emplace_back(course,seat,drivers,speed);
 }
 
 void Grid::restart() {
@@ -356,11 +356,13 @@ Input reference_input(const Course& course,const Run& run,bool digital,bool use_
     const auto climb=std::clamp((pitch_to(toward)+(pitch_to(toward)-craft.pitch)*1.25f)/.66f,-1.f,1.f);
     const auto index=run.next_gate();
     const bool straight=index==2 || index==5 || index==8 || index==12 || index==15 || index==Course::summit_gate;
+    // At higher thrust, brake into the bend by the lake.
+    const bool brake=run.power()>1.f && index==Course::lake_gate && std::abs(yaw_error)>.10f;
     const bool boost=use_boost && straight && length(toward)>230 && std::abs(yaw_error)<.13f;
-    if(!digital)return {turn,climb,false,false,boost};
+    if(!digital)return {turn,climb,false,brake,boost};
     const auto phase=float((run.time_ticks()*37)%101)/101;
     const auto key=[phase](float v) { return phase<std::abs(v)?std::copysign(1.f,v):0.f; };
-    return {key(turn),key(climb),false,false,boost};
+    return {key(turn),key(climb),false,brake,boost};
 }
 
 Input bot_input(const Course& course,const Run& run,unsigned seat) {

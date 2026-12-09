@@ -152,7 +152,7 @@ int play_flight_lan(const FlightOptions& options,const srf::flight::Course& cour
                     const std::filesystem::path& controller,const std::filesystem::path& capture,
                     bool borderless,const RaceGraphics& graphics,unsigned seat,bool drop_in) {
     using namespace srf::flight;
-    Grid grid(course,options.drivers);
+    Grid grid(course,options.drivers,options.speed);
     return play_event_lan(grid,controller,capture,borderless,graphics,seat,drop_in,L"Stunt Race FX — Caldera Run LAN",
         [&](Renderer& renderer){renderer.set_flight_mesh(flight_art::island(course));},
         [&](Renderer& renderer,FlightHud& hud,unsigned ticks) {

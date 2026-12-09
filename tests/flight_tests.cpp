@@ -218,6 +218,15 @@ int main() {
         const auto cruise=timed_lap(course,false);
         timed_lap(course,true);
         require(timed_lap(course,false,true)<cruise-5,"Boost must save time over a clean lap");
+        std::uint64_t prior=0;
+        for(const auto speed:{srf::EventSpeed::entry,srf::EventSpeed::sport,srf::EventSpeed::pro}) {
+            Run run(course,0,1,speed);
+            for(unsigned tick=0;tick<Run::rate*140 && !run.finished();++tick)
+                run.step(reference_input(course,run,false,true));
+            require(run.finished() && run.recoveries()==0,"Each flight class must clear every ring without recovery");
+            require(!prior || run.time_ticks()<prior,"The flight speed classes must get faster");
+            prior=run.time_ticks();
+        }
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

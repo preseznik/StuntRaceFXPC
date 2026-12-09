@@ -2,6 +2,7 @@ namespace {
 struct WatercraftOptions {
     std::array<srf::watercraft::Model,srf::watercraft::Grid::capacity> models{};
     unsigned drivers=1;
+    srf::EventSpeed speed{};
     bool validate{};
     std::wstring_view view=L"lagoon";
 };
@@ -135,7 +136,7 @@ int play_watercraft(const WatercraftOptions& options,const std::filesystem::path
                     const std::filesystem::path& screenshot,bool borderless,const RaceGraphics& graphics,int lan_seat,bool drop_in) {
     using namespace srf::watercraft;
     const Course course;
-    Grid grid(course,std::span(options.models).first(options.drivers));
+    Grid grid(course,std::span(options.models).first(options.drivers),options.speed);
     const auto& run=grid.pilots()[0];
     const auto bot=[&](unsigned i){return bot_input(course,grid.pilots()[i],i,&grid.water());};
     const auto advance=[&](Input local) {

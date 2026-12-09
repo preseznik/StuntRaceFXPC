@@ -236,7 +236,7 @@ void Run::step(Input input,const WaveField* shared) {
     const auto forward=flight::forward(ski_.yaw,0);
     const Vec side{forward.z,0,-forward.x};
     const auto forward_speed=flight::dot(ski_.velocity,forward),slide=flight::dot(ski_.velocity,side);
-    const auto drive=throttle*std::max(0.f,(stand?9.25f:8.6f)-(stand?.225f:.185f)*forward_speed);
+    const auto drive=throttle*std::max(0.f,(stand?9.25f:8.6f)*power_-(stand?.225f:.185f)*forward_speed);
     const auto drag=forward_speed*(brake?.92f:ski_.submerged?.35f:.145f);
     ski_.velocity=ski_.velocity+(forward*((drive-drag)*grip)+side*(-slide*3.35f*grip))*dt;
     const auto ahead=ski_.position+Vec{ski_.velocity.x,0,ski_.velocity.z}*dt;
@@ -364,19 +364,28 @@ Input bot_input(const Course& course,const Run& run,unsigned seat,const WaveFiel
     const auto& gate=course.gates[run.next_gate()];
     const Vec side{gate.direction.z,0,-gate.direction.x};
     constexpr std::array line{0.f,-2.8f,2.8f,5.f};
-    auto target=gate.center+gate.direction*8.f+side*line[seat%line.size()];
+    const auto lane=line[seat%line.size()];
+    const bool fast_bypass=run.power()>1.f && !shortcuts;
+    const auto beach_gate=Course::ramps[1].gate;
+    // Set up on the open-water side before the sandbar, while there's still room to turn.
+    const auto offset=fast_bypass && run.next_gate()+1==beach_gate?5.f+lane*.45f:lane;
+    auto target=gate.center+gate.direction*8.f+side*offset;
     for(const auto& ramp:Course::ramps)if(ramp.gate==run.next_gate()) {
         const auto p=ramp.local(ski.position);
         const Vec side{ramp.direction.z,0,-ramp.direction.x};
-        const auto lineup=line[seat%line.size()]*.5f;
-        const auto past_ramp=p.z>ramp.length+23;
+        const auto lineup=lane*.5f;
+        const auto past_ramp=p.z>ramp.length+(fast_bypass && ramp.gate==beach_gate?17.f:23.f);
         if(!past_ramp) {
             const auto along=p.z<ramp.length+3?ramp.length+9:ramp.length+25;
-            const auto detour=(ramp.gate==3?-1.f:1.f)*(ramp.gate==3?24.f:15.f)+lineup;
+            const auto detour=(ramp.gate==3?-24.f:15.f)+lineup;
             const auto align=shortcuts?0.f:detour;
             target=ramp.approach+ramp.direction*along+side*align;
         }
     }
+    // A missed gate must be approached from its entrance side.
+    const auto along_gate=flight::dot(ski.position-gate.center,gate.direction);
+    if(fast_bypass && (along_gate>=0 || (along_gate>-16.f && flight::dot(flight::forward(ski.yaw,0),gate.direction)<0)))
+        target=gate.center-gate.direction*23.f+side*lane;
     const auto error=std::remainder(heading(target-ski.position)-ski.yaw,tau);
     const auto ahead=ski.position+ski.velocity*.22f;
     const auto& waves=shared?*shared:run.water();
@@ -387,7 +396,9 @@ Input bot_input(const Course& course,const Run& run,unsigned seat,const WaveFiel
         !ski.on_water && ski.velocity.y<0?std::clamp(flight::dot({landing.dx,0,landing.dz},flight::forward(ski.yaw,0))*2,-.55f,.55f):0.f;
     constexpr std::array throttle{1.f,.94f,.99f,.89f};
     const auto turn=std::abs(error);
-    return {std::clamp(error*2.8f,-1.f,1.f),turn<.7f?throttle[seat%throttle.size()]:.45f,turn>.84f,false,trim,false};
+    const auto turn_limit=.7f/std::max(1.f,run.power());
+    const auto brake_limit=.84f/std::max(1.f,run.power());
+    return {std::clamp(error*2.8f,-1.f,1.f),turn<turn_limit?throttle[seat%throttle.size()]:.45f,turn>brake_limit,false,trim,false};
 }
 
 ChasePose ChaseCamera::update(const Ski& ski,float water_height,float elapsed) {
@@ -440,10 +451,10 @@ std::optional<DolphinPose> dolphin_pose(const Course& course,const Run& run,cons
     return DolphinPose{place,heading(forward),tau*turn*turn*(3-2*turn)+.63f*air*std::cos(jump*tau*.5f),spray};
 }
 
-Grid::Grid(const Course& course,std::span<const Model> models):course_(course) {
+Grid::Grid(const Course& course,std::span<const Model> models,EventSpeed speed):course_(course) {
     if(models.empty() || models.size()>capacity)throw std::invalid_argument("Invalid watercraft grid size");
     pilots_.reserve(models.size());
-    for(unsigned i=0;i<models.size();++i)pilots_.emplace_back(course,models[i],i);
+    for(unsigned i=0;i<models.size();++i)pilots_.emplace_back(course,models[i],i,speed);
     restart();
 }
 
@@ -488,7 +499,7 @@ std::uint32_t Grid::digest() const {
     for(auto tick:water_.starts())mix(tick);
     for(const auto& run:pilots_) {
         const auto& ski=run.ski();
-        mix(unsigned(run.model()));mix(run.next_gate());mix(run.time_ticks());
+        mix(unsigned(run.model()));mix(run.power_);mix(run.next_gate());mix(run.time_ticks());
         mix(ski.position.x);mix(ski.position.y);mix(ski.position.z);
         mix(ski.velocity.x);mix(ski.velocity.y);mix(ski.velocity.z);
         mix(ski.yaw);mix(ski.pitch);mix(ski.roll);mix(ski.trim);mix(ski.crest_rise);

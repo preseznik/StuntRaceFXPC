@@ -4442,6 +4442,13 @@ int wmain(int argc,wchar_t** argv) {
         for(int i=1;i<argc;++i) {
             const std::wstring arg=argv[i];
             if(arg==L"--custom-content")custom_content=true;
+            else if(arg==L"--event-speed" && i+1<argc) {
+                const std::wstring_view id=argv[++i];
+                using srf::EventSpeed;
+                if(id!=L"sport" && id!=L"entry" && id!=L"pro")
+                    throw std::invalid_argument("--event-speed requires entry, sport or pro.");
+                flight_options.speed=watercraft_options.speed=id==L"entry"?EventSpeed::entry:id==L"pro"?EventSpeed::pro:EventSpeed::sport;
+            }
             else if(arg==L"--watercraft" && i+1<argc) {
                 if(std::wstring_view(argv[++i])!=L"coral-wake")throw std::invalid_argument("Unknown watercraft event.");
                 watercraft=true;

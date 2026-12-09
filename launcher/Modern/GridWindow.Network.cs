@@ -41,14 +41,23 @@ internal partial class GridWindow
         Address.TextChanged += (_, _) => Join.IsEnabled = !connecting && !string.IsNullOrWhiteSpace(Address.Text);
         LanCar.SelectionChanged += async (_, _) =>
         {
-            if (!roomSync) _ = RefreshLobbyPreview();
-            if (!roomSync && lobby is { Closed: false, Racing: false } session && LanCar.SelectedItem is Vehicle car)
+            if (roomSync) return;
+            if (lobby is { Closed: false, Racing: false } session && LanCar.SelectedItem is Vehicle car)
                 await LobbyAction(() => session.SetDriver(car.Id, false));
+            else UpdateRoom();
         };
         LanCourse.SelectionChanged += async (_, _) =>
         {
             if (!roomSync && lobby is { Host: true, Closed: false, Racing: false } session && LanCourse.SelectedItem is GameCourse c)
                 await LobbyAction(() => session.SelectCourse(c.Id));
+        };
+        LanSpeed.SelectionChanged += async (_, _) =>
+        {
+            if (roomSync || LanSpeed.SelectedItem is not SpeedOption choice) return;
+            if (lobby is { Host: true, Closed: false, Racing: false } session)
+                await LobbyAction(() => session.SelectSpeed(choice.Speed));
+            else if (lobby is not { Closed: false } && LanSpeed.Tag is string course)
+                settings = GameContent.WithSpeed(settings, course, choice.Speed);
         };
     }
 
@@ -87,7 +96,7 @@ internal partial class GridWindow
                 var (snapshot, style) = Dispatcher.CheckAccess() ? LaunchSelection() : Dispatcher.Invoke(LaunchSelection);
                 return RaceLaunch.Start(snapshot, grid, style);
             }, (int)Seats.SelectedItem, settings.CustomContent, settings.EnhancedPhysics, installed.Version >= GameContent.RacerPhysicsVersion,
-                installed.FlightRaces, installed.WatercraftRaces);
+                installed.FlightRaces, installed.WatercraftRaces, settings.FlightSpeed, settings.WatercraftSpeed);
             (LauncherSettings, RaceStyle) LaunchSelection() => (settings, (RaceStyle)LanStyle.SelectedIndex);
             lobby = session;
             session.Log += line => Dispatcher.InvokeAsync(() =>
@@ -118,11 +127,17 @@ internal partial class GridWindow
         {
             bool custom = settings.CustomContent && (!active || session!.CustomAllowed);
             bool flying = active && session!.Course == GameContent.FlightTrack;
-            var cars = Cars(custom, active ? session!.Course : null);
+            var cars = Cars(custom, active ? session!.Course : null, !active && installed.FlightRaces,
+                !active && installed.WatercraftRaces, multiplayer: true);
             string selected = active ? session!.Local.Car : (LanCar.SelectedItem as Vehicle)?.Id ?? "4wd";
-            if (LanCar.Items.Count != cars.Length) SetContentChoices(LanCar, cars);
+            if (!LanCar.Items.Cast<Vehicle>().SequenceEqual(cars)) SetContentChoices(LanCar, cars);
             LanCar.SelectedValuePath = nameof(Vehicle.Id); LanCar.SelectedValue = selected;
             if (LanCar.SelectedIndex < 0) LanCar.SelectedIndex = 0;
+            var eventCourse = active ? session!.Course : GameContent.VehicleEvent(selected);
+            LanSpeedField.Visibility = Show(GameContent.IsEvent(eventCourse));
+            if (GameContent.IsEvent(eventCourse))
+                SetSpeedChoices(LanSpeed, eventCourse!, active ? session!.Speed : GameContent.SpeedFor(settings, eventCourse!));
+            LanSpeed.IsEnabled = !racing && (!active || host);
             var courses = Courses(custom, session?.FlightAllowed == true, session?.WatercraftAllowed == true);
             if (!LanCourse.Items.Cast<GameCourse>().SequenceEqual(courses)) SetContentChoices(LanCourse, courses);
             if (active) LanCourse.SelectedItem = GameContent.Course(session!.Course);
@@ -165,3 +180,4 @@ internal partial class GridWindow
     private async void SendClick(object sender, RoutedEventArgs e) => await Send();
     private async void ChatKey(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { e.Handled = true; await Send(); } }
 }
+

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "srf/event_speed.hpp"
 #include "srf/fixed_step_clock.hpp"
 #include <array>
 #include <cstddef>
@@ -75,7 +76,7 @@ public:
     static constexpr unsigned countdown_ticks=3*rate;
     static constexpr unsigned recovery_penalty=3*rate;
     static constexpr unsigned pulse_lifetime=60,impact_lifetime=32,slowdown_ticks=rate;
-    explicit Run(const Course& course,unsigned seat=0,unsigned drivers=1);
+    explicit Run(const Course& course,unsigned seat=0,unsigned drivers=1,EventSpeed speed=EventSpeed::entry);
 
     void restart();
     void step(Input input);
@@ -87,6 +88,7 @@ public:
     unsigned recoveries() const { return recoveries_; }
     std::uint64_t time_ticks() const { return time_+recoveries_*recovery_penalty; }
     const Craft& craft() const { return craft_; }
+    float power() const { return power_; }
     bool pickup_active(std::size_t index) const { return !collected_[index]; }
     bool refill_notice() const { return refill_ticks_!=0; }
     bool slowed() const { return slow_ticks_!=0; }
@@ -98,6 +100,7 @@ private:
     friend class Grid;
     struct Target { Vec from,to; bool active; };
     const Course& course_;
+    const float power_;
     Vec start_;
     Craft craft_;
     unsigned next_gate_{},countdown_{},recoveries_{};
@@ -118,7 +121,7 @@ private:
 class Grid {
 public:
     static constexpr unsigned capacity=4;
-    explicit Grid(const Course& course,unsigned drivers);
+    explicit Grid(const Course& course,unsigned drivers,EventSpeed speed=EventSpeed::entry);
     void restart();
     void step(std::span<const Input> inputs);
     const std::vector<Run>& pilots() const { return pilots_; }

@@ -1,0 +1,20 @@
+Stunt Race FX PC — Build 149
+
+Caldera Run and Coral Wake
+
+- Caldera Run has three thrust classes. Fly Trainer at 8 kN, Sport at 12 kN, or Pro at 16 kN.
+- Coral Wake has three power classes. Ride Entry at 90 hp, Sport at 130 hp, or Pro at 170 hp.
+- Trainer and Entry keep Build 148’s speed and handling. Sport and Pro are both faster.
+- Choose your class in Quick Race setup or the redesigned launch popup. You can also choose a class for solo time trials.
+
+Multiplayer
+
+- The LAN host sets the speed class for everyone in a Caldera Run or Coral Wake race.
+- Pick the Tern-7, Skimmer, or Switchback before you host or join. The vehicle picker now groups custom vehicles under Custom land, Custom water, and Custom air.
+
+Launcher
+
+- The add-on launch popup follows your modern launcher theme, with the course preview and race settings side by side.
+- The Windows launcher executable now uses the gold double-peak icon.
+
+After updating, choose Rebuild game. For Caldera Run and Coral Wake over LAN, update and rebuild on each PC.

@@ -8,11 +8,12 @@ using System.Threading.Channels;
 namespace StuntRaceFX.Launcher;
 
 internal sealed record LanDriver(string Name, string Car, bool Ready = false);
-internal sealed record LanGrid(string Course, string[] Cars, int Seat, bool DropIn = false, int Round = 0, bool EnhancedPhysics = false);
+internal sealed record LanGrid(string Course, string[] Cars, int Seat, bool DropIn = false, int Round = 0,
+    bool EnhancedPhysics = false, EventSpeed Speed = EventSpeed.Entry);
 internal sealed record LanMessage(string Kind, string Text = "", LanDriver? Driver = null, string? Course = null,
     int Round = 0, int Seat = 0, LanDriver?[]? Roster = null, bool CustomContent = false,
     int PhysicsRevision = 0, bool EnhancedPhysics = false, bool FlightRaces = false, int FlightRevision = 0,
-    int WatercraftRevision = 0);
+    int WatercraftRevision = 0, EventSpeed Speed = EventSpeed.Entry, string? Watercraft = null);
 
 internal sealed class LanLobby : IDisposable
 {
@@ -25,6 +26,10 @@ internal sealed class LanLobby : IDisposable
     private readonly bool supportsFlight, supportsWatercraft;
     private bool hostFlightAllowed, hostWatercraftAllowed;
     private readonly string?[] roadCars = new string?[MaxDrivers];
+    private readonly string?[] watercraftCars = new string?[MaxDrivers];
+    private EventSpeed flightSpeed, watercraftSpeed;
+    private readonly string joinRoadCar;
+    private readonly string? joinWatercraft;
     internal bool EnhancedPhysics { get; private set; }
     internal bool CustomAllowed { get; private set; }
     internal bool FlightAllowed => CustomAllowed && supportsFlight && (Host
@@ -40,6 +45,8 @@ internal sealed class LanLobby : IDisposable
         GameContent.WatercraftEvent => GameContent.WatercraftModels[i % GameContent.WatercraftModels.Length],
         _ => Cars[i % Cars.Length]
     };
+    private string DriverVehicle(int index) => Course == GameContent.WatercraftEvent
+        ? watercraftCars[index] ?? GridVehicle(index) : GameContent.IsEvent(Course) ? GridVehicle(index) : roadCars[index] ?? GridVehicle(index);
     internal static readonly string[] Cars = ["4wd", "coupe", "f-type"];
     private const int MaxReplayTicks = 1_000_000;
     private sealed class Connection(TcpClient socket)
@@ -64,6 +71,7 @@ internal sealed class LanLobby : IDisposable
     internal event Action<string>? Handoff;
     internal bool Host { get; }
     internal string Course { get; private set; } = GameContent.DefaultCourse;
+    internal EventSpeed Speed { get; private set; }
     internal bool Racing => grid != null;
     internal bool Connected => Peer != null;
     internal bool CanAcceptGuest => links.Skip(1).Take(Drivers.Length-1).Any(p => p == null) && (!Racing || acceptingTakeover);
@@ -78,7 +86,8 @@ internal sealed class LanLobby : IDisposable
     internal int ListeningPort => ((IPEndPoint)listener!.LocalEndpoint).Port;
 
     internal LanLobby(bool host, string name, string car, Func<LanGrid, Process> launch, int capacity = MaxDrivers, bool customContent = false,
-        bool enhancedPhysics = false, bool supportsEnhancedPhysics = false, bool supportsFlight = false, bool supportsWatercraft = false)
+        bool enhancedPhysics = false, bool supportsEnhancedPhysics = false, bool supportsFlight = false, bool supportsWatercraft = false,
+        EventSpeed flightSpeed = EventSpeed.Entry, EventSpeed watercraftSpeed = EventSpeed.Entry)
     {
         if (capacity is < 2 or > MaxDrivers) throw new ArgumentOutOfRangeException(nameof(capacity));
         CustomAllowed = this.customContent = customContent;
@@ -89,7 +98,21 @@ internal sealed class LanLobby : IDisposable
         if (EnhancedPhysics && !supportsEnhancedPhysics) throw new InvalidOperationException("Rebuild the game to host with Enhanced physics.");
         Host = host;
         seat = host ? 0 : -1;
-        Local = new(name.Trim(), car);
+        this.flightSpeed = GameContent.ValidSpeed(flightSpeed);
+        this.watercraftSpeed = GameContent.ValidSpeed(watercraftSpeed);
+        string? eventCourse = GameContent.VehicleEvent(car);
+        if (eventCourse != null && (!customContent || !(eventCourse == GameContent.FlightTrack ? supportsFlight : supportsWatercraft)))
+            throw new InvalidDataException("Enable Custom content and rebuild to use this vehicle in LAN.");
+        joinWatercraft = eventCourse == GameContent.WatercraftEvent ? car : null;
+        joinRoadCar = eventCourse == null ? car : Cars[0];
+        if (Host)
+        {
+            roadCars[0] = joinRoadCar;
+            watercraftCars[0] = joinWatercraft;
+            Course = eventCourse ?? GameContent.DefaultCourse;
+            Speed = CourseSpeed();
+        }
+        Local = new(name.Trim(), Host ? car : joinRoadCar);
         Validate(Local);
         Drivers = new LanDriver?[capacity];
         if (Host) Drivers[0] = Local;
@@ -148,10 +171,10 @@ internal sealed class LanLobby : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         await connection.Socket.ConnectAsync(address.Trim(), port, timeout.Token);
-        await Send(connection, new("join", Protocol, Local, CustomContent:customContent,
+        await Send(connection, new("join", Protocol, Local with { Car = joinRoadCar }, CustomContent:customContent,
             PhysicsRevision:supportsEnhancedPhysics ? GameContent.RacerPhysicsVersion : 0, FlightRaces:supportsFlight,
             FlightRevision:supportsFlight ? GameContent.FlightRulesRevision : 0,
-            WatercraftRevision:supportsWatercraft ? GameContent.WatercraftRulesRevision : 0));
+            WatercraftRevision:supportsWatercraft ? GameContent.WatercraftRulesRevision : 0, Watercraft:joinWatercraft));
         _ = Receive(0, connection);
     }
 
@@ -178,7 +201,7 @@ internal sealed class LanLobby : IDisposable
     private Task Broadcast(LanMessage message) => Task.WhenAll(links.Select((p,i) =>
         p is { Joined: true } ? SendGuest(i,p,message) : Task.CompletedTask));
     private Task PublishRoster() => Broadcast(new("roster", Course: Course, Roster: [.. Drivers], FlightRaces:FlightAllowed,
-        FlightRevision:FlightAllowed ? GameContent.FlightRulesRevision : 0, WatercraftRevision:WatercraftRevision));
+        FlightRevision:FlightAllowed ? GameContent.FlightRulesRevision : 0, WatercraftRevision:WatercraftRevision, Speed:Speed));
 
     private static async Task WritePacket(NetworkStream stream, LanMessage message, CancellationToken token)
     {
@@ -242,12 +265,12 @@ internal sealed class LanLobby : IDisposable
                         Validate(msg.Driver, joining:true);
                         var active = grid;
                         roadCars[index] = msg.Driver!.Car;
-                        Drivers[index] = msg.Driver with { Ready = false, Car = active?.Cars[index] ??
-                            (GameContent.IsEvent(Course) ? GridVehicle(index) : msg.Driver.Car) };
+                        watercraftCars[index] = link.WatercraftRaces && GameContent.WatercraftModels.Contains(msg.Watercraft) ? msg.Watercraft : null;
+                        Drivers[index] = msg.Driver with { Ready = false, Car = active?.Cars[index] ?? DriverVehicle(index) };
                         link.Joined = true;
                         var welcome = Send(link,new("welcome",SessionProtocol,Course:Course,Seat:index,Roster:[.. Drivers],EnhancedPhysics:EnhancedPhysics,
                             PhysicsRevision:EnhancedPhysics ? GameContent.RacerPhysicsVersion : 0, FlightRaces:FlightAllowed,
-                            FlightRevision:FlightAllowed ? GameContent.FlightRulesRevision : 0, WatercraftRevision:WatercraftRevision));
+                            FlightRevision:FlightAllowed ? GameContent.FlightRulesRevision : 0, WatercraftRevision:WatercraftRevision, Speed:Speed));
                         var start = active == null ? Task.CompletedTask : Send(link,StartMessage(active,true));
                         await welcome;
                         await start;
@@ -272,9 +295,10 @@ internal sealed class LanLobby : IDisposable
                         break;
                     case "driver" when Host:
                         if (Racing) break;
-                        if (msg.Course != Course && (GameContent.IsEvent(Course) || GameContent.IsEvent(msg.Course))) break;
+                        if ((msg.Course != Course && (GameContent.IsEvent(Course) || GameContent.IsEvent(msg.Course))) || msg.Speed != Speed) break;
                         Validate(msg.Driver);
                         Drivers[index] = msg.Driver! with { Ready = msg.Course == Course && msg.Driver.Ready };
+                        RememberVehicle(index, msg.Driver.Car);
                         await PublishRoster();
                         break;
                     case "chat" when msg.Text is { Length: > 0 and <= 256 } && !msg.Text.Any(char.IsControl):
@@ -285,11 +309,11 @@ internal sealed class LanLobby : IDisposable
                         break;
                     case "start" or "dropin" when !Host && !Racing:
                         var cars = msg.Text.Split(' ');
-                        if (msg.Course != Course || cars.Length != Drivers.Length || cars.Any(c => !AllowsCar(c)))
+                        if (msg.Course != Course || msg.Speed != Speed || cars.Length != Drivers.Length || cars.Any(c => !AllowsCar(c)))
                             throw new InvalidDataException("Invalid starting grid.");
                         Drivers[seat] = Local = Local with { Car = cars[seat] };
                         if (msg.Kind == "dropin") Log?.Invoke($"Joining {GameContent.Course(Course).Name} in the {GameContent.DisplayCar(Local.Car)}.");
-                        Begin(new(Course,cars,seat,msg.Kind == "dropin",msg.Round,!GameContent.IsEvent(Course) && EnhancedPhysics));
+                        Begin(new(Course,cars,seat,msg.Kind == "dropin",msg.Round,!GameContent.IsEvent(Course) && EnhancedPhysics,Speed));
                         break;
                     case "race" or "abandon" or "ended" when grid == null || msg.Round != grid.Round:
                         continue;
@@ -326,6 +350,9 @@ internal sealed class LanLobby : IDisposable
         hostFlightAllowed = msg.FlightRaces && msg.FlightRevision==GameContent.FlightRulesRevision;
         hostWatercraftAllowed = msg.WatercraftRevision==GameContent.WatercraftRulesRevision;
         Course = ValidCourse(msg.Course);
+        if (GameContent.ValidSpeed(msg.Speed) != msg.Speed || !GameContent.IsEvent(Course) && msg.Speed != EventSpeed.Entry)
+            throw new InvalidDataException("Unsupported LAN speed class.");
+        Speed = msg.Speed;
         foreach (var d in roster) if (d != null) Validate(d);
         Drivers = roster;
         Local = roster[seat]!;
@@ -342,9 +369,15 @@ internal sealed class LanLobby : IDisposable
         Validate(updated);
         Local = updated;
         if (seat >= 0) Drivers[seat] = updated;
-        if (Host) await PublishRoster();
-        else if (Connected) await Send(new("driver",Driver:updated,Course:Course));
+        if (Host) { RememberVehicle(0, car); await PublishRoster(); }
+        else if (Connected) await Send(new("driver",Driver:updated,Course:Course,Speed:Speed));
         Changed?.Invoke();
+    }
+
+    private void RememberVehicle(int index, string car)
+    {
+        if (Course == GameContent.WatercraftEvent) watercraftCars[index] = car;
+        else if (!GameContent.IsEvent(Course)) roadCars[index] = car;
     }
 
     internal async Task Chat(string text)
@@ -359,30 +392,40 @@ internal sealed class LanLobby : IDisposable
     {
         if (!Host || Racing || course == Course) return;
         var target = ValidCourse(course);
-        bool wasEvent = GameContent.IsEvent(Course), isEvent = GameContent.IsEvent(target);
         Course = target;
-        if (wasEvent || isEvent)
-        {
-            for (int i=0;i<Drivers.Length;i++) if (Drivers[i] is { } driver)
-            {
-                if (!wasEvent) roadCars[i] = driver.Car;
-                Drivers[i] = driver with { Car = isEvent ? GridVehicle(i) : roadCars[i] ?? GridVehicle(i) };
-            }
-            Local = Drivers[0]!;
-        }
+        Speed = CourseSpeed();
+        for (int i=0;i<Drivers.Length;i++) if (Drivers[i] is { } driver)
+            Drivers[i] = driver with { Car = DriverVehicle(i) };
+        Local = Drivers[0]!;
+        ClearReady();
+        await PublishRoster();
+        Changed?.Invoke();
+    }
+
+    private EventSpeed CourseSpeed() => Course switch
+    {
+        GameContent.FlightTrack => flightSpeed, GameContent.WatercraftEvent => watercraftSpeed, _ => EventSpeed.Entry
+    };
+
+    internal async Task SelectSpeed(EventSpeed speed)
+    {
+        if (!Host || Racing || !GameContent.IsEvent(Course) || speed == Speed) return;
+        if (GameContent.ValidSpeed(speed) != speed) throw new InvalidDataException("Unsupported speed class.");
+        if (Course == GameContent.FlightTrack) flightSpeed = speed; else watercraftSpeed = speed;
+        Speed = speed;
         ClearReady();
         await PublishRoster();
         Changed?.Invoke();
     }
 
     private static LanMessage StartMessage(LanGrid active,bool drop) =>
-        new(drop ? "dropin" : "start", string.Join(" ",active.Cars),Course:active.Course,Round:active.Round);
+        new(drop ? "dropin" : "start", string.Join(" ",active.Cars),Course:active.Course,Round:active.Round,Speed:active.Speed);
 
     internal async Task Start(bool force)
     {
         if (!Host || Racing || (!force && !AllReady)) throw new InvalidOperationException("Ready all connected drivers or use Force Start.");
         var cars = Drivers.Select((d,i) => d?.Car ?? GridVehicle(i)).ToArray();
-        var active = new LanGrid(Course,cars,0,Round:++nextRound,EnhancedPhysics:!GameContent.IsEvent(Course) && EnhancedPhysics);
+        var active = new LanGrid(Course,cars,0,Round:++nextRound,EnhancedPhysics:!GameContent.IsEvent(Course) && EnhancedPhysics,Speed:Speed);
         var announcing = Broadcast(StartMessage(active,false));
         Begin(active);
         await announcing;

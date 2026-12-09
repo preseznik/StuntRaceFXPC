@@ -100,6 +100,9 @@ internal sealed partial class MainForm : Form
     private bool classicDefault, switchingInterface;
     private string? previewPath;
     private string roadCar = "4wd", watercraftVehicle = GameContent.Skimmer;
+    private EventSpeed flightSpeed, watercraftSpeed;
+    private readonly ComboBox eventSpeedChoice = new() { Name = "EventSpeed", AccessibleName = "Speed class", DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly Label eventSpeedLabel = Hint("Speed class");
     private bool syncingCourseCar;
     private string VrCarId => ((CarChoice)vrCar.SelectedItem!).Id;
     private string CarId => ((CarChoice)car.SelectedItem!).Id;
@@ -485,6 +488,8 @@ internal sealed partial class MainForm : Form
             flightRightStick = settings.FlightRightStick;
             invertFlightPitch = settings.InvertFlightPitch;
             watercraftVehicle = GameContent.WatercraftModel(settings.Watercraft);
+            flightSpeed = GameContent.ValidSpeed(settings.FlightSpeed);
+            watercraftSpeed = GameContent.ValidSpeed(settings.WatercraftSpeed);
             car.SelectedItem = car.Items.Cast<CarChoice>().FirstOrDefault(c => c.Id == settings.Car) ?? car.Items[0];
             course.SelectedItem = course.Items.Cast<GameCourse>().FirstOrDefault(c => c.Id == settings.Course) ?? course.Items[0];
             vrCar.SelectedItem = vrCar.Items.Cast<CarChoice>().FirstOrDefault(c => c.Id == settings.VrCar) ?? vrCar.Items[0];
@@ -567,7 +572,8 @@ internal sealed partial class MainForm : Form
             VrStyle: vrStyle.ToString(), SmoothVrMotion: smoothVrMotion.Checked, VrRuntime: (vrRuntime.SelectedItem as OpenXrRuntime)?.Id ?? "", CustomContent: customContent.Checked,
             LauncherTheme: look.ToString(), ClassicLauncher: classicDefault, WpfTheme: wpfTheme, VrQuality: vrQuality,
             EnhancedPhysics: enhancedPhysics.Checked, Upscaling: ReadUpscaling(), ExclusiveFullscreen: display.ExclusiveFullscreen,
-            SkipPreviews: skipPreviews.Checked, FlightRightStick: flightRightStick, InvertFlightPitch: invertFlightPitch, Watercraft: watercraftVehicle);
+            SkipPreviews: skipPreviews.Checked, FlightRightStick: flightRightStick, InvertFlightPitch: invertFlightPitch, Watercraft: watercraftVehicle,
+            FlightSpeed: flightSpeed, WatercraftSpeed: watercraftSpeed);
         var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         var size = IsHandleCreated && bounds.Width > 0 && bounds.Height > 0
             ? new LauncherWindowSize(bounds.Width * 96.0 / DeviceDpi, bounds.Height * 96.0 / DeviceDpi, maximized)
@@ -597,6 +603,18 @@ internal sealed partial class MainForm : Form
         var quick = QuickRaceSelected;
         var flight = quick && !VrSelected && CourseId == GameContent.FlightTrack;
         var watercraft = quick && !VrSelected && CourseId == GameContent.WatercraftEvent;
+        eventSpeedLabel.Visible = eventSpeedChoice.Visible = flight || watercraft;
+        eventSpeedChoice.Enabled = active == null;
+        if (flight || watercraft)
+        {
+            if (!Equals(eventSpeedChoice.Tag, CourseId))
+            {
+                eventSpeedChoice.Tag = CourseId;
+                eventSpeedChoice.Items.Clear();
+                eventSpeedChoice.Items.AddRange(GameContent.SpeedOptions(CourseId));
+            }
+            eventSpeedChoice.SelectedIndex = Array.IndexOf(GameContent.EventSpeeds, flight ? flightSpeed : watercraftSpeed);
+        }
         var enhanced = N64ModeSelected || RemasteredSelected;
         desktopCourseHeading.Visible = course.Visible = desktopCarHeading.Visible = car.Visible = quick && !VrSelected;
         var styleAvailable = GameContent.SupportsEnhancedStyles(CourseId, CarId);
@@ -767,6 +785,8 @@ internal sealed partial class MainForm : Form
             if (FlightLaunch.Choose(CurrentSettings(), look, this) is not { } choice) return;
             flightRightStick = choice.RightStick;
             invertFlightPitch = choice.InvertPitch;
+            flightSpeed = choice.Speed;
+            RefreshLaunch();
             SaveSettings();
             using var game = FlightLaunch.Start(CurrentSettings());
             status.Text = "Caldera Run launched.";
@@ -776,7 +796,18 @@ internal sealed partial class MainForm : Form
 
     private void OpenWatercraft()
     {
-        try { if (WatercraftLaunch.Show(CurrentSettings(), look, this)) status.Text = "Coral Wake launched."; }
+        try
+        {
+            if (WatercraftLaunch.Choose(CurrentSettings(), look, this) is not { } choice) return;
+            watercraftSpeed = choice.WatercraftSpeed;
+            watercraftVehicle = choice.Watercraft;
+            if (CourseId == GameContent.WatercraftEvent)
+                car.SelectedItem = car.Items.Cast<CarChoice>().First(c => c.Id == watercraftVehicle);
+            RefreshLaunch();
+            SaveSettings();
+            using var game = BuildPipeline.Start(WatercraftLaunch.Prepare(CurrentSettings()));
+            status.Text = "Coral Wake launched.";
+        }
         catch (Exception error) { ShowError(error); }
     }
 

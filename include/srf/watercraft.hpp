@@ -60,12 +60,13 @@ class Run {
 public:
     static constexpr unsigned rate=FixedStepClock::frequency;
     static constexpr unsigned countdown_ticks=3*rate;
-    explicit Run(const Course& course,Model model=Model::skimmer,unsigned lane=0):
-        course_(course),model_(model),lane_(lane){restart();}
+    explicit Run(const Course& course,Model model=Model::skimmer,unsigned lane=0,EventSpeed speed=EventSpeed::entry):
+        course_(course),model_(model),lane_(lane),power_(event_power(speed)){restart();}
 
     void restart();
     void step(Input input,const WaveField* shared=nullptr);
     const Ski& ski() const { return ski_; }
+    float power() const { return power_; }
     Model model() const { return model_; }
     float seconds() const { return float(scene_ticks_)/rate; }
     unsigned countdown() const { return countdown_; }
@@ -83,6 +84,7 @@ private:
     const Course& course_;
     Model model_;
     unsigned lane_;
+    const float power_;
     Ski ski_;
     WaveField water_;
     std::array<Wake,27> wake_{};
@@ -119,7 +121,7 @@ std::optional<DolphinPose> dolphin_pose(const Course& course,const Run& run,cons
 class Grid {
 public:
     static constexpr unsigned capacity=4;
-    Grid(const Course& course,std::span<const Model> models);
+    Grid(const Course& course,std::span<const Model> models,EventSpeed speed=EventSpeed::entry);
     std::span<const Run> pilots() const { return pilots_; }
     void restart();
     void step(std::span<const Input> inputs);

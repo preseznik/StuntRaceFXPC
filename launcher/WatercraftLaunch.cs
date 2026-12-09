@@ -11,7 +11,7 @@ internal static class WatercraftLaunch
     {
         var stage = ReadyStage(settings, lan != null) ??
             throw new InvalidOperationException("Enable Custom content and rebuild from Game files to play Coral Wake.");
-        var info = FlightLaunch.PrepareDesktopEvent(settings, stage, lanStyle ?? RaceLaunch.Style(settings), "--watercraft", GameContent.WatercraftEvent);
+        var info = FlightLaunch.PrepareDesktopEvent(settings, stage, lanStyle ?? RaceLaunch.Style(settings), "--watercraft", GameContent.WatercraftEvent, lan?.Speed);
         var model = GameContent.WatercraftModel(settings.Watercraft);
         var models = lan?.Cars ?? (race ? [model, GameContent.Switchback, GameContent.Skimmer, GameContent.Switchback] : [model]);
         info.ArgumentList.Add("--watercraft-models");
@@ -35,7 +35,7 @@ internal static class WatercraftLaunch
         return SupportsRaces(record) ? Path.Combine(Path.GetFullPath(settings.OutputPath), "builds", record!.Directory) : null;
     }
 
-    internal static bool Show(LauncherSettings settings, LauncherLook look, IWin32Window owner)
+    internal static LauncherSettings? Choose(LauncherSettings settings, LauncherLook look, IWin32Window owner)
     {
         var style = RaceLaunch.Style(settings);
         var stage = ReadyStage(settings, false);
@@ -43,7 +43,7 @@ internal static class WatercraftLaunch
         {
             Text = "Coral Wake · Time trial", StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
-            AutoScaleMode = AutoScaleMode.Dpi, ClientSize = new Size(530, 463)
+            AutoScaleMode = AutoScaleMode.Dpi, ClientSize = new Size(530, 505)
         };
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         var preview = new PictureBox { Size = new Size(490, 218), SizeMode = PictureBoxSizeMode.Zoom };
@@ -63,6 +63,12 @@ internal static class WatercraftLaunch
         dialog.Disposed += (_, _) => preview.Image?.Dispose();
         craft.SelectedIndex = Array.IndexOf(GameContent.WatercraftModels, GameContent.WatercraftModel(settings.Watercraft));
         panel.Controls.Add(craft);
+        var speed = new ComboBox { Width = 190, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Speed class" };
+        speed.Items.AddRange(GameContent.SpeedOptions(GameContent.WatercraftEvent));
+        speed.SelectedIndex = Array.IndexOf(GameContent.EventSpeeds, GameContent.ValidSpeed(settings.WatercraftSpeed));
+        var power = new FlowLayoutPanel { AutoSize = true };
+        power.Controls.AddRange([new Label { Text = "Speed class", AutoSize = true, Margin = new Padding(3, 7, 3, 3) }, speed]);
+        panel.Controls.Add(power);
         panel.Controls.Add(new Label { Text = "WASD / arrows or Xbox left stick + RT / LT\nQ / E or stick forward / back to lean · Backspace / View to recover", AutoSize = true });
         panel.Controls.Add(new Label { Text = "In the air, flick forward then back to flip, side to side to roll,\nor back then forward to dive. Keyboard: Q then E, A/D, E then Q.", AutoSize = true });
         if (stage == null)
@@ -74,8 +80,7 @@ internal static class WatercraftLaunch
         dialog.AcceptButton = launch; dialog.CancelButton = close;
         dialog.Controls.Add(panel);
         LauncherDesign.For(look).Apply(dialog);
-        if (dialog.ShowDialog(owner) != DialogResult.OK || stage == null) return false;
-        using var game = BuildPipeline.Start(Prepare(settings with { Watercraft = Model() }));
-        return true;
+        return dialog.ShowDialog(owner) == DialogResult.OK && stage != null ? settings with
+        { Watercraft = Model(), WatercraftSpeed = ((SpeedOption)speed.SelectedItem!).Speed } : null;
     }
 }
