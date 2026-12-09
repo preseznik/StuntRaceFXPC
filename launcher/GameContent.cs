@@ -2,6 +2,7 @@ namespace StuntRaceFX.Launcher;
 
 internal enum RaceStyle { Original, N64, Remastered }
 internal enum EventSpeed { Entry, Sport, Pro }
+internal enum DogfightDifficulty { Easy, Normal, Hard }
 internal sealed record SpeedOption(EventSpeed Speed, string Label)
 {
     public override string ToString() => Label;
@@ -26,9 +27,18 @@ internal static class GameContent
     internal const string RallyTruck = "rally-truck";
     internal const int RallyTruckVersion = 147;
     internal const string FlightCar = "tern-7", FlightTrack = "caldera-run";
-    internal const int FlightRulesRevision = 3;
+    internal const int FlightRulesRevision = 10, CalderaRunRingCount = 25;
+    internal const int DefaultRaceLaps = 3, MaxRaceLaps = 9;
+    internal static int RaceLaps(LauncherSettings s) => s.QuickRaceLaps > 0 ? Math.Clamp(s.QuickRaceLaps, 1, MaxRaceLaps) : DefaultRaceLaps;
+    internal static DogfightDifficulty AiDifficulty(DogfightDifficulty difficulty) =>
+        Enum.IsDefined(difficulty) ? difficulty : DogfightDifficulty.Easy;
+    internal const int DefaultKillLimit = 5, MaxKillLimit = 15;
+    internal static readonly string[] FlightModes = ["Race", "Dogfight"];
+    internal static int KillLimit(int value) => Math.Clamp(value, 1, MaxKillLimit);
+    internal static int DogfightGoal(LauncherSettings settings) => settings.FlightDogfight ? KillLimit(settings.FlightKillLimit) : 0;
     internal const string WatercraftEvent = "coral-wake", Skimmer = "skimmer", Switchback = "switchback";
-    internal const int WatercraftRulesRevision = 4;
+    internal const int WatercraftRulesRevision = 12;
+    internal const int CoralWakeGateCount = 20, CoralWakeRaceLaps = 3;
     internal static readonly string[] WatercraftModels = [Skimmer, Switchback];
     internal static bool IsEvent(string? course) => course is FlightTrack or WatercraftEvent;
     internal static string? VehicleEvent(string? id) => id switch
@@ -190,7 +200,7 @@ internal static class GameContent
     internal const int FourDriverLanVersion = 119;
     internal const int EnhancedPhysicsVersion = 124;
     internal const int RacerPhysicsVersion = 144;
-    internal const int CurrentVersion = 149;
+    internal const int CurrentVersion = 150;
     internal static string DrivingPhysicsHelp =>
         "Applies to practice, Quick Race and LAN races you host. Hold Shift or the right bumper and steer at speed. " +
         "Blue sparks mean you can release for a boost (0.7 seconds). Gold sparks mean full boost (2 seconds). " +

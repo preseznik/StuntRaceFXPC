@@ -15,6 +15,8 @@ struct GamepadInput {
     std::optional<std::int16_t> steering_q15;
     float look_x=0,look_y=0;
     bool flight_fire=false;
+    bool flight_maneuver=false;
+    int side_action=0;
 };
 // Keyboard steering takes priority over the stick and uses original full input.
 GamepadInput combine_player_input(std::uint16_t keyboard,GamepadInput gamepad);

@@ -16,6 +16,12 @@ internal static class WatercraftLaunch
         var models = lan?.Cars ?? (race ? [model, GameContent.Switchback, GameContent.Skimmer, GameContent.Switchback] : [model]);
         info.ArgumentList.Add("--watercraft-models");
         info.ArgumentList.Add(string.Join(",", models));
+        if (race && lan == null) FlightLaunch.AddLaps(info, settings);
+        if (!race && lan == null)
+        {
+            info.ArgumentList.Add("--water-record-file");
+            info.ArgumentList.Add(WatercraftLeaderboard.NewSession());
+        }
         if (lan != null)
         {
             info.RedirectStandardInput = info.RedirectStandardOutput = true;
@@ -48,7 +54,7 @@ internal static class WatercraftLaunch
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         var preview = new PictureBox { Size = new Size(490, 218), SizeMode = PictureBoxSizeMode.Zoom };
         panel.Controls.Add(preview);
-        panel.Controls.Add(new Label { Text = $"Solo time trial · 16 buoy gates · {RaceLaunch.StyleName(style)}", AutoSize = true, Margin = new Padding(3, 10, 3, 3) });
+        panel.Controls.Add(new Label { Text = $"Solo time trial · Unlimited laps · {GameContent.CoralWakeGateCount} gates per lap · {RaceLaunch.StyleName(style)}", AutoSize = true, Margin = new Padding(3, 10, 3, 3) });
         var craft = new ComboBox { Width = 190, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Watercraft" };
         craft.Items.AddRange(["Skimmer (seated)", "Switchback (stand-up)"]);
         string Model() => GameContent.WatercraftModels[Math.Max(0, craft.SelectedIndex)];
@@ -70,13 +76,34 @@ internal static class WatercraftLaunch
         power.Controls.AddRange([new Label { Text = "Speed class", AutoSize = true, Margin = new Padding(3, 7, 3, 3) }, speed]);
         panel.Controls.Add(power);
         panel.Controls.Add(new Label { Text = "WASD / arrows or Xbox left stick + RT / LT\nQ / E or stick forward / back to lean · Backspace / View to recover", AutoSize = true });
-        panel.Controls.Add(new Label { Text = "In the air, flick forward then back to flip, side to side to roll,\nor back then forward to dive. Keyboard: Q then E, A/D, E then Q.", AutoSize = true });
+        panel.Controls.Add(new Label { Text = "LB / RB (L1 / R1) or Z / X to punch left / right.\nA punch can wipe out a rider alongside you.", AutoSize = true });
+        panel.Controls.Add(new Label { Text = "In the air, flick forward then back to flip, side to side to roll,\nor back then forward to dive. Hold the final direction to keep spinning.\nAfter a wipeout, swim to your ski or wait 10 seconds to respawn.", AutoSize = true });
+        panel.Controls.Add(new Label { Text = "On water, Down then Up, E then Q, or stick back then forward\nstarts a handstand. Steer gently and release when the legs wobble.\nAlternate lean on shore to rock the ski forward.", AutoSize = true });
         if (stage == null)
             panel.Controls.Add(new Label { Text = "Rebuild in Settings → Game files to play Coral Wake.", AutoSize = true });
         var actions = new FlowLayoutPanel { AutoSize = true };
         var launch = new Button { Text = "Ride Coral Wake", AutoSize = true, DialogResult = DialogResult.OK, Enabled = stage != null, Tag = SurfaceRole.Primary };
         var close = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
-        actions.Controls.AddRange([launch, close]); panel.Controls.Add(actions);
+        var records = new Button { Text = "Local leaderboard", AutoSize = true };
+        records.Click += (_, _) =>
+        {
+            var board = WatercraftLeaderboard.Read(Model(), ((SpeedOption)speed.SelectedItem!).Speed);
+            using var table = new Form
+            {
+                Text = $"Coral Wake · {craft.SelectedItem} · {speed.SelectedItem}", StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
+                AutoScaleMode = AutoScaleMode.Dpi, ClientSize = new Size(390, 195)
+            };
+            var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(15) };
+            columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            columns.Controls.Add(new Label { Text = "Fastest laps\n\n" + board.Fastest, AutoSize = true }, 0, 0);
+            columns.Controls.Add(new Label { Text = "Best trick laps\n\n" + board.BestTricks, AutoSize = true }, 1, 0);
+            table.Controls.Add(columns);
+            LauncherDesign.For(look).Apply(table);
+            table.ShowDialog(dialog);
+        };
+        actions.Controls.AddRange([launch, close, records]); panel.Controls.Add(actions);
         dialog.AcceptButton = launch; dialog.CancelButton = close;
         dialog.Controls.Add(panel);
         LauncherDesign.For(look).Apply(dialog);

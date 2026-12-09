@@ -7,6 +7,8 @@ std::pair<float,float> event_axes(int wire) {
     return {std::clamp(float(int(packed>>8)-128)/127,-1.f,1.f),
         std::clamp(float(int(packed&255)-128)/127,-1.f,1.f)};
 }
+unsigned event_side_bits(int direction) { return unsigned(direction<0)|unsigned(direction>0)<<1; }
+int event_side_direction(unsigned bits) { return int(bool(bits&2))-int(bool(bits&1)); }
 
 template<typename Grid,typename Setup,typename Draw,typename Read,typename Poll,typename Bot,typename Decode,typename Encode>
 int play_event_lan(Grid& grid,const std::filesystem::path& controller,const std::filesystem::path& capture,
@@ -102,6 +104,7 @@ int play_event_lan(Grid& grid,const std::filesystem::path& controller,const std:
     };
     auto next=Clock::now();
     bool sent=false,previous_back=false,pending_recover=false;
+    int pending_side=0;
     packet.clear();
     const auto pipe=GetStdHandle(STD_INPUT_HANDLE);
     while(!grid.finished()) {
@@ -116,9 +119,11 @@ int play_event_lan(Grid& grid,const std::filesystem::path& controller,const std:
         const bool back=focused && keys.key(VK_BACK);
         pending_recover|=focused && (pad.restart || (back && !previous_back));
         previous_back=back;
+        auto input=focused?read(keys,pad):Input{};
+        if(input.side_action || !focused)pending_side=input.side_action;
         if(!sent && Clock::now()>=next) {
-            auto input=focused?read(keys,pad):Input{};
             input.recover=std::exchange(pending_recover,false);
+            input.side_action=std::exchange(pending_side,0);
             report_input(input);
             sent=true;
         }
@@ -143,7 +148,7 @@ int play_event_lan(Grid& grid,const std::filesystem::path& controller,const std:
         capture_renderer->screenshot(capture);
     }
     std::cout<<"FINISH "<<tick<<' '<<grid.winner();
-    for(const auto& pilot:grid.pilots())std::cout<<' '<<pilot.finished();
+    for(unsigned i=0;i<drivers;++i)std::cout<<' '<<grid.result(i);
     std::cout<<std::endl;
     return 0;
 }
@@ -152,22 +157,25 @@ int play_flight_lan(const FlightOptions& options,const srf::flight::Course& cour
                     const std::filesystem::path& controller,const std::filesystem::path& capture,
                     bool borderless,const RaceGraphics& graphics,unsigned seat,bool drop_in) {
     using namespace srf::flight;
-    Grid grid(course,options.drivers,options.speed);
-    return play_event_lan(grid,controller,capture,borderless,graphics,seat,drop_in,L"Stunt Race FX — Caldera Run LAN",
-        [&](Renderer& renderer){renderer.set_flight_mesh(flight_art::island(course));},
+    Grid grid(course,options.drivers,options.speed,options.kill_goal,options.laps,options.difficulty);
+    const auto title=options.kill_goal?L"Stunt Race FX — Caldera Dogfight LAN":L"Stunt Race FX — Caldera Run LAN";
+    return play_event_lan(grid,controller,capture,borderless,graphics,seat,drop_in,title,
+        [&](Renderer& renderer){renderer.set_flight_mesh(flight_art::island(course),race_banner_art::Theme::caldera);},
         [&](Renderer& renderer,FlightHud& hud,unsigned ticks) {
             draw_flight(renderer,course,grid.pilots()[seat],float(ticks)/Run::rate,&hud,false,false,0,&grid,seat);
         },
         [&](const BootWindowInput& keys,const srf::GamepadInput& pad){return read_flight_input(keys,pad,options.invert_pitch);},
         [&](srf::Gamepad& pad,bool focused){return pad.poll_flight(focused,options.right_stick);},
-        [&](unsigned i){return bot_input(course,grid.pilots()[i],i);},
+        [&](unsigned i){return grid.controls_for(i);},
         [](unsigned code,int axes,bool first) {
             const auto [turn,climb]=event_axes(axes);
-            return Input{turn,climb,bool(code&1),bool(code&2),bool(code&4),first && bool(code&8),bool(code&16)};
+            return Input{turn,climb,bool(code&1),bool(code&2),bool(code&4),first && bool(code&8),bool(code&16),bool(code&32),
+                (code>>6)&3,event_side_direction(code>>8)};
         },
         [](Input input) {
             const auto word=unsigned(input.accelerate)|unsigned(input.brake)<<1|unsigned(input.boost)<<2|
-                unsigned(input.recover)<<3|unsigned(input.fire)<<4;
+                unsigned(input.recover)<<3|unsigned(input.fire)<<4|unsigned(input.maneuver)<<5|input.pace_reduction<<6|
+                event_side_bits(input.side_action)<<8;
             return std::pair{word,event_axis(input.turn)*256+event_axis(input.climb)-32768};
-        },31);
+        },1023);
 }

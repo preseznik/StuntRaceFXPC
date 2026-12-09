@@ -24,6 +24,8 @@ void independent_checks(const Course& course) {
     countdown(run);
     require(run.countdown()==0 && run.time_ticks()==0,"Countdown added to race time");
     const auto start=run.craft();
+    require(start.position==course.start_finish().center && run.next_gate()==0,
+        "The fly-in must hand over control at the shared start and finish ring");
     run.set_paused(true);
     run.step({0,0,false,false,false,true});
     require(run.craft()==start && run.time_ticks()==0 && run.recoveries()==0,"Paused input moved the jet");
@@ -31,9 +33,16 @@ void independent_checks(const Course& course) {
     run.step({0,0,false,false,false,true});
     require(run.recoveries()==1 && run.time_ticks()==Run::recovery_penalty+1 && run.craft()==start,"Reset did not apply its penalty");
     run.restart();
-    require(run.craft()==start && run.time_ticks()==0 && run.countdown()==Run::countdown_ticks,"Restart retained race state");
-    countdown(run);
+    const auto approach=run.craft();
+    require(length(approach.position-start.position)>100 && run.time_ticks()==0 &&
+        run.countdown()==Run::countdown_ticks,"Restart did not restore the moving approach");
+    for(unsigned i=0;i<Run::countdown_ticks/2;++i)run.step({1,-1,true,false,true,false,true});
+    require(run.approach_progress()==.5f && length(run.craft().position-start.position)<length(approach.position-start.position) &&
+        run.next_gate()==0 && run.time_ticks()==0,"The intro should fly toward the grid before timing or input begins");
+    for(unsigned i=0;i<Run::countdown_ticks/2;++i)run.step({});
+    require(run.craft()==start,"The intro did not end at the original racing start pose");
     for(unsigned i=0;i<Run::rate*5 && run.recoveries()==0;++i)run.step({0,-1});
+    while(run.down_ticks())run.step({});
     require(run.recoveries()==1 && run.craft()==start,"Impact did not return the jet to a viable flight pose");
 
     const auto center=course.tunnel_center(.5f);
@@ -51,45 +60,234 @@ void independent_checks(const Course& course) {
     require(course.blocked(Course::carrier+Vec{0,20,0}),"Carrier deck has no collision");
     require(course.altitude(Course::carrier.x,Course::carrier.z+77.f)<-35.f,"Carrier must sit in deep water");
     require(length(course.gates[Course::summit_gate].center-Course::crater)>500 &&
-            !course.blocked(course.gates.back().center),"The finale must clear the crater");
+            !course.blocked(course.gates[Course::summit_gate].center),"The summit ring must clear the crater");
 }
 
 void pickup_paths(const Course& course) {
-    constexpr std::array<unsigned,Course::boost_pickups.size()> legs{2,5,16,3,8,13,18};
-    for(unsigned i=0;i<legs.size();++i) {
-        Run run(course);
-        require(!course.blocked(Course::boost_pickups[i]),"Pickup is embedded in terrain");
-        bool filled=false;
-        for(unsigned step=0;step<Run::rate*130 && run.next_gate()<=legs[i];++step) {
+    for(unsigned i=0;i<course.boost_pickups.size();++i) {
+        const auto& pickup=course.boost_pickups[i];
+        const auto entry=course.gates[pickup.after_gate].center,next=course.gates[pickup.after_gate+1].center;
+        require(!course.blocked(pickup.position) && dot(pickup.position-entry,next-entry)>0 &&
+            length(pickup.position-entry)<length(pickup.position-next),"A refill must sit in open air just after its ring");
+    }
+    const auto& pickup=course.boost_pickups.front();
+    const auto leg=pickup.after_gate+1;
+    for(auto speed:{srf::EventSpeed::entry,srf::EventSpeed::sport,srf::EventSpeed::pro}) {
+        Run run(course,0,1,speed);
+        bool pulled=false,filled=false;
+        for(unsigned step=0;step<Run::rate*35 && run.next_gate()<=leg && !filled;++step) {
             auto input=reference_input(course,run);
-            if(run.next_gate()==legs[i] && run.pickup_active(i)) {
-                const auto& craft=run.craft();
-                const auto delta=Course::boost_pickups[i]-craft.position;
-                const auto yaw=std::remainder(std::atan2(delta.x,delta.z)-craft.yaw,2*std::numbers::pi_v<float>);
-                const auto pitch=std::atan2(delta.y,std::hypot(delta.x,delta.z));
-                input.turn=std::clamp(yaw*2.7f,-1.f,1.f);
-                input.climb=std::clamp((pitch+1.25f*(pitch-craft.pitch))/.66f,-1.f,1.f);
-                input.boost=std::abs(yaw)<.12f;
-                input.brake=std::abs(yaw)>.6f;
-            }else if(filled && std::abs(input.turn)>.65f)input.brake=true;
-            const auto before=run.pickup_active(i);
+            input.boost=run.next_gate()==leg;
             run.step(input);
-            if(before && !run.pickup_active(i))filled=run.craft().boost_charge==1.f && run.refill_notice();
-            if(run.recoveries()) {
-                const auto p=run.craft().position;
-                std::cerr<<"Pickup "<<i<<" recovery at ring "<<run.next_gate()<<" after "<<step<<" ticks, reset at "<<p.x<<','<<p.y<<','<<p.z<<'\n';
-                break;
-            }
+            if(run.next_gate()<leg)require(!run.pickup_pulling(0),"The pickup attached before the qualifying ring");
+            pulled|=run.pickup_pulling(0) && run.pickup_position(0)!=pickup.position;
+            if(!run.pickup_active(0))filled=run.craft().boost_charge==1.f && run.refill_notice();
         }
-        if(!filled || run.next_gate()<=legs[i])std::cerr<<"Pickup "<<i<<", filled="<<filled<<", ring="<<run.next_gate()<<'\n';
-        require(filled && !run.recoveries() && run.next_gate()>legs[i],"Boost detour did not refill and rejoin the ring route");
+        require(pulled && filled && !run.recoveries(),"The boost pickup must pull in and refill a nearby jet");
         run.step({0,0,false,false,false,true});
-        require(!run.pickup_active(i),"Recovery regenerated an already collected refill");
+        require(!run.pickup_active(0),"Recovery regenerated an already collected refill");
         run.restart();
-        require(run.pickup_active(i),"Restart did not restore the boost pickup");
+        require(run.pickup_active(0),"Restart did not restore the boost pickup");
     }
 }
 
+void splashdown(const Course& course) {
+    Run run(course);
+    countdown(run);
+    const auto spawn=run.craft();
+    for(unsigned i=0;i<Run::rate;++i)run.step({1.f,0});
+    for(unsigned i=0;i<Run::rate*5 && !run.water_impact();++i)run.step({0,-.52f});
+    require(run.water_impact().has_value() && run.down_ticks()==Run::respawn_delay && run.recoveries()==1,
+        "Water impact must start a one-second recovery");
+    require(std::ranges::any_of(run.wake(),[](const auto& mark){return mark.tick!=0;}),
+        "The low approach must leave a wake");
+    run.step({});
+    require(run.craft().position.y<run.water_impact()->position.y && !run.protected_from_hits(),
+        "The jet must submerge before it respawns");
+    for(unsigned i=1;i<Run::respawn_delay;++i)run.step({});
+    require(!run.down_ticks() && run.craft()==spawn && run.protected_from_hits(),"Splashdown must return to the checkpoint");
+    bool shown=false,hidden=false;
+    for(unsigned i=0;i<Run::reset_protection/2;++i) {
+        shown|=run.visible();hidden|=!run.visible();
+        run.step({});
+    }
+    require(shown && hidden,"The respawned jet must blink");
+}
+
+void maneuvers_and_crashes(const Course& course) {
+    Run airborne(course);
+    for(unsigned i=0;i<Run::countdown_ticks;++i)airborne.step({});
+    auto place=[](Run& run,Vec p,float yaw,float pitch=0) {
+        auto& craft=const_cast<Craft&>(run.craft());
+        craft.position=p;craft.yaw=yaw;craft.pitch=pitch;craft.bank=0;
+    };
+    const Vec origin{-1490,450,-960};
+    place(airborne,origin,0);
+    const auto action=[](float turn,float climb) {
+        Input input{};input.turn=turn;input.climb=climb;input.maneuver=true;
+        return input;
+    };
+    for(float side:{-1.f,1.f}) {
+        auto roll=airborne;
+        roll.step(action(-side,0));roll.step(action(side,0));
+        require(roll.maneuver()==Maneuver::barrel_roll,"An opposite horizontal flick did not start a barrel roll");
+        float bank=0;
+        for(unsigned i=0;i<Run::rate && roll.maneuver()!=Maneuver::none;++i) {
+            bank=std::max(bank,std::abs(roll.craft().bank));
+            roll.step({});
+        }
+        require(roll.maneuver()==Maneuver::none && bank>6 && (roll.craft().position.x-origin.x)*side>46.f &&
+                std::abs(roll.craft().yaw)<.01f,"A roll must translate sideways, go fully inverted, and keep heading");
+        auto direct=airborne;
+        Input shoulder{};shoulder.side_action=int(side);
+        direct.step(shoulder);
+        require(direct.maneuver()==Maneuver::barrel_roll,"A shoulder press should start a roll without the modifier");
+        for(unsigned tick=0;tick<Run::rate*2;++tick)direct.step(shoulder);
+        require(direct.maneuver()==Maneuver::none && (direct.craft().position.x-origin.x)*side>46.f &&
+                std::abs(direct.craft().position.x-origin.x)<49.f,"Holding a shoulder should trigger one roll in its direction");
+        direct.step({});direct.step(shoulder);
+        require(direct.maneuver()==Maneuver::barrel_roll,"Releasing and pressing again should start another roll");
+    }
+    for(bool reverse:{false,true}) {
+        auto loop=airborne;
+        loop.step(action(0,-1));loop.step(action(0,1));
+        require(loop.maneuver()==Maneuver::loop,"Down then up did not start a loop");
+        float peak=origin.y;
+        bool half=false;
+        for(unsigned i=0;i<3*Run::rate && loop.maneuver()!=Maneuver::none;++i) {
+            loop.step(action(0,reverse && i>Run::rate?0.f:1.f));
+            peak=std::max(peak,loop.craft().position.y);
+            half|=loop.maneuver()==Maneuver::half_loop_exit;
+        }
+        require(loop.maneuver()==Maneuver::none && half==reverse && peak>origin.y+70.f &&
+                dot(forward(loop.craft().yaw,loop.craft().pitch),Vec{0,0,reverse?-1.f:1.f})>.99f &&
+                std::abs(loop.craft().bank)<.01f && !loop.recoveries(),"The loop should end level on the selected heading");
+    }
+    const auto& gate=course.gates[0];
+    const auto side=unit(cross(Vec{0,1,0},gate.direction));
+    const auto yaw=std::atan2(gate.direction.x,gate.direction.z);
+    auto miss=airborne;
+    place(miss,gate.center+side*110.f-gate.direction*.4f,yaw);
+    miss.step({});
+    require(!miss.missed_checkpoint() && miss.next_gate()==0,"The warning should wait until the missed ring is far away");
+    place(miss,gate.center+side*200.f+gate.direction*100.f,yaw);
+    require(miss.missed_checkpoint(),"Leaving a ring behind should activate the warning");
+    place(miss,gate.center-gate.direction*.4f,yaw);
+    miss.step({});
+    require(!miss.missed_checkpoint() && miss.next_gate()==1,"The warning should clear after a correct crossing");
+
+    auto crash=airborne;
+    const auto altitude=course.altitude(Course::crater.x,Course::crater.z);
+    place(crash,{Course::crater.x,altitude+30.f,Course::crater.z},0,-.64f);
+    for(unsigned tick=0;tick<Run::rate && !crash.down_ticks();++tick)crash.step({0,-1});
+    require(crash.ground_impact() && !crash.water_impact() && crash.down_ticks()==Run::respawn_delay &&
+            crash.visible() && crash.recoveries()==1,"Land contact must start a visible crash with a reset delay");
+    for(unsigned tick=1;tick<Run::respawn_delay;++tick)crash.step({});
+    require(crash.down_ticks()==1 && crash.ground_impact() && !crash.visible(),
+            "The crash fire should stay visible after the wreck disappears");
+    crash.step({});
+    require(!crash.down_ticks() && !crash.ground_impact() && crash.protected_from_hits() && crash.recoveries()==1,
+            "A ground crash must use the delayed, protected respawn");
+    bool shown=false,hidden=false;
+    for(unsigned tick=0;tick<Run::reset_protection/2;++tick) {
+        shown|=crash.visible();hidden|=!crash.visible();
+        crash.step({});
+    }
+    require(shown && hidden,"The ground-crash respawn must blink");
+}
+
+void dogfight_ring(const Course& course) {
+    Grid field(course,4,srf::EventSpeed::entry,1);
+    for(unsigned i=0;i<4;++i) {
+        const auto p=field.pilots()[i].craft().position;
+        require(!course.blocked(p) && length(p-Course::arena)>1500,"Dogfight spawns must ring the island in open air");
+        for(unsigned j=0;j<i;++j)
+            require(length(p-field.pilots()[j].craft().position)>2000,"The Dogfight spawn points should be widely spaced");
+    }
+    for(const auto& shield:Course::shields)
+        require(!course.blocked(shield,25.f),"A shield is inside terrain");
+    for(const auto& ring:Course::dogfight_rings) {
+        require(std::hypot(ring.center.x,ring.center.z)<Course::arena_radius &&
+                !course.blocked(ring.center-Vec{0,ring.radius,0}),"A surge ring is below terrain or outside the arena");
+        for(float direction:{-1.f,1.f}) {
+            Run pilot(course,0,1,srf::EventSpeed::entry,RunMode::dogfight);
+            for(unsigned tick=0;tick<Run::countdown_ticks;++tick)pilot.step({});
+            auto& craft=const_cast<Craft&>(pilot.craft());
+            const auto heading=ring.direction*direction;
+            craft.position=ring.center-heading*.5f;
+            craft.yaw=std::atan2(heading.x,heading.z);craft.pitch=0;
+            pilot.step({});
+            require(pilot.surge_ticks()==Run::surge_duration && pilot.craft().boosting &&
+                    pilot.craft().speed>258.f*pilot.power(),"A surge ring must give more speed than normal boost from either side");
+            pilot.step({0,0,false,true});
+            require(!pilot.surge_ticks() && !pilot.craft().boosting,"Braking must let a pilot cut the surge short");
+        }
+    }
+    require(Run::max_health>=150 && Run::pulse_damage<=10,"Dogfight needs a longer time to kill");
+}
+
+void mixed_dogfight(const Course& course) {
+    Grid match(course,4,srf::EventSpeed::entry,Grid::default_kill_goal,3,DogfightDifficulty::normal);
+    std::array<Input,Grid::capacity> inputs{};
+    for(unsigned tick=0;tick<Run::rate*180 && !match.finished();++tick) {
+        // Two simulated human seats send quantized controls at the LAN frame rate.
+        if(tick%8==0)for(unsigned seat=0;seat<2;++seat) {
+            auto input=match.controls_for(seat);
+            input.turn=std::round(input.turn*127.f)/127.f;
+            input.climb=std::round(input.climb*127.f)/127.f;
+            inputs[seat]=input;
+        }
+        for(unsigned seat=2;seat<inputs.size();++seat)inputs[seat]=match.controls_for(seat);
+        match.step(inputs);
+    }
+    require(match.finished() && match.kills(match.winner())==Grid::default_kill_goal,
+        "Dogfight bots must break out of a tight chase and finish a mixed LAN match");
+}
+
+void dogfight(const Course& course) {
+    for(unsigned goal:{1u,Grid::default_kill_goal}) {
+        Grid match(course,4,srf::EventSpeed::entry,goal),replay(course,4,srf::EventSpeed::entry,goal);
+        bool shield_collected=false,shield_absorbed=false,regenerated=false,damaged=false;
+        for(unsigned tick=0;tick<Run::rate*360 && !match.finished();++tick) {
+            std::array<Input,4> inputs{};
+            std::array<float,4> health{};
+            std::array<unsigned,4> shields{};
+            for(unsigned i=0;i<4;++i) {
+                inputs[i]=match.controls_for(i);
+                health[i]=match.pilots()[i].health();shields[i]=match.pilots()[i].shield();
+            }
+            match.step(inputs);replay.step(inputs);
+            require(match.digest()==replay.digest(),"Dogfight state must replay deterministically");
+            for(unsigned i=0;i<4;++i) {
+                const auto& pilot=match.pilots()[i];
+                shield_collected|=pilot.shield()>shields[i];
+                shield_absorbed|=!pilot.down_ticks() && pilot.shield()<shields[i] && pilot.health()>=health[i];
+                regenerated|=!pilot.protected_from_hits() && health[i]>0 && pilot.health()>health[i];
+                damaged|=pilot.health()<health[i];
+                if(goal==Grid::default_kill_goal && !regenerated && pilot.health()>0 && pilot.health()<Run::max_health &&
+                    !pilot.down_ticks() && tick%19==0 && !match.finished()) {
+                    auto quiet=match;
+                    const auto hurt=pilot.health();
+                    std::array<Input,4> coast{};
+                    for(auto& input:coast)input.brake=true;
+                    bool stayed_alive=true;
+                    for(unsigned frame=0;frame<Run::rate*4 && stayed_alive;++frame) {
+                        quiet.step(coast);
+                        stayed_alive=!quiet.pilots()[i].down_ticks() && !quiet.pilots()[i].protected_from_hits();
+                    }
+                    regenerated=stayed_alive && quiet.pilots()[i].health()>hurt;
+                }
+            }
+        }
+        require(match.finished() && match.winner()<4 && match.kills(match.winner())==goal && damaged,
+            "The winner must reach the configured kill limit");
+        if(goal==Grid::default_kill_goal) {
+            std::cout<<"Dogfight shields collected "<<shield_collected<<", absorbed hits "<<shield_absorbed
+                     <<", hull regenerated "<<regenerated<<'\n';
+            require(shield_collected && shield_absorbed && regenerated,"Dogfight must use shield pickups and regenerate hull");
+        }
+    }
+}
 void flight_controls(const Course& course) {
     Run normal(course),braking(course);
     countdown(normal);countdown(braking);
@@ -159,8 +357,9 @@ void opponent_hits(const Course& course) {
 }
 
 void bot_grids(const Course& course) {
+    for(auto speed:{srf::EventSpeed::entry,srf::EventSpeed::sport,srf::EventSpeed::pro})
     for(unsigned size=2;size<=Grid::capacity;++size) {
-        Grid race(course,size);
+        Grid race(course,size,speed);
         while(!race.finished()) {
             std::array<Input,Grid::capacity> inputs{};
             for(unsigned i=0;i<size;++i)inputs[i]=bot_input(course,race.pilots()[i],i);
@@ -171,6 +370,24 @@ void bot_grids(const Course& course) {
         }),"Flight opponent failed to finish a clean race");
         std::cout<<size<<" pilot grid completed, winner seat "<<race.winner()+1<<'\n';
     }
+}
+
+void continuous_trial(const Course& course) {
+    Run run(course,0,1,srf::EventSpeed::entry,RunMode::time_trial);
+    std::uint64_t first=0;
+    for(unsigned tick=0;tick<Run::rate*260 && run.laps().completed()<2;++tick) {
+        const auto previous=run.next_gate();
+        const auto from=run.craft().position;
+        run.step(reference_input(course,run,false,true));
+        if(previous!=Course::finish_gate || run.next_gate()!=0)continue;
+        require(crosses_gate(course.start_finish(),from,run.craft().position) && run.laps().elapsed(run.time_ticks())==0 &&
+                run.laps().last()>0 && !run.countdown() && !run.finished(),"Time trial did not roll straight into the next lap");
+        if(run.laps().completed()==1)first=run.laps().last();
+    }
+    require(run.laps().completed()==2 && run.laps().best()==std::min(first,run.laps().last()) &&
+            run.recoveries()==0,"Time trial best time did not follow two full laps");
+    run.restart();
+    require(run.laps().completed()==0 && run.laps().best()==0,"Restart carried over time trial records");
 }
 
 double timed_lap(const Course& course,bool digital,bool boost=false) {
@@ -186,6 +403,9 @@ double timed_lap(const Course& course,bool digital,bool boost=false) {
             <<" near "<<before.x<<','<<before.y<<','<<before.z<<'\n';
         require(run.recoveries()==0,"The reference run hit the island or tunnel");
         require(run.next_gate()<=previous+1,"One step advanced multiple gates");
+        if(run.finished())require(previous==Course::finish_gate &&
+            crosses_gate(course.start_finish(),before,run.craft().position),
+            "The race finished without returning through the takeoff ring");
     }
     if(!run.finished()) {
         const auto p=run.craft().position;
@@ -193,13 +413,11 @@ double timed_lap(const Course& course,bool digital,bool boost=false) {
     }
     require(run.finished() && run.craft()==replay.craft() && run.time_ticks()==replay.time_ticks(),
             "The complete flight must replay deterministically");
-    for(unsigned i=0;i<Course::boost_pickups.size();++i)
-        require(run.pickup_active(i),"The direct racing line collected an optional boost pickup");
     const auto seconds=double(run.time_ticks())/Run::rate;
     std::cout<<(digital?"Keyboard":"Analog")<<(boost?" boosted":"")<<" lap: "<<seconds
              <<" seconds, peak "<<peak_speed*3.6f<<" km/h\n";
-    require(seconds>=60 && seconds<=105,"Lap outside the target time");
-    require(boost?peak_speed>235:peak_speed>=105 && peak_speed<=108,"Flight speed outside the target range");
+    require(seconds>=44 && seconds<=90,"Lap outside the target time");
+    require(boost?peak_speed>305:peak_speed>=135 && peak_speed<=140,"Flight speed outside the target range");
     const auto time=run.time_ticks();
     run.step({0,0,false,false,false,true});
     require(run.time_ticks()==time && run.recoveries()==0,"Finish did not lock the result");
@@ -212,9 +430,15 @@ int main() {
         const Course course;
         independent_checks(course);
         flight_controls(course);
+        splashdown(course);
+        maneuvers_and_crashes(course);
+        dogfight_ring(course);
+        dogfight(course);
+        mixed_dogfight(course);
         opponent_hits(course);
         bot_grids(course);
         pickup_paths(course);
+        continuous_trial(course);
         const auto cruise=timed_lap(course,false);
         timed_lap(course,true);
         require(timed_lap(course,false,true)<cruise-5,"Boost must save time over a clean lap");

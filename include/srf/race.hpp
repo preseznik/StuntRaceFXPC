@@ -76,7 +76,7 @@ struct RaceCompletion {
 };
 // Normal race mode from CPU 07:E6A8..E7DC. Time-trial handling differs.
 LapEvent update_race_completion(RaceCompletion& completion,
-                               std::uint16_t original_lap_counter);
+                               std::uint16_t original_lap_counter,unsigned lap_target=3);
 
 struct CollisionPlane {
     RacePosition point; // Original signed-byte vertex multiplied by descriptor scale.

@@ -57,11 +57,11 @@ void CourseBridges::advance(const CollisionStreamState& stream,std::span<Collisi
 }
 
 NativeRace::NativeRace(const Rom& rom, PlayerCar car, CourseId course,std::optional<Word> championship_carry,
-                       std::optional<GridOrder> championship_grid,DrivingPhysics physics)
-    : NativeRace(rom,car,course,extract_course_scene(rom,course),championship_carry,championship_grid,physics) {}
+                       std::optional<GridOrder> championship_grid,DrivingPhysics physics,unsigned lap_target)
+    : NativeRace(rom,car,course,extract_course_scene(rom,course),championship_carry,championship_grid,physics,lap_target) {}
 NativeRace::NativeRace(const Rom& rom, PlayerCar car, CourseId course, const Scene& scene,
-                       std::optional<Word> championship_carry,std::optional<GridOrder> championship_grid,DrivingPhysics physics)
-    : course_(course),physics_(physics),championship_grid_(championship_grid),opponents_(extract_opponent_tuning(rom)),route_(extract_route(scene)),
+                       std::optional<Word> championship_carry,std::optional<GridOrder> championship_grid,DrivingPhysics physics,unsigned lap_target)
+    : course_(course),physics_(physics),lap_target_(lap_target),championship_grid_(championship_grid),opponents_(extract_opponent_tuning(rom)),route_(extract_route(scene)),
       shapes_(extract_collision(rom,scene,physics==DrivingPhysics::enhanced?&walls_:nullptr)),initial_props_(extract_props(rom,scene)),
       streaming_(extract_streaming(rom,scene)),rocks_(scene),movable_props_(rom,scene,course) {
     if(physics==DrivingPhysics::enhanced || course==CourseId::lunar_outpost)add_visible_course_walls(walls_,rom,scene);
@@ -455,23 +455,27 @@ void NativeRace::award_time(std::uint16_t seconds,bool checkpoint) {
 }
 
 void NativeRace::acknowledge_lap() {
-    const auto event=update_race_completion(completion_,racers_[player_index()].body.word(0x7a));
+    const auto event=update_race_completion(completion_,racers_[player_index()].body.word(0x7a),lap_target_);
     if(event==LapEvent::first_lap)award_time(clock_tuning_.lap_seconds[0],false);
     if(event==LapEvent::second_lap)award_time(clock_tuning_.lap_seconds[1],false);
 }
 
 void NativeRace::step(std::uint16_t controls,std::uint8_t elapsed_clock_ticks,
-                      std::optional<std::int16_t> steering,std::array<Vehicle,4>* halfway,bool drift_held) {
+                      std::optional<std::int16_t> steering,std::array<Vehicle,4>* halfway,bool drift_held,bool finish_camera) {
     if(halfway)*halfway=racers_;
-    if(ended())return;
+    if(ended() && !finish_camera)return;
     const bool held=countdown_active();
-    if(!held)advance_race_clock(clock_,clock_tuning_,elapsed_clock_ticks);
+    if(!held && !finish_camera)advance_race_clock(clock_,clock_tuning_,elapsed_clock_ticks);
     const auto broken_props=update_streaming();
     // Original07:E595 checks time before damage/lap dispatch. CPU trigger
     // callbacks can add checkpoint time before that check.
     const auto& player=racers_[player_index()].body;
     const bool pending=time_over_pending();
-    if(pending) {
+    if(finish_camera) {
+        auto& finisher=racers_[player_index()].body;
+        finisher.word(0x1c)|=0x10;
+        finisher.word(0x64)|=8;
+    }else if(pending) {
         // Speed Trax task 0C (07:ED4C) can still accept a lap or checkpoint.
         // The rank snapshot is taken before the next vehicle update.
         if(static_cast<std::uint8_t>(player.word(0x7a))>completion_.acknowledged_laps) {
@@ -582,7 +586,7 @@ void NativeRace::step(std::uint16_t controls,std::uint8_t elapsed_clock_ticks,
     }
     update_standings();
     // CPU07:E5D9 dispatches damage failure before CPU07:E6A8 can acknowledge a lap.
-    if(!pending && !time_over_pending() && race_failure(player.word(0x40))==RaceFailure::none)
+    if(!finish_camera && !pending && !time_over_pending() && race_failure(player.word(0x40))==RaceFailure::none)
         acknowledge_lap();
     finish_collision_stream(streaming_,stream_);
 }

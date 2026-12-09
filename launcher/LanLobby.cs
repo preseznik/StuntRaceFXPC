@@ -9,11 +9,12 @@ namespace StuntRaceFX.Launcher;
 
 internal sealed record LanDriver(string Name, string Car, bool Ready = false);
 internal sealed record LanGrid(string Course, string[] Cars, int Seat, bool DropIn = false, int Round = 0,
-    bool EnhancedPhysics = false, EventSpeed Speed = EventSpeed.Entry);
+    bool EnhancedPhysics = false, EventSpeed Speed = EventSpeed.Entry, int DogfightGoal = 0, DogfightDifficulty DogfightAi = DogfightDifficulty.Easy);
 internal sealed record LanMessage(string Kind, string Text = "", LanDriver? Driver = null, string? Course = null,
     int Round = 0, int Seat = 0, LanDriver?[]? Roster = null, bool CustomContent = false,
     int PhysicsRevision = 0, bool EnhancedPhysics = false, bool FlightRaces = false, int FlightRevision = 0,
-    int WatercraftRevision = 0, EventSpeed Speed = EventSpeed.Entry, string? Watercraft = null);
+    int WatercraftRevision = 0, EventSpeed Speed = EventSpeed.Entry, string? Watercraft = null, int DogfightGoal = 0,
+    DogfightDifficulty DogfightAi = DogfightDifficulty.Easy);
 
 internal sealed class LanLobby : IDisposable
 {
@@ -28,6 +29,8 @@ internal sealed class LanLobby : IDisposable
     private readonly string?[] roadCars = new string?[MaxDrivers];
     private readonly string?[] watercraftCars = new string?[MaxDrivers];
     private EventSpeed flightSpeed, watercraftSpeed;
+    private int flightDogfightGoal;
+    private DogfightDifficulty flightDogfightAi;
     private readonly string joinRoadCar;
     private readonly string? joinWatercraft;
     internal bool EnhancedPhysics { get; private set; }
@@ -61,6 +64,8 @@ internal sealed class LanLobby : IDisposable
     private readonly Func<LanGrid, Process> launch;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Connection?[] links = new Connection?[MaxDrivers];
+    // Queue roster snapshots in the same order as host readiness and speed changes.
+    private readonly object rosterLock = new();
     private TcpListener? listener;
     private UdpClient? discovery;
     private bool disposed, acceptingTakeover;
@@ -72,6 +77,8 @@ internal sealed class LanLobby : IDisposable
     internal bool Host { get; }
     internal string Course { get; private set; } = GameContent.DefaultCourse;
     internal EventSpeed Speed { get; private set; }
+    internal int DogfightGoal => Course == GameContent.FlightTrack ? flightDogfightGoal : 0;
+    internal DogfightDifficulty DogfightAi => DogfightGoal > 0 ? flightDogfightAi : DogfightDifficulty.Easy;
     internal bool Racing => grid != null;
     internal bool Connected => Peer != null;
     internal bool CanAcceptGuest => links.Skip(1).Take(Drivers.Length-1).Any(p => p == null) && (!Racing || acceptingTakeover);
@@ -87,7 +94,8 @@ internal sealed class LanLobby : IDisposable
 
     internal LanLobby(bool host, string name, string car, Func<LanGrid, Process> launch, int capacity = MaxDrivers, bool customContent = false,
         bool enhancedPhysics = false, bool supportsEnhancedPhysics = false, bool supportsFlight = false, bool supportsWatercraft = false,
-        EventSpeed flightSpeed = EventSpeed.Entry, EventSpeed watercraftSpeed = EventSpeed.Entry)
+        EventSpeed flightSpeed = EventSpeed.Entry, EventSpeed watercraftSpeed = EventSpeed.Entry, int dogfightGoal = 0,
+        DogfightDifficulty dogfightAi = DogfightDifficulty.Easy)
     {
         if (capacity is < 2 or > MaxDrivers) throw new ArgumentOutOfRangeException(nameof(capacity));
         CustomAllowed = this.customContent = customContent;
@@ -100,6 +108,8 @@ internal sealed class LanLobby : IDisposable
         seat = host ? 0 : -1;
         this.flightSpeed = GameContent.ValidSpeed(flightSpeed);
         this.watercraftSpeed = GameContent.ValidSpeed(watercraftSpeed);
+        flightDogfightGoal = host ? Math.Clamp(dogfightGoal, 0, GameContent.MaxKillLimit) : 0;
+        flightDogfightAi = GameContent.AiDifficulty(dogfightAi);
         string? eventCourse = GameContent.VehicleEvent(car);
         if (eventCourse != null && (!customContent || !(eventCourse == GameContent.FlightTrack ? supportsFlight : supportsWatercraft)))
             throw new InvalidDataException("Enable Custom content and rebuild to use this vehicle in LAN.");
@@ -200,8 +210,13 @@ internal sealed class LanLobby : IDisposable
     }
     private Task Broadcast(LanMessage message) => Task.WhenAll(links.Select((p,i) =>
         p is { Joined: true } ? SendGuest(i,p,message) : Task.CompletedTask));
-    private Task PublishRoster() => Broadcast(new("roster", Course: Course, Roster: [.. Drivers], FlightRaces:FlightAllowed,
-        FlightRevision:FlightAllowed ? GameContent.FlightRulesRevision : 0, WatercraftRevision:WatercraftRevision, Speed:Speed));
+    private Task PublishRoster()
+    {
+        lock (rosterLock)
+            return Broadcast(new("roster", Course: Course, Roster: [.. Drivers], FlightRaces:FlightAllowed,
+                FlightRevision:FlightAllowed ? GameContent.FlightRulesRevision : 0, WatercraftRevision:WatercraftRevision, Speed:Speed,
+                DogfightGoal:DogfightGoal,DogfightAi:DogfightAi));
+    }
 
     private static async Task WritePacket(NetworkStream stream, LanMessage message, CancellationToken token)
     {
@@ -270,7 +285,8 @@ internal sealed class LanLobby : IDisposable
                         link.Joined = true;
                         var welcome = Send(link,new("welcome",SessionProtocol,Course:Course,Seat:index,Roster:[.. Drivers],EnhancedPhysics:EnhancedPhysics,
                             PhysicsRevision:EnhancedPhysics ? GameContent.RacerPhysicsVersion : 0, FlightRaces:FlightAllowed,
-                            FlightRevision:FlightAllowed ? GameContent.FlightRulesRevision : 0, WatercraftRevision:WatercraftRevision, Speed:Speed));
+                            FlightRevision:FlightAllowed ? GameContent.FlightRulesRevision : 0, WatercraftRevision:WatercraftRevision, Speed:Speed,
+                            DogfightGoal:DogfightGoal,DogfightAi:DogfightAi));
                         var start = active == null ? Task.CompletedTask : Send(link,StartMessage(active,true));
                         await welcome;
                         await start;
@@ -294,13 +310,21 @@ internal sealed class LanLobby : IDisposable
                         ReadRoster(msg);
                         break;
                     case "driver" when Host:
-                        if (Racing) break;
-                        if ((msg.Course != Course && (GameContent.IsEvent(Course) || GameContent.IsEvent(msg.Course))) || msg.Speed != Speed) break;
-                        Validate(msg.Driver);
-                        Drivers[index] = msg.Driver! with { Ready = msg.Course == Course && msg.Driver.Ready };
-                        RememberVehicle(index, msg.Driver.Car);
-                        await PublishRoster();
+                    {
+                        Task roster;
+                        lock (rosterLock)
+                        {
+                            if (Racing) break;
+                            if ((msg.Course != Course && (GameContent.IsEvent(Course) || GameContent.IsEvent(msg.Course))) ||
+                                msg.Speed != Speed || msg.DogfightGoal != DogfightGoal || msg.DogfightAi != DogfightAi) break;
+                            Validate(msg.Driver);
+                            Drivers[index] = msg.Driver! with { Ready = msg.Course == Course && msg.Driver.Ready };
+                            RememberVehicle(index, msg.Driver.Car);
+                            roster = PublishRoster();
+                        }
+                        await roster;
                         break;
+                    }
                     case "chat" when msg.Text is { Length: > 0 and <= 256 } && !msg.Text.Any(char.IsControl):
                         int from = Host ? index : msg.Seat;
                         if (from < 0 || from >= Drivers.Length || Drivers[from] == null) throw new InvalidDataException("Invalid chat sender.");
@@ -309,11 +333,12 @@ internal sealed class LanLobby : IDisposable
                         break;
                     case "start" or "dropin" when !Host && !Racing:
                         var cars = msg.Text.Split(' ');
-                        if (msg.Course != Course || msg.Speed != Speed || cars.Length != Drivers.Length || cars.Any(c => !AllowsCar(c)))
+                        if (msg.Course != Course || msg.Speed != Speed || msg.DogfightGoal != DogfightGoal || msg.DogfightAi != DogfightAi ||
+                            cars.Length != Drivers.Length || cars.Any(c => !AllowsCar(c)))
                             throw new InvalidDataException("Invalid starting grid.");
                         Drivers[seat] = Local = Local with { Car = cars[seat] };
                         if (msg.Kind == "dropin") Log?.Invoke($"Joining {GameContent.Course(Course).Name} in the {GameContent.DisplayCar(Local.Car)}.");
-                        Begin(new(Course,cars,seat,msg.Kind == "dropin",msg.Round,!GameContent.IsEvent(Course) && EnhancedPhysics,Speed));
+                        Begin(new(Course,cars,seat,msg.Kind == "dropin",msg.Round,!GameContent.IsEvent(Course) && EnhancedPhysics,Speed,DogfightGoal,DogfightAi));
                         break;
                     case "race" or "abandon" or "ended" when grid == null || msg.Round != grid.Round:
                         continue;
@@ -353,6 +378,10 @@ internal sealed class LanLobby : IDisposable
         if (GameContent.ValidSpeed(msg.Speed) != msg.Speed || !GameContent.IsEvent(Course) && msg.Speed != EventSpeed.Entry)
             throw new InvalidDataException("Unsupported LAN speed class.");
         Speed = msg.Speed;
+        if (msg.DogfightGoal is < 0 or > GameContent.MaxKillLimit || Course != GameContent.FlightTrack && msg.DogfightGoal != 0 ||
+            GameContent.AiDifficulty(msg.DogfightAi) != msg.DogfightAi)
+            throw new InvalidDataException("Invalid Dogfight settings.");
+        if (Course == GameContent.FlightTrack) { flightDogfightGoal = msg.DogfightGoal; flightDogfightAi = msg.DogfightAi; }
         foreach (var d in roster) if (d != null) Validate(d);
         Drivers = roster;
         Local = roster[seat]!;
@@ -370,7 +399,7 @@ internal sealed class LanLobby : IDisposable
         Local = updated;
         if (seat >= 0) Drivers[seat] = updated;
         if (Host) { RememberVehicle(0, car); await PublishRoster(); }
-        else if (Connected) await Send(new("driver",Driver:updated,Course:Course,Speed:Speed));
+        else if (Connected) await Send(new("driver",Driver:updated,Course:Course,Speed:Speed,DogfightGoal:DogfightGoal,DogfightAi:DogfightAi));
         Changed?.Invoke();
     }
 
@@ -409,23 +438,47 @@ internal sealed class LanLobby : IDisposable
 
     internal async Task SelectSpeed(EventSpeed speed)
     {
-        if (!Host || Racing || !GameContent.IsEvent(Course) || speed == Speed) return;
-        if (GameContent.ValidSpeed(speed) != speed) throw new InvalidDataException("Unsupported speed class.");
-        if (Course == GameContent.FlightTrack) flightSpeed = speed; else watercraftSpeed = speed;
-        Speed = speed;
-        ClearReady();
-        await PublishRoster();
+        Task roster;
+        lock (rosterLock)
+        {
+            if (!Host || Racing || !GameContent.IsEvent(Course) || speed == Speed) return;
+            if (GameContent.ValidSpeed(speed) != speed) throw new InvalidDataException("Unsupported speed class.");
+            if (Course == GameContent.FlightTrack) flightSpeed = speed; else watercraftSpeed = speed;
+            Speed = speed;
+            ClearReady();
+            roster = PublishRoster();
+        }
+        await roster;
         Changed?.Invoke();
     }
 
     private static LanMessage StartMessage(LanGrid active,bool drop) =>
-        new(drop ? "dropin" : "start", string.Join(" ",active.Cars),Course:active.Course,Round:active.Round,Speed:active.Speed);
+        new(drop ? "dropin" : "start", string.Join(" ",active.Cars),Course:active.Course,Round:active.Round,
+            Speed:active.Speed,DogfightGoal:active.DogfightGoal,DogfightAi:active.DogfightAi);
+
+    internal async Task SelectDogfight(int goal,DogfightDifficulty? difficulty = null)
+    {
+        Task roster;
+        lock (rosterLock)
+        {
+            if (!Host || Racing || Course != GameContent.FlightTrack ||
+                goal == DogfightGoal && (!difficulty.HasValue || difficulty.Value == flightDogfightAi)) return;
+            if (goal is < 0 or > GameContent.MaxKillLimit) throw new InvalidDataException("Invalid Dogfight kill limit.");
+            flightDogfightGoal = goal;
+            if (difficulty.HasValue) flightDogfightAi = GameContent.AiDifficulty(difficulty.Value);
+            ClearReady();
+            roster = PublishRoster();
+        }
+        await roster;
+        Changed?.Invoke();
+    }
 
     internal async Task Start(bool force)
     {
         if (!Host || Racing || (!force && !AllReady)) throw new InvalidOperationException("Ready all connected drivers or use Force Start.");
         var cars = Drivers.Select((d,i) => d?.Car ?? GridVehicle(i)).ToArray();
-        var active = new LanGrid(Course,cars,0,Round:++nextRound,EnhancedPhysics:!GameContent.IsEvent(Course) && EnhancedPhysics,Speed:Speed);
+        var active = new LanGrid(Course,cars,0,Round:++nextRound,EnhancedPhysics:!GameContent.IsEvent(Course) && EnhancedPhysics,
+            Speed:Speed,DogfightGoal:DogfightGoal,DogfightAi:DogfightAi);
         var announcing = Broadcast(StartMessage(active,false));
         Begin(active);
         await announcing;
@@ -447,7 +500,7 @@ internal sealed class LanLobby : IDisposable
         var p = value.Split(' ');
         if (p.Length != 4+3*count || p[0] != "INPUT" || !int.TryParse(p[1],out var seq) || seq != tick ||
             !ushort.TryParse(p[2],out var localButtons) || !int.TryParse(p[3],out var axis) || axis is < -32768 or > 32768 ||
-            (GameContent.IsEvent(course) && (localButtons>(course==GameContent.WatercraftEvent?1023:31) || axis==32768)))
+            (GameContent.IsEvent(course) && (localButtons>(course==GameContent.WatercraftEvent?16383:1023) || axis==32768)))
             throw new InvalidDataException("Invalid driver input.");
         var cpu = new string[count];
         var laps = new int[count];
@@ -541,7 +594,9 @@ internal sealed class LanLobby : IDisposable
                     var parts = line.Split(' ');
                     if (parts.Length != count+3 || !int.TryParse(parts[1],out var end) || end != tick ||
                         !int.TryParse(parts[2],out var winner) || winner < 0 || winner > count ||
-                        parts.Skip(3).Any(s => !int.TryParse(s,out var lap) || lap is < 0 or > 3))
+                        parts.Skip(3).Any(s => !int.TryParse(s,out var score) || score < 0 ||
+                            score > (active.DogfightGoal > 0 ? active.DogfightGoal : 3)) ||
+                        (active.DogfightGoal > 0 && (winner == count || int.Parse(parts[3+winner]) != active.DogfightGoal)))
                         throw new InvalidDataException("Invalid finish.");
                     result = line;
                     break;
@@ -587,9 +642,11 @@ internal sealed class LanLobby : IDisposable
             ResetRace();
             var finish = result.Split(' ');
             int winningSeat = int.Parse(finish[2]);
-            var name = GameContent.Course(active.Course).Name;
+            var name = active.DogfightGoal > 0 ? "Dogfight" : GameContent.Course(active.Course).Name;
             Log?.Invoke(winningSeat == count ? $"{name} finished in a draw." : $"{Drivers[winningSeat]?.Name ?? "CPU"} wins {name}.");
-            Log?.Invoke(GameContent.IsEvent(active.Course)
+            Log?.Invoke(active.DogfightGoal > 0
+                ? "Kills — "+string.Join(", ",finish.Skip(3).Select((score,i) => $"{Drivers[i]?.Name ?? "CPU"} {score}"))+"."
+                : GameContent.IsEvent(active.Course)
                 ? (active.Course == GameContent.FlightTrack ? "Flight finish — " : "Watercraft finish — ")+
                     string.Join(", ",finish.Skip(3).Select((laps,i) => $"{Drivers[i]?.Name ?? "CPU"} {(laps == "1" ? "finished" : "DNF")}"))+"."
                 : "Laps at finish — "+string.Join(", ",finish.Skip(3).Select((laps,i) => $"{Drivers[i]?.Name ?? "CPU"} {laps}/3"))+".");

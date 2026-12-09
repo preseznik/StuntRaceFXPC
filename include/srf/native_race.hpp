@@ -45,7 +45,7 @@ public:
     explicit NativeRace(const Rom& rom, PlayerCar car = PlayerCar::four_wd, CourseId course = CourseId::easy_ride,
                         std::optional<std::uint16_t> championship_carry = std::nullopt,
                         std::optional<GridOrder> championship_grid = std::nullopt,
-                        DrivingPhysics physics = DrivingPhysics::original);
+                        DrivingPhysics physics = DrivingPhysics::original,unsigned lap_target=3);
     CourseId course_id() const { return course_; }
     void reset();
     // Clock ticks feed the original countdown. Four is a compatibility default
@@ -54,11 +54,12 @@ public:
     // Digital input and full stick deflection retain the exact legacy path.
     void step(std::uint16_t controls, std::uint8_t elapsed_clock_ticks = 4,
               std::optional<std::int16_t> steering = std::nullopt,
-              std::array<Vehicle,4>* halfway = nullptr,bool drift_held=false);
+              std::array<Vehicle,4>* halfway = nullptr,bool drift_held=false,bool finish_camera=false);
     const std::array<Vehicle,4>& racers() const { return racers_; }
     static constexpr std::size_t player_index() { return 3; }
     std::uint64_t phase() const { return phase_; }
     const RaceCompletion& completion() const { return completion_; }
+    unsigned lap_target() const { return lap_target_; }
     RaceFailure failure() const { return failure_; }
     bool time_over_pending() const { return timeout_phases_left_ != 0; }
     bool ended() const { return completion_.finished || failure_!=RaceFailure::none; }
@@ -107,9 +108,10 @@ public:
 
 private:
     NativeRace(const Rom& rom, PlayerCar car, CourseId course, const Scene& scene,
-               std::optional<std::uint16_t> championship_carry,std::optional<GridOrder> championship_grid,DrivingPhysics physics);
+               std::optional<std::uint16_t> championship_carry,std::optional<GridOrder> championship_grid,DrivingPhysics physics,unsigned lap_target);
     CourseId course_;
     DrivingPhysics physics_;
+    const unsigned lap_target_;
     std::optional<GridOrder> championship_grid_;
     unsigned update_streaming();
     void refresh_candidates();

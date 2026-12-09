@@ -123,7 +123,13 @@ internal partial class GridWindow
     {
         if (profile.Length == 0) profile = RaceLaunch.Profile(settings);
         var display = Group("Display profile");
-        Pick(display, "Settings for", new[] { "Normal", "Classic", "N64 Mode", "Remastered", "VR" }, profile, p => { profile = p; ShowSettings("Graphics"); });
+        Pick(display, "Settings for", new[] { "Normal", "Classic", "N64 Mode", "Remastered", "VR" }, profile, p =>
+        {
+            settings = RaceLaunch.UseProfile(settings, p);
+            profile = RaceLaunch.Profile(settings);
+            RefreshSetup();
+            ShowSettings("Graphics");
+        });
         DisplaySettings Current() => RaceLaunch.Display(settings, profile);
         var resolution = Pick(display, "Window resolution", new[] { "1280 x 720", "1920 x 1080", "2560 x 1440", "3840 x 2160", Current().Resolution }.Distinct(),
             Current().Resolution, v => SetDisplay(Current() with { Resolution = v }), Current().WindowMode == 0);
@@ -289,7 +295,8 @@ internal partial class GridWindow
     private readonly UpdatePrompt updatePrompt = new();
     private Task CheckUpdates(bool manual) => updatePrompt.Check(manual,
         () => !closed && IsVisible && loadError == null && build == null && !starting && !connecting && lobby is not { Closed: false },
-        () => new System.Windows.Interop.WindowInteropHelper(this).Handle,
+        (message, action) => new UpdateDialog(this, message, action).ShowDialog() == true,
+        download => new UpdateDialog(this, UpdateDownload.Connecting, download: download).ShowDialog(),
         () => { Program.SwitchInterface(settingsFile, CurrentSettings(), false); switchingInterface = true; Close(); });
 
     private GameRebuild? RebuildOffer => settings.OutputPath == loadedOutput ? GameRebuild.Detect(installed.Record, settings.RomPath) : null;
@@ -320,12 +327,17 @@ internal partial class GridWindow
         rom.TextChanged += (_, _) => settings = settings with { RomPath = rom.Text };
         output.TextChanged += (_, _) => settings = settings with { OutputPath = output.Text };
         output.LostKeyboardFocus += async (_, _) => { if (output.Text != loadedOutput && !string.IsNullOrWhiteSpace(output.Text)) await ReadBuild(); };
-        Toggle(group, "Skip course previews", settings.SkipPreviews,
-            v => settings = settings with { SkipPreviews = v }, build == null).Name = "SkipPreviews";
         ActionButton(group, "Verify ROM", () => _ = RunBuild(false), build == null);
         ActionButton(group, "Build game", () => _ = RunBuild(true), build == null);
         if (build != null) ActionButton(group, "Cancel build", () => build.Cancel());
         ActionButton(group, "Inspect models", () => { try { using var process = BuildPipeline.Launch(settings.OutputPath, inspectModels: true); } catch (Exception ex) { Say(ex.Message); } }, installed.Record != null && build == null);
+        var previews = Group("Course previews");
+        Hint(previews, "Game builds reuse existing previews and render any that are missing.");
+        Toggle(previews, "Skip course previews", settings.SkipPreviews,
+            v => settings = settings with { SkipPreviews = v }, build == null).Name = "SkipPreviews";
+        ActionButton(previews, "Rebuild all previews", () => _ = RunBuild(true, previewsOnly: true),
+            build == null && settings.OutputPath == loadedOutput && BuildPipeline.CanRebuildPreviews(installed.Record));
+        Hint(previews, "Rebuild all previews with the installed game. This also works after a build that skipped previews.");
         var log = Group("Build log"); visibleLog = new TextBox
         {
             Text = string.Join(Environment.NewLine, buildLog),
@@ -344,10 +356,15 @@ internal partial class GridWindow
         BuildProgressFooter.Visibility = Visibility.Visible;
     }
 
-    private async Task RunBuild(bool compile)
+    private async Task RunBuild(bool compile, bool previewsOnly = false)
     {
         if (build != null) return;
-        if (compile && RebuildOffer is { } offer)
+        if (previewsOnly && !File.Exists(settings.RomPath) && !File.Exists(installed.Record?.RomPath))
+        {
+            if (ChooseRom() is not string path) return;
+            settings = settings with { RomPath = path };
+        }
+        else if (compile && !previewsOnly && RebuildOffer is { } offer)
         {
             var path = offer.Rom ?? ChooseRom();
             if (path == null) return;
@@ -357,7 +374,7 @@ internal partial class GridWindow
         string message;
         try
         {
-            if (compile) ShowBuildProgress(new("Preparing build…"));
+            if (compile) ShowBuildProgress(new(previewsOnly ? "Preparing previews…" : "Preparing build…"));
             Save(); ShowSettings("Game files"); var snapshot = settings;
             var progress = new Progress<string>(line =>
             {
@@ -371,10 +388,11 @@ internal partial class GridWindow
                 {
                     if (!closed && build == cancel) ShowBuildProgress(status);
                 });
-                await Task.Run(() => pipeline.BuildAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token, buildProgress, snapshot.SkipPreviews));
+                if (previewsOnly) await Task.Run(() => pipeline.RebuildPreviewsAsync(snapshot.RomPath, snapshot.OutputPath, buildProgress, cancel.Token));
+                else await Task.Run(() => pipeline.BuildAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token, buildProgress, snapshot.SkipPreviews));
             }
             else await Task.Run(() => pipeline.VerifyAsync(snapshot.RomPath, snapshot.OutputPath, cancel.Token));
-            message = compile ? "Build complete." : "ROM verified.";
+            message = previewsOnly ? "Course previews rebuilt." : compile ? "Build complete." : "ROM verified.";
         }
         catch (OperationCanceledException) { message = "Build cancelled."; }
         catch (Exception ex) { message = ex.Message; }
@@ -388,3 +406,4 @@ internal partial class GridWindow
         if (!closed) Say(message);
     }
 }
+

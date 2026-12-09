@@ -8,6 +8,7 @@
 #include "srf/gamepad.hpp"
 #include "srf/flight.hpp"
 #include "srf/watercraft.hpp"
+#include "race_banner_art.hpp"
 #include "openxr_drive.hpp"
 #include "desktop_frame_limit.hpp"
 #include "srf/game_frontend.hpp"
@@ -379,12 +380,12 @@ class Renderer {
         return {std::cos(angle),.8f*std::sin(angle),.6f*std::sin(angle),0};
     }
     const bool low_raster,trace_sun,trace_reflections,trace_indirect,roughness,clear_coat,high_detail_road,high_detail_scenery;
+    bool event_reflections=false;
     bool course_road_detail=false,course_scenery_detail=false,owl_scenery=false;
     std::map<unsigned,std::vector<float>> road_offsets; // Per placed road mesh; shared across race frames.
     ray_shadows::Tree reflection_actors;
     ray_shadows::ActorBuffer<ray_shadows::Node> actor_nodes;
     ray_shadows::ActorBuffer<ray_shadows::Triangle> actor_faces;
-    bool trace_course() const {return trace_sun || trace_indirect || (trace_reflections && (weather.rain>0 || ravine_style));}
     ComPtr<ID3D11ShaderResourceView> ray_nodes,ray_faces;
     std::map<unsigned,std::vector<float>> forest_banks;
     std::vector<GpuVertex> ray_landscape;
@@ -594,6 +595,7 @@ class Renderer {
         surface_vertex_count=std::min(surface_count,vertex_count);
     }
 public:
+    bool trace_course() const {return trace_sun || trace_indirect || (trace_reflections && (weather.rain>0 || ravine_style || event_reflections));}
     bool grid_sweep=false;
     void reset_temporal_history() {
         previous_temporal_view.reset();
@@ -1131,13 +1133,34 @@ float4 pixel_main(Pixel p):SV_TARGET {
             lit+=direct*.44*pow(saturate(dot(reflection,normalize(eye-p.world_pos))),38);
         }
         if(abs(p.uv.z+64)<.1 && normal.y>.7) {
-            float2 wave=p.uv.xy*float2(.11,.23)+weather_seconds*float2(.12,-.33);
-            float2 ripples=float2(grain(wave),grain(wave+31))-.5;
-            float3 surface=normalize(normal+float3(ripples.x,0,ripples.y)*.105);
+            float2 wave=p.uv.xy*float2(.052,.093)+weather_seconds*float2(.14,-.27);
+            float2 fine=p.uv.xy*.18+weather_seconds*float2(-.25,.36);
+            float2 ripples=sin(wave+sin(wave.yx*.61))*.042+(float2(grain(fine),grain(fine+31))-.5)*.021;
+            float3 surface=normalize(normal+float3(ripples.x,0,ripples.y));
             float3 view=finish_view(p.world_pos);
             float fresnel=pow(1-saturate(dot(surface,view)),4);
-            lit=lerp(lit,mist_color(sun.xyz)*.72,fresnel*.56);
-            lit+=direct*.44*pow(saturate(dot(reflect(-sun.xyz,surface),view)),55);
+            float3 ray=reflect(-view,surface);
+            float3 sky=lerp(mist_color(sun.xyz)*.92,float3(.25,.50,.70),smoothstep(.0,.85,ray.y));
+            lit=lerp(lit,sky,.12+fresnel*.55);
+            float glint=saturate(dot(ray,sun.xyz));
+            lit+=direct*(.24*pow(glint,21)+.58*pow(glint,94));
+            float shoal=smoothstep(.52,.76,p.color.g);
+            lit+=float3(.025,.083,.073)*shoal*smoothstep(.67,.89,grain(fine*.75+sin(wave.yx)));
+#if RAY_WET_REFLECTIONS
+            if(ray.y>.01) {
+                SceneHit mirror=(SceneHit)0;
+                mirror.t=155/sun.w;
+                const float3 inverse=(step(0,ray)*2-1)/max(abs(ray),1e-10);
+                closest_surface(actor_nodes,actor_faces,p.world_pos+normal*(.12/sun.w),ray,inverse,mirror);
+                if(mirror.t<155/sun.w) {
+                    float3 n=normalize(mirror.normal);
+                    if(dot(n,ray)>0)n=-n;
+                    const float3 reflected=mirror.color*(ambient*.8+direct*(.32+.67*saturate(dot(n,sun.xyz))));
+                    float weight=(.15+.28*fresnel)*(1-smoothstep(35,155,mirror.t*sun.w));
+                    lit=lerp(lit,reflected,weight);
+                }
+            }
+#endif
         }
 #if ROAD_DETAIL
         if(detail && wet>0) {
@@ -1251,7 +1274,7 @@ float4 pixel_main(Pixel p):SV_TARGET {
         rgb=car_finish(rgb,normal,finish_view(p.world_pos),p.finish,ambient*light,direct*light);
 #endif
     if(p.finish==9)rgb=1.9*p.color;
-    if(p.finish==10)rgb=p.color; // Backlit lettering on the unlit side of the gantry.
+    if(p.finish==10)rgb=color.rgb*p.color; // Keep illuminated gantry artwork readable on either face.
 #endif
 #endif
 #ifdef ENHANCED_SCENE
@@ -2281,14 +2304,24 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         spray_count=static_cast<UINT>(mist.size());
         if(spray_count)upload_vertices(mist,spray_vertices);
     }
-    void set_flight_mesh(std::span<const GpuVertex> mesh) {
+    void set_flight_mesh(std::span<const GpuVertex> mesh,race_banner_art::Theme banner) {
+        const auto art=race_banner_art::sprite(banner);
+        load_textures(std::span(&art,1));
+        event_reflections=banner==race_banner_art::Theme::caldera && trace_reflections;
         upload_vertices(mesh,landscape_buffer);
         landscape_vertex_count=static_cast<UINT>(mesh.size());
         world_radius=270000; // Flight uses metres directly, unlike the ROM's 90 units per metre.
         shadow_origin={0,-1,0,600}; // Island-distance N64 haze with no road-contact shadow.
         world_palette[0]=18|(27<<5)|(29<<10);
     }
-    void update_flight_mesh(const std::vector<GpuVertex>& mesh) { upload(mesh,{},0); }
+    void update_flight_mesh(const std::vector<GpuVertex>& mesh,std::span<const GpuVertex> aircraft={}) {
+        upload(mesh,{},0);
+        if(event_reflections) {
+            reflection_actors.update_actors(aircraft);
+            actor_nodes.update(device.Get(),context.Get(),reflection_actors.nodes);
+            actor_faces.update(device.Get(),context.Get(),reflection_actors.faces);
+        }
+    }
     void load_stunt_world(const srf::World& world,const RenderVehicle& player,const srf::Rom& rom,
                           const srf::RockFieldSession& session) {
         weather.seconds=static_cast<float>(session.tick/srf::RockFieldSession::field_rate);
@@ -4359,7 +4392,7 @@ std::wstring race_status(const srf::NativeRace& race,double simulation_hz,bool c
         race.time_over_pending()?L"TIME OVER":award?
         std::wstring(award->checkpoint?L"CHECKPOINT  +":L"LAP EXTEND  +")+std::to_wstring(award->seconds)+L" s":L"GO";
     text<<L"  "<<std::wstring(name.begin(),name.end())<<L" Ă˘â‚¬â€ť NATIVE RACE    "<<simulation_hz<<L" Hz prototype pace\r\n"
-        <<L"  Lap "<<std::min(3u,unsigned(body.word(0x7a))+1)<<L" / 3    Position "<<race.standings()[race.player_index()]<<L" / 4"
+        <<L"  Lap "<<std::min(race.lap_target(),unsigned(body.word(0x7a))+1)<<L" / "<<race.lap_target()<<L"    Position "<<race.standings()[race.player_index()]<<L" / 4"
         <<L"    Time left "<<grid_seconds.value_or(race.remaining_seconds())<<L" s"
         <<L"    Time "<<race.elapsed_centiseconds()/6000<<L":"<<std::setfill(L'0')<<std::setw(2)<<(race.elapsed_centiseconds()/100)%60
         <<L"."<<std::setw(2)<<race.elapsed_centiseconds()%100<<std::setfill(L' ')
@@ -4425,6 +4458,7 @@ int wmain(int argc,wchar_t** argv) {
         bool practice=false;
         bool flight=false;
         FlightOptions flight_options;
+        unsigned quick_laps=3;
         bool watercraft=false;
         WatercraftOptions watercraft_options;
         auto physics=srf::DrivingPhysics::original;
@@ -4442,6 +4476,18 @@ int wmain(int argc,wchar_t** argv) {
         for(int i=1;i<argc;++i) {
             const std::wstring arg=argv[i];
             if(arg==L"--custom-content")custom_content=true;
+            else if(arg==L"--laps" && i+1<argc) {
+                const std::wstring value=argv[++i];
+                if(value.size()!=1 || value[0]<L'1' || value[0]>L'9')throw std::invalid_argument("--laps requires 1 to 9.");
+                quick_laps=flight_options.laps=watercraft_options.laps=unsigned(value[0]-L'0');
+            }
+            else if(arg==L"--dogfight-ai" && i+1<argc) {
+                const std::wstring_view id=argv[++i];
+                using srf::flight::DogfightDifficulty;
+                if(id!=L"easy" && id!=L"normal" && id!=L"hard")
+                    throw std::invalid_argument("--dogfight-ai requires easy, normal or hard.");
+                flight_options.difficulty=id==L"easy"?DogfightDifficulty::easy:id==L"normal"?DogfightDifficulty::normal:DogfightDifficulty::hard;
+            }
             else if(arg==L"--event-speed" && i+1<argc) {
                 const std::wstring_view id=argv[++i];
                 using srf::EventSpeed;
@@ -4456,9 +4502,14 @@ int wmain(int argc,wchar_t** argv) {
             else if(arg==L"--water-view" && i+1<argc) {
                 watercraft_options.view=argv[++i];
                 if(watercraft_options.view!=L"waves" && watercraft_options.view!=L"boat" &&
-                   watercraft_options.view!=L"beach" && watercraft_options.view!=L"dolphin")
-                    throw std::invalid_argument("--water-view requires waves, boat, beach or dolphin.");
+                   watercraft_options.view!=L"beach" && watercraft_options.view!=L"dolphin" &&
+                   watercraft_options.view!=L"arch" && watercraft_options.view!=L"whirlpool" && watercraft_options.view!=L"wipeout" &&
+                   watercraft_options.view!=L"handstand" && watercraft_options.view!=L"handstand-warning" && watercraft_options.view!=L"missed-buoys" &&
+                   watercraft_options.view!=L"start-line" && watercraft_options.view!=L"finish-line" && watercraft_options.view!=L"finish-camera" &&
+                   watercraft_options.view!=L"punch")
+                    throw std::invalid_argument("Unknown Coral Wake capture view.");
             }
+            else if(arg==L"--water-record-file" && i+1<argc) watercraft_options.lap_records=argv[++i];
             else if(arg==L"--watercraft-models" && i+1<argc) {
                 using srf::watercraft::Model;
                 std::wstring_view list=argv[++i];
@@ -4479,6 +4530,16 @@ int wmain(int argc,wchar_t** argv) {
                 flight=true;
             }
             else if(arg==L"--flight-right-stick")flight_options.right_stick=true;
+            else if(arg==L"--dogfight" && i+1<argc) {
+                const std::wstring_view value=argv[++i];
+                if(value.empty() || value.size()>2 || !std::ranges::all_of(value,[](wchar_t c){return c>=L'0' && c<=L'9';}))
+                    throw std::invalid_argument("Dogfight requires a kill limit from 1 to 15.");
+                unsigned goal=0;
+                for(auto digit:value)goal=10*goal+unsigned(digit-L'0');
+                if(!goal || goal>srf::flight::Grid::max_kill_goal)
+                    throw std::invalid_argument("Dogfight requires a kill limit from 1 to 15.");
+                flight_options.kill_goal=goal;
+            }
             else if(arg==L"--flight-drivers" && i+1<argc) {
                 const std::wstring_view count=argv[++i];
                 if(count.size()!=1 || count.front()<L'1' || count.front()>L'0'+srf::flight::Grid::capacity)
@@ -4491,8 +4552,12 @@ int wmain(int argc,wchar_t** argv) {
                 if(flight_options.view!=L"lagoon" && flight_options.view!=L"village" && flight_options.view!=L"carrier" &&
                    flight_options.view!=L"entrance" && flight_options.view!=L"tunnel" &&
                    flight_options.view!=L"exit" && flight_options.view!=L"outlet" &&
-                   flight_options.view!=L"waterfall" && flight_options.view!=L"crater")
-                    throw std::invalid_argument("--flight-view requires lagoon, village, carrier, entrance, tunnel, exit, outlet, waterfall or crater.");
+                   flight_options.view!=L"waterfall" && flight_options.view!=L"crater" && flight_options.view!=L"approach" &&
+                   flight_options.view!=L"start-line" && flight_options.view!=L"finish-line" && flight_options.view!=L"wake" &&
+                   flight_options.view!=L"splashdown" && flight_options.view!=L"boost-pickup" && flight_options.view!=L"surge-ring" &&
+                   flight_options.view!=L"ground-crash" && flight_options.view!=L"barrel-roll" && flight_options.view!=L"missed-ring" &&
+                   flight_options.view!=L"finish-camera")
+                    throw std::invalid_argument("Unknown Caldera Run capture view.");
             }
             else if(arg==L"--assets" && i+1<argc) assets=argv[++i];
             else if(arg==L"--world" && i+1<argc) { world_path=argv[++i]; controls.world=true; controls.yaw=0; controls.pitch=-1.1f; }
@@ -4700,22 +4765,25 @@ int wmain(int argc,wchar_t** argv) {
         if(!std::isfinite(simulation_hz) || simulation_hz<1 || simulation_hz>120 || steps>1000000 || fixed_control>65535 ||
            !std::isfinite(controls.yaw) || !std::isfinite(controls.pitch) || !std::isfinite(controls.zoom) || controls.zoom<=0 || controls.zoom>80 || controls.width<64 || controls.width>7680 || controls.height<64 || controls.height>4320)
             throw std::runtime_error("Camera or image dimensions are out of range");
+        if(flight_options.kill_goal && !flight)throw std::invalid_argument("Dogfight requires --flight caldera-run.");
         if(watercraft) {
             if(flight || controls.race || launch_game || vr || (lan_drop_in && lan_slot<1) ||
                (lan_slot>=0 && (watercraft_options.drivers<2 || unsigned(lan_slot)>=watercraft_options.drivers || validate)))
                 throw std::invalid_argument("Coral Wake supports desktop rides and two-to-four rider LAN grids.");
             watercraft_options.validate=validate;
             const RaceGraphics graphics{look,n64_low_raster || classic_snes,time_of_day.value_or(12),
-                msaa.value_or(0),RaceWeather{0,.00062f}};
+                msaa.value_or(0),weather.value_or(RaceWeather{0,.00062f})};
             return play_watercraft(watercraft_options,controller_path,screenshot,borderless,graphics,lan_slot,lan_drop_in);
         }
         if(flight) {
+            if(flight_options.kill_goal && lan_slot<0)flight_options.drivers=srf::flight::Grid::capacity;
             if(controls.race || launch_game || vr || (lan_drop_in && lan_slot<1) ||
                (lan_slot>=0 && (flight_options.drivers<2 || unsigned(lan_slot)>=flight_options.drivers || validate)))
                 throw std::invalid_argument("Caldera Run supports desktop flight and two-to-four pilot LAN grids.");
             flight_options.validate=validate;
-            const RaceGraphics flight_graphics{look,n64_low_raster || classic_snes,time_of_day.value_or(12),
-                msaa.value_or(0),RaceWeather{0,.00062f}};
+            RaceGraphics flight_graphics{look,n64_low_raster || classic_snes,time_of_day.value_or(12),
+                msaa.value_or(0),weather.value_or(RaceWeather{0,.00062f})};
+            flight_graphics.ray_reflections=ray_reflections_enabled;
             return play_flight(flight_options,controller_path,screenshot,borderless,flight_graphics,lan_slot,lan_drop_in);
         }
         if(assets.empty() && !world_path.empty()) assets=world_path.parent_path()/"models.srfmesh";
@@ -4950,7 +5018,7 @@ int wmain(int argc,wchar_t** argv) {
         const bool replay_here=!input_path.empty() && (!championship || (course==replay_course && player_car==replay_car));
         const auto recorded=replay_here?read_inputs(input_path):std::vector<RecordedInput>{};
         std::size_t input_index=0;
-        std::array<std::uint32_t,3> lap_times{};
+        std::array<std::uint32_t,9> lap_times{};
         std::deque<FinishFrame> finish_replay;
         std::uint32_t last_lap_end=0;
         bool retired=false;
@@ -4965,7 +5033,7 @@ int wmain(int argc,wchar_t** argv) {
             if(championship && championship->round()==1)slots=srf::GridOrder{4,3,2,1};
             race=std::make_unique<srf::NativeRace>(*race_rom,player_car,course,
                 championship?std::optional(championship->carry_seconds()):std::nullopt,
-                slots,championship?srf::DrivingPhysics::original:physics);
+                slots,championship?srf::DrivingPhysics::original:physics,championship?3:quick_laps);
             road=presentation_surfaces(world,course,race->bridge_poses());
             scenery=std::make_unique<srf::CourseScenery>(*race_rom,course);
             environment=std::make_unique<srf::CourseEnvironment>(*race_rom,course);
@@ -5148,8 +5216,17 @@ int wmain(int argc,wchar_t** argv) {
             const auto camera=race_camera;
             race_camera={};
             const auto result=srf::championship_result(*race);
-            const auto best_lap=*std::min_element(lap_times.begin(),lap_times.end());
-            const auto choice=show_speed_finish(*host,*race_rom,nullptr,player_car,result,lap_times,best_lap,std::nullopt,
+            const auto laps=std::span<const std::uint32_t>(lap_times).first(race->lap_target());
+            const auto best_lap=*std::min_element(laps.begin(),laps.end());
+            finish_replay.clear();
+            for(unsigned frame=0;frame<70;++frame) {
+                finish_replay.emplace_back(*race,*scenery,*environment,rival_travel);
+                const auto before=race->racers();
+                race->step(0,0,std::nullopt,nullptr,false,true);
+                if(look==RaceLook::remastered)rival_travel.advance(before,race->racers());
+                scenery->step(before[race->player_index()].body,race->lap_target());
+            }
+            const auto choice=show_speed_finish(*host,*race_rom,nullptr,player_car,result,laps,best_lap,std::nullopt,
                 finish_replay,world,road,race->player_index(),look,controller_path,std::move(audio));
             host->presenter->grid_sweep=false;
             host->presenter->clear_bonus_overlay();
@@ -5534,14 +5611,14 @@ int wmain(int argc,wchar_t** argv) {
             save_progress();
         auto finish_choice=FinishChoice::advance;
         if(!retired && race->completion().finished) {
-            finish_choice=show_speed_finish(*host,*race_rom,&*championship,player_car,result,lap_times,progress.course_best(result.course),prior_best,
+            finish_choice=show_speed_finish(*host,*race_rom,&*championship,player_car,result,std::span<const std::uint32_t>(lap_times).first(3),progress.course_best(result.course),prior_best,
                                       finish_replay,world,road,race->player_index(),look,controller_path,std::move(audio));
             renderer.grid_sweep=false;
             renderer.clear_bonus_overlay();
         }
         bool proceed=finish_choice!=FinishChoice::back;
         if(proceed && (retired || !race->completion().finished || result.place==4))
-            proceed=srf::show_round_result(*championship,result,lap_times,present_result);
+            proceed=srf::show_round_result(*championship,result,{lap_times[0],lap_times[1],lap_times[2]},present_result);
         if(game_closing)return 0;
         if(outcome==srf::ChampionshipOutcome::class_complete) {
             if(proceed) srf::show_class_result(*championship,progress,present_result);

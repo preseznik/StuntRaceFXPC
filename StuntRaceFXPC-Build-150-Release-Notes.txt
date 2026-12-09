@@ -1,0 +1,29 @@
+Stunt Race FX PC — Build 150
+
+Caldera Run
+
+- Fly a closed circuit through a shared start and finish ring with a new pixel-art banner. Races open with a fly-in as the camera sweeps around the Tern-7. All three thrust classes are 30% faster.
+- Roll left or right with LB / RB (L1 / R1) or Z / X. The original maneuver modifier still supports stick rolls and loops. Release the upward input at the top of a loop to reverse course.
+- Missed rings now flash a direction warning. Boost pickups sit closer to the ring you just cleared and pull toward the jet when you pass nearby.
+- Jets leave a wake over the sea. Water and ground crashes play out before a blinking respawn. Remastered water adds aircraft reflections, animated ripples, and sunlight glints.
+
+Dogfight
+
+- Start Dogfight from Full Launch setup or host it on LAN. Set the kill target and pick Easy, Normal, or Hard AI. Lower settings slow opponents down and reduce their fire rate and accuracy.
+- Fight across the whole island with widely spaced spawns, shield pickups, regenerating hulls, and rotating surge rings. The heading-up radar marks rivals in red.
+
+Coral Wake
+
+- Ride a full circuit with a new start and finish banner, a ramp through a rock arch, and a whirlpool. All three power classes are 30% faster. Missed buoy gates now flash a direction warning.
+- Hold the final trick input to keep a flip or roll going. Clean landings earn points for height, distance, and rotation, with a multiplier for chained tricks. Hold a handstand, lean through gentle turns, and watch for wobbling legs before you fall.
+- Land on ramps to bounce off them, slide across shallow beaches, and rock the ski forward if you get stuck. If you wipe out, swim back to your ski or wait ten seconds for a respawn.
+- Punch left or right on either watercraft with LB / RB (L1 / R1) or Z / X. A close-range punch has a 25% chance to wipe out an adjacent rider.
+
+Race setup and launcher
+
+- Choose 1–9 laps in Quick Race, with three by default on custom courses and the stock defaults on regular courses. Caldera Run and Coral Wake time trials continue lap after lap. Coral Wake keeps your best lap score as well as your best time in the local launcher leaderboards.
+- In local Quick Race, the vehicle keeps moving and the camera orbits after the finish while the result stays on screen.
+- Settings for now switches the graphics profile used for launches. The update popup follows the launcher theme and shows download progress without clipping.
+- Game rebuilds reuse previews that are already available. Choose Rebuild all previews in Settings → Game files to regenerate them.
+
+After updating, choose Rebuild game. For Caldera Run and Coral Wake over LAN, update and rebuild on each PC.

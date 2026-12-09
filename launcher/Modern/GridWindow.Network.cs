@@ -37,6 +37,21 @@ internal partial class GridWindow
 
     private void WireLobby()
     {
+        LanFlightMode.ItemsSource = GameContent.FlightModes;
+        LanDifficulty.ItemsSource = Enum.GetValues<DogfightDifficulty>();
+        async Task ChangeDogfight()
+        {
+            if (roomSync || LanFlightMode.SelectedIndex < 0) return;
+            bool dogfight = LanFlightMode.SelectedIndex == 1;
+            settings = settings with { FlightDogfight = dogfight, FlightKillLimit = (int)LanKills.Value,
+                DogfightAi = LanDifficulty.SelectedItem is DogfightDifficulty ai ? ai : settings.DogfightAi };
+            if (lobby is { Host: true, Closed: false, Racing: false } session)
+                await LobbyAction(() => session.SelectDogfight(GameContent.DogfightGoal(settings), settings.DogfightAi));
+            else UpdateRoom();
+        }
+        LanFlightMode.SelectionChanged += async (_, _) => await ChangeDogfight();
+        LanKills.ValueChanged += async (_, _) => await ChangeDogfight();
+        LanDifficulty.SelectionChanged += async (_, _) => await ChangeDogfight();
         LanStyle.SelectionChanged += (_, _) => _ = RefreshLobbyPreview();
         Address.TextChanged += (_, _) => Join.IsEnabled = !connecting && !string.IsNullOrWhiteSpace(Address.Text);
         LanCar.SelectionChanged += async (_, _) =>
@@ -96,7 +111,7 @@ internal partial class GridWindow
                 var (snapshot, style) = Dispatcher.CheckAccess() ? LaunchSelection() : Dispatcher.Invoke(LaunchSelection);
                 return RaceLaunch.Start(snapshot, grid, style);
             }, (int)Seats.SelectedItem, settings.CustomContent, settings.EnhancedPhysics, installed.Version >= GameContent.RacerPhysicsVersion,
-                installed.FlightRaces, installed.WatercraftRaces, settings.FlightSpeed, settings.WatercraftSpeed);
+                installed.FlightRaces, installed.WatercraftRaces, settings.FlightSpeed, settings.WatercraftSpeed, GameContent.DogfightGoal(settings), settings.DogfightAi);
             (LauncherSettings, RaceStyle) LaunchSelection() => (settings, (RaceStyle)LanStyle.SelectedIndex);
             lobby = session;
             session.Log += line => Dispatcher.InvokeAsync(() =>
@@ -138,10 +153,19 @@ internal partial class GridWindow
             if (GameContent.IsEvent(eventCourse))
                 SetSpeedChoices(LanSpeed, eventCourse!, active ? session!.Speed : GameContent.SpeedFor(settings, eventCourse!));
             LanSpeed.IsEnabled = !racing && (!active || host);
+            var dogfightGoal = active ? session!.DogfightGoal : GameContent.DogfightGoal(settings);
+            LanFlightField.Visibility = Show(eventCourse == GameContent.FlightTrack);
+            LanKillField.Visibility = Show(dogfightGoal > 0);
+            LanDifficulty.SelectedItem = active && !host ? session!.DogfightAi : GameContent.AiDifficulty(settings.DogfightAi);
+            LanFlightMode.SelectedIndex = dogfightGoal > 0 ? 1 : 0;
+            LanKills.Value = dogfightGoal > 0 ? dogfightGoal : GameContent.KillLimit(settings.FlightKillLimit);
+            LanKillLabel.Text = $"Kill limit · {(int)LanKills.Value}";
+            LanFlightMode.IsEnabled = LanKills.IsEnabled = LanDifficulty.IsEnabled = !racing && (!active || host);
             var courses = Courses(custom, session?.FlightAllowed == true, session?.WatercraftAllowed == true);
             if (!LanCourse.Items.Cast<GameCourse>().SequenceEqual(courses)) SetContentChoices(LanCourse, courses);
             if (active) LanCourse.SelectedItem = GameContent.Course(session!.Course);
-            NetworkTitle.Text = active ? GameContent.Course(session!.Course).Name + (session.EnhancedPhysics && !GameContent.IsEvent(session.Course) ? " · Enhanced physics" : "") : "Find a lobby";
+            NetworkTitle.Text = active ? GameContent.Course(session!.Course).Name +
+                (dogfightGoal > 0 ? " · Dogfight" : session.EnhancedPhysics && !GameContent.IsEvent(session.Course) ? " · Enhanced physics" : "") : "Find a lobby";
             FindCard.Visibility = HostCard.Visibility = Show(!active); ChatCard.Visibility = RosterCard.Visibility = Show(active);
             HostCourse.Visibility = Go.Visibility = Force.Visibility = Show(host);
             Host.IsEnabled = !connecting; Join.IsEnabled = !connecting && Address.Text.Trim().Length > 0;
@@ -157,7 +181,7 @@ internal partial class GridWindow
             Ready.Content = session.Local.Ready ? "Unready" : "Ready"; Ready.IsEnabled = session.Connected && !racing;
             Go.IsEnabled = session.Connected && session.AllReady && !racing; Force.IsEnabled = !racing;
             Message.IsEnabled = session.Connected;
-            Waiting.Text = racing ? "Race in progress" : !session.Connected ? "Waiting for drivers" : session.AllReady ? "All drivers ready" :
+            Waiting.Text = racing ? (dogfightGoal > 0 ? "Dogfight in progress" : "Race in progress") : !session.Connected ? "Waiting for drivers" : session.AllReady ? "All drivers ready" :
                 "Waiting for " + string.Join(", ", seats.Where(d => d is { Ready: false }).Select(d => d!.Name));
         }
         finally { roomSync = false; }

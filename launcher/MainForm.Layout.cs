@@ -56,6 +56,9 @@ internal sealed partial class MainForm
         fields.Controls.Add(browseCourses);
         Field(desktopCarHeading, car); Field(vrCarHeading, vrCar);
         Field(eventSpeedLabel, eventSpeedChoice);
+        quickLaps.Items.AddRange(Enumerable.Range(1, GameContent.MaxRaceLaps).Cast<object>().ToArray());
+        quickLaps.SelectedItem = GameContent.DefaultRaceLaps;
+        Field(quickLapsLabel, quickLaps);
         eventSpeedChoice.SelectedIndexChanged += (_, _) =>
         {
             if (eventSpeedChoice.SelectedItem is not SpeedOption speed) return;

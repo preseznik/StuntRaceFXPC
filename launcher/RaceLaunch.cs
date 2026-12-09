@@ -13,7 +13,15 @@ internal static class RaceLaunch
         _ => RaceStyle.Original
     };
     internal static string StyleName(RaceStyle style) => style switch { RaceStyle.N64 => "N64 Mode", RaceStyle.Remastered => "Remastered", _ => "Classic" };
-    internal static string Profile(LauncherSettings s) => Vr(s) ? "VR" : !s.QuickRace && Style(s) == RaceStyle.Original ? "Normal" : StyleName(Style(s));
+    internal static string Profile(LauncherSettings s) => Vr(s) ? "VR" : Style(s) == RaceStyle.Original
+        ? (s.ClassicDisplayProfile is "Classic" or "Normal" ? s.ClassicDisplayProfile : s.QuickRace ? "Classic" : "Normal") : StyleName(Style(s));
+    internal static LauncherSettings UseProfile(LauncherSettings s, string profile)
+    {
+        if (profile == "VR") return s with { EasyRideVr = s.QuickRace, NormalVr = !s.QuickRace };
+        var style = profile switch { "N64 Mode" => "N64", "Remastered" => "Remastered", _ => "Original" };
+        return s with { EasyRideVr = false, NormalVr = false, QuickRaceStyle = style, NormalStyle = style,
+            ClassicDisplayProfile = profile is "Normal" or "Classic" ? profile : null };
+    }
     internal static DisplaySettings Display(LauncherSettings s, string profile) => s.GraphicsProfiles?.GetValueOrDefault(profile) ??
         (s.GraphicsProfiles == null ? new(s.Resolution, s.Borderless, s.DesktopFps, s.ExclusiveFullscreen) : new());
     internal static string Course(LauncherSettings s) => Vr(s) ? s.VrCourse : s.Course;
@@ -51,7 +59,7 @@ internal static class RaceLaunch
             materialRoughness: quality.MaterialRoughness, carClearCoat: quality.CarClearCoat, highDetailRoad: quality.HighDetailRoad, highDetailScenery: quality.HighDetailScenery,
             shadowRays: quality.ShadowRays, wetTireSpray: quality.WetTireSpray, volumetricLighting: quality.VolumetricLighting, lan: lan, customContent: s.CustomContent,
             enhancedPhysics: s.EnhancedPhysics, practice: practice, upscaling: DesktopUpscaling.Read(s),
-            exclusiveFullscreen: !vr && display.ExclusiveFullscreen);
+            exclusiveFullscreen: !vr && display.ExclusiveFullscreen, laps: s.QuickRace && lan == null && !practice ? GameContent.RaceLaps(s) : 0);
         if (vr) OpenXrRuntime.Configure(launch, s.VrRuntime);
         return launch;
     }
@@ -91,3 +99,4 @@ internal static class RaceLaunch
         };
     }
 }
+

@@ -23,7 +23,9 @@ internal sealed record LauncherSettings(string RomPath = "", string OutputPath =
     string DesktopQualityPreset = "Custom", RemasteredQuality? VrQuality = null, bool EnhancedPhysics = false,
     LauncherWindowSize? WindowSize = null, string VrRuntime = "", DesktopUpscaling? Upscaling = null, bool ExclusiveFullscreen = false,
     bool SkipPreviews = false, bool FlightRightStick = false, bool InvertFlightPitch = false, string Watercraft = GameContent.Skimmer,
-    EventSpeed FlightSpeed = EventSpeed.Entry, EventSpeed WatercraftSpeed = EventSpeed.Entry);
+    EventSpeed FlightSpeed = EventSpeed.Entry, EventSpeed WatercraftSpeed = EventSpeed.Entry,
+    bool FlightDogfight = false, int FlightKillLimit = GameContent.DefaultKillLimit,
+    string? ClassicDisplayProfile = null, int QuickRaceLaps = 0, DogfightDifficulty DogfightAi = DogfightDifficulty.Easy);
 
 internal sealed record RemasteredQuality(
     int RemasteredMsaa = 0, bool RayTracedShadows = false, bool RayTracedReflections = false,

@@ -37,13 +37,39 @@
             <ComboBox x:Name="VehicleChoice" AutomationProperties.Name="Vehicle"/>
             <TextBlock Text="Speed class" Style="{StaticResource Caption}"/>
             <ComboBox x:Name="SpeedChoice" AutomationProperties.Name="Speed class"/>
+            <StackPanel x:Name="RaceLapsField">
+              <TextBlock Text="Laps" Style="{StaticResource Caption}"/>
+              <ComboBox x:Name="RaceLapsChoice" AutomationProperties.Name="Laps"/>
+            </StackPanel>
             <StackPanel x:Name="FlightControls">
+              <TextBlock Text="Launch mode" Style="{StaticResource Caption}"/>
+              <ComboBox x:Name="FlightMode" AutomationProperties.Name="Flight launch mode"/>
+              <StackPanel x:Name="KillLimitField" Visibility="Collapsed">
+                <TextBlock Text="AI difficulty" Style="{StaticResource Caption}"/>
+                <ComboBox x:Name="AiDifficultyChoice" AutomationProperties.Name="AI difficulty"/>
+                <TextBlock x:Name="KillLimitLabel" Style="{StaticResource Caption}"/>
+                <Slider x:Name="KillLimit" Minimum="1" Maximum="15" TickFrequency="1" IsSnapToTickEnabled="True"
+                        AutomationProperties.Name="Kill limit"/>
+              </StackPanel>
               <TextBlock Text="Flight stick" Style="{StaticResource Caption}"/>
               <ComboBox x:Name="StickChoice" AutomationProperties.Name="Flight stick"/>
               <CheckBox x:Name="InvertPitch" Content="Invert Xbox pitch" Margin="0,9,0,0" Foreground="{DynamicResource Ink}"/>
             </StackPanel>
             <Expander Header="Controls" Margin="0,12,0,0" Foreground="{DynamicResource Ink}">
               <TextBlock x:Name="ControlGuide" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+            </Expander>
+            <Expander x:Name="LocalLeaderboard" Header="Local leaderboard" Margin="0,9,0,0" Foreground="{DynamicResource Ink}">
+              <Grid Margin="0,7,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="Fastest laps" Style="{StaticResource Caption}"/>
+                  <TextBlock x:Name="FastestLaps"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1">
+                  <TextBlock Text="Best trick laps" Style="{StaticResource Caption}"/>
+                  <TextBlock x:Name="BestTrickLaps"/>
+                </StackPanel>
+              </Grid>
             </Expander>
             <TextBlock x:Name="Blocked" Foreground="{DynamicResource Gold}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
           </StackPanel>

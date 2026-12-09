@@ -7,6 +7,8 @@ using System.Text.Json;
 
 namespace StuntRaceFX.Launcher;
 
+internal sealed record UpdateStatus(string Message, int? Percent = null);
+
 internal sealed record LauncherRelease(int Build, long Size, string Digest)
 {
     private const string Repository = "preseznik/StuntRaceFXPC";
@@ -43,7 +45,7 @@ internal sealed record LauncherRelease(int Build, long Size, string Digest)
         throw new InvalidDataException($"GitHub has no verified portable ZIP for Build {build}.");
     }
 
-    internal async Task DownloadAsync(string root, IProgress<string> progress, CancellationToken cancel)
+    internal async Task DownloadAsync(string root, IProgress<UpdateStatus> progress, CancellationToken cancel)
     {
         using var response = await Client.GetAsync(Download, HttpCompletionOption.ResponseHeadersRead, cancel);
         response.EnsureSuccessStatusCode();
@@ -51,7 +53,7 @@ internal sealed record LauncherRelease(int Build, long Size, string Digest)
         await InstallAsync(root, stream, progress, cancel);
     }
 
-    internal async Task InstallAsync(string root, Stream download, IProgress<string> progress, CancellationToken cancel)
+    internal async Task InstallAsync(string root, Stream download, IProgress<UpdateStatus> progress, CancellationToken cancel)
     {
         var updates = Directory.CreateDirectory(Path.Combine(root, LauncherUpdate.Folder)).FullName;
         using var updateLock = new FileStream(Path.Combine(updates, "install.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
@@ -73,12 +75,12 @@ internal sealed record LauncherRelease(int Build, long Size, string Digest)
                     await output.WriteAsync(buffer.AsMemory(0, count), cancel);
                     hash.AppendData(buffer, 0, count);
                     int percent = (int)(100.0 * total / Size);
-                    if (percent != previous) { progress.Report($"Downloading Build {Build} · {percent}%"); previous = percent; }
+                    if (percent != previous) { progress.Report(new($"Downloading Build {Build} · {percent}%", percent)); previous = percent; }
                 }
                 if (total != Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(Digest, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The update failed SHA-256 or size verification. Please retry.");
             }
-            progress.Report($"Unpacking Build {Build}…");
+            progress.Report(new($"Unpacking Build {Build}…"));
             var package = Path.Combine(stage, "package");
             await ZipFile.ExtractToDirectoryAsync(zip, package, cancel);
             foreach (var required in new[] { LauncherUpdate.Executable, "source/CMakeLists.txt", "source/.tools/toolchain.json" })

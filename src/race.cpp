@@ -201,13 +201,14 @@ std::vector<std::uint16_t> rank_racers(std::span<const RouteProgress> racers) {
     return ranks;
 }
 
-LapEvent update_race_completion(RaceCompletion& state, std::uint16_t laps) {
+LapEvent update_race_completion(RaceCompletion& state, std::uint16_t laps,unsigned lap_target) {
     if (state.finished || static_cast<std::uint8_t>(laps) <= state.acknowledged_laps) return LapEvent::none;
     ++state.acknowledged_laps;
-    if (state.acknowledged_laps == 1) return LapEvent::first_lap;
-    if (state.acknowledged_laps == 2) return LapEvent::second_lap;
-    state.finished = true;
-    return LapEvent::finished;
+    if (state.acknowledged_laps >= lap_target) {
+        state.finished = true;
+        return LapEvent::finished;
+    }
+    return state.acknowledged_laps == 1 ? LapEvent::first_lap : LapEvent::second_lap;
 }
 
 namespace {

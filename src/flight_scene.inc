@@ -51,11 +51,11 @@ float noise(unsigned x) {
     return float((x^(x>>16))&1023)/1023;
 }
 
-void ring(Mesh& out,Vec center,Vec axis,float radius,float thickness,Color c0,Color c1) {
+void ring(Mesh& out,Vec center,Vec axis,float radius,float thickness,Color c0,Color c1,float rotation=0) {
     constexpr unsigned sides=36;
     const auto right=unit(cross(Vec{0,1,0},axis)),up=cross(axis,right);
     const auto edge=[&](unsigned i,float r,float depth) {
-        const auto angle=tau*i/sides;
+        const auto angle=tau*i/sides+rotation;
         return center+(right*std::cos(angle)+up*std::sin(angle))*r+axis*depth;
     };
     for(unsigned i=0;i<sides;++i) {
@@ -67,6 +67,21 @@ void ring(Mesh& out,Vec center,Vec axis,float radius,float thickness,Color c0,Co
     }
 }
 
+void surge_ring(Mesh& out,const srf::flight::Gate& gate,float time) {
+    const auto side=unit(cross(Vec{0,1,0},gate.direction));
+    const Vec up{0,1,0};
+    ring(out,gate.center,gate.direction,gate.radius,7.f,rgb(0xff9a34),rgb(0xffed9b),time*1.8f);
+    for(unsigned i=0;i<4;++i) {
+        const auto angle=tau*i/4-time*2.7f;
+        const auto radial=side*std::cos(angle)+up*std::sin(angle);
+        const auto tangent=side*(-std::sin(angle))+up*std::cos(angle);
+        const auto tip=gate.center+radial*(gate.radius+10.f);
+        const auto root=tip+radial*26.f;
+        quad(out,tip,root+tangent*12.f,root+radial*11.f,root-tangent*12.f,
+             rgb(i%2?0xa9ffff:0xf9edaa),Material::flat,SurfaceFinish::illuminated_sign);
+    }
+}
+
 void box(Mesh& out,Vec lo,Vec hi,Color side,Color roof,Material material=Material::flat) {
     const Vec a{lo.x,hi.y,lo.z},b{hi.x,hi.y,lo.z},c{hi.x,hi.y,hi.z},d{lo.x,hi.y,hi.z};
     quad(out,a,b,c,d,roof,material);
@@ -74,6 +89,50 @@ void box(Mesh& out,Vec lo,Vec hi,Color side,Color roof,Material material=Materia
     quad(out,b,c,{hi.x,lo.y,hi.z},{hi.x,lo.y,lo.z},tint(side,.74f),material);
     quad(out,c,d,{lo.x,lo.y,hi.z},{hi.x,lo.y,hi.z},tint(side,.91f),material);
     quad(out,d,a,lo,{lo.x,lo.y,hi.z},tint(side,.81f),material);
+}
+
+void race_banner(Mesh& out,Vec center,Vec axis,float width,race_banner_art::Theme theme) {
+    const auto pixels=race_banner_art::height(theme);
+    const auto height=width*pixels/race_banner_art::width;
+    const auto right=unit(cross(Vec{0,1,0},axis));
+    for(float face:{-1.f,1.f}) {
+        const auto vertex=[&](float x,float y,float u,float v) {
+            const auto p=(center-right*(x*face)+Vec{0,y,0}+axis*(face*height*.012f))*scale;
+            GpuVertex result{p.x,p.y,p.z,1,1,1,u,v,1};
+            result.finish=SurfaceFinish::illuminated_sign;
+            return result;
+        };
+        for(unsigned tile=0;tile<2;++tile) {
+            const auto left=(float(tile)-1)*width*.5f,right_edge=left+width*.5f;
+            constexpr auto texel=1.f/race_banner_art::tile_width;
+            const auto top=(tile*pixels+.5f)*texel,bottom=((tile+1)*pixels-.5f)*texel;
+            const std::array corners{
+                vertex(left,-height*.5f,.5f*texel,bottom),vertex(right_edge,-height*.5f,1-.5f*texel,bottom),
+                vertex(right_edge,height*.5f,1-.5f*texel,top),vertex(left,height*.5f,.5f*texel,top)
+            };
+            for(unsigned index:{0,1,2,0,2,3})out.push_back(corners[index]);
+        }
+    }
+}
+
+void air_start_finish(Mesh& out,const srf::flight::Gate& gate,float time,bool active) {
+    const auto side=unit(cross(Vec{0,1,0},gate.direction));
+    const Vec up{0,1,0};
+    const auto span=gate.radius+24.f;
+    const auto top=gate.radius+40.f;
+    ring(out,gate.center,gate.direction,gate.radius,7.f,rgb(active?0xffbc47:0xf2e5a6),rgb(0x38a9bb));
+    race_banner(out,gate.center+up*top,gate.direction,2*span,race_banner_art::Theme::caldera);
+    for(float sign:{-1.f,1.f}) {
+        const auto pod=gate.center+side*(sign*span)-up*20;
+        const auto cap=pod+up*(top+43.f);
+        const auto spread=side*1.7f,depth=gate.direction*1.7f;
+        quad(out,pod-spread,pod+spread,cap+spread,cap-spread,rgb(0xbdd9d7),Material::metal);
+        quad(out,pod-depth,pod+depth,cap+depth,cap-depth,rgb(0x587a83),Material::metal);
+        stone(out,pod,{12,16,12},rgb(0x357486));
+        stone(out,pod-up*7,{9,6,9},rgb(active?0xffb94f:0x9de5d8));
+        const auto tail=cap+side*(sign*27.f)+gate.direction*(5.f*std::sin(time*4.f+sign));
+        quad(out,cap,tail,tail-up*10,cap-up*15,rgb(0xe4664f),Material::flat,SurfaceFinish::illuminated_sign);
+    }
 }
 
 void village(Mesh& out,const Course& course) {
@@ -368,7 +427,7 @@ Mesh island(const Course& course) {
 
 void jet(Mesh& out,const srf::flight::Craft& craft,unsigned livery=0) {
     const auto nose=srf::flight::forward(craft.yaw,craft.pitch);
-    const auto lateral=unit(cross(Vec{0,1,0},nose));
+    const Vec lateral{std::cos(craft.yaw),0,-std::sin(craft.yaw)};
     const auto vertical=cross(nose,lateral);
     const auto right=lateral*std::cos(craft.bank)+vertical*std::sin(craft.bank);
     const auto up=cross(nose,right);
@@ -397,7 +456,7 @@ void jet(Mesh& out,const srf::flight::Craft& craft,unsigned livery=0) {
     }
 }
 
-void boost_pickup(Mesh& out,Vec center,float time) {
+void boost_pickup(Mesh& out,Vec center,float time,bool shield=false) {
     const auto angle=time*2.7f;
     const Vec right{std::cos(angle),0,std::sin(angle)};
     const Vec across{-right.z,0,right.x};
@@ -405,13 +464,114 @@ void boost_pickup(Mesh& out,Vec center,float time) {
     const auto top=center+Vec{0,16,0},bottom=center-Vec{0,16,0};
     for(unsigned i=0;i<4;++i) {
         const auto a=center+sides[i],b=center+sides[(i+1)%4];
-        triangle(out,top,a,b,rgb(i%2?0xf8a1fa:0xfedafa),Material::flat,SurfaceFinish::illuminated_sign);
-        triangle(out,bottom,b,a,rgb(i%2?0xb645d7:0xf358e8),Material::flat,SurfaceFinish::illuminated_sign);
+        const auto high=shield?rgb(i%2?0x91f5ff:0xdefeff):rgb(i%2?0xf8a1fa:0xfedafa);
+        const auto low=shield?rgb(i%2?0x1675cb:0x49b8f5):rgb(i%2?0xb645d7:0xf358e8);
+        triangle(out,top,a,b,high,Material::flat,SurfaceFinish::illuminated_sign);
+        triangle(out,bottom,b,a,low,Material::flat,SurfaceFinish::illuminated_sign);
     }
     for(const auto side:{right,across}) {
         const auto a=center-side*21,b=center+side*21;
         const auto up=Vec{0,23,0};
-        quad(out,a+up,center+up*.7f,b+up,center+up*.91f,rgb(0xff9bf1),Material::flat,SurfaceFinish::illuminated_sign);
+        quad(out,a+up,center+up*.7f,b+up,center+up*.91f,rgb(shield?0xa2efff:0xff9bf1),Material::flat,SurfaceFinish::illuminated_sign);
+    }
+}
+
+void pickup_trail(Mesh& out,Vec pickup,Vec craft,float time) {
+    const auto along=craft-pickup;
+    const auto side=unit(cross(Vec{0,1,0},along));
+    for(unsigned i=0;i<5;++i) {
+        const auto t=std::fmod(time*3.1f+i*.19f,1.f);
+        const auto center=pickup+along*t;
+        const auto radius=3.4f*(1.f-t);
+        triangle(out,center-side*radius,center+side*radius,center+along*.065f,rgb(0xffb7f4),
+            Material::flat,SurfaceFinish::illuminated_sign);
+    }
+}
+
+void jet_water_effects(Mesh& out,const srf::flight::Run& pilot) {
+    const auto newest=std::ranges::max_element(pilot.wake(),{},&srf::flight::WaterWake::tick);
+    if(newest->tick && pilot.scene_ticks()-newest->tick<10 && !pilot.down_ticks()) {
+        const auto fore=cross(newest->side,Vec{0,1,0});
+        for(float sign:{-1.f,1.f}) {
+            const auto across=newest->side*sign;
+            const auto pressure=newest->position+Vec{0,.23f,0};
+            const auto front=pressure+fore*13.f+across*3.f;
+            const auto rear=pressure-fore*27.f+across*13.f;
+            const auto paint=tint(rgb(0xecffff),.61f+.39f*newest->strength);
+            quad(out,front-across*.6f,front+across*.9f,rear+across*3.5f,rear-across*3.5f,
+                paint,Material::flat,SurfaceFinish::illuminated_sign);
+        }
+    }
+    for(const auto& mark:pilot.wake()) {
+        if(!mark.tick)continue;
+        const auto age=float(pilot.scene_ticks()-mark.tick)/srf::flight::Run::rate;
+        if(age>1.f)continue;
+        const auto fore=cross(mark.side,Vec{0,1,0});
+        for(float sign:{-1.f,1.f}) {
+            const auto across=mark.side*sign;
+            const auto width=2.2f+7.f*age;
+            const auto foot=mark.position+across*(4.f+age*18.f);
+            const auto paint=tint(rgb(0xe4ffff),.61f+.37f*mark.strength*(1.f-age));
+            quad(out,foot-across*width,foot+across*width,foot+across*(width+5.f)-fore*12.f,
+                foot-across*(width-1.6f)-fore*12.f,paint,Material::flat,SurfaceFinish::illuminated_sign);
+        }
+    }
+    if(const auto& splash=pilot.water_impact()) {
+        const auto age=float(pilot.scene_ticks()-splash->tick)/srf::flight::Run::rate;
+        if(age>1.f)return;
+        for(unsigned i=0;i<24;++i) {
+            const auto angle=tau*i/24;
+            const Vec ray{std::cos(angle),0,std::sin(angle)},side{-ray.z,0,ray.x};
+            const auto reach=7.f+(32.f+23.f*noise(i+9))*age;
+            const auto base=splash->position+ray*reach+Vec{0,.48f,0};
+            const auto height=(11.f+22.f*noise(i+90))*4.f*age*(1-age)*(1-age);
+            const auto paint=tint(rgb(i%3?0xbcecff:0xe9ffff),1.f-age*.62f);
+            triangle(out,base-side*(2.5f+age*2),base+side*(2.5f+age*2),
+                base+ray*5.f+Vec{0,height,0},paint,Material::flat,SurfaceFinish::illuminated_sign);
+        }
+    }
+}
+
+void ground_crash(Mesh& out,const srf::flight::Run& pilot) {
+    const auto& impact=pilot.ground_impact();
+    if(!impact)return;
+    const auto age=float(pilot.scene_ticks()-impact->tick)/srf::flight::Run::rate;
+    const auto center=impact->position;
+    for(unsigned i=0;i<7;++i) {
+        const auto rise=age*(11.f+33.f*noise(i+430))+i*3.f;
+        const auto drift=Vec{(noise(i+19)-.5f)*22.f,(noise(i+72)-.5f)*5.f,(noise(i+99)-.5f)*18.f};
+        const auto size=(4.f+8.f*noise(i+3))*(.8f+1.6f*age);
+        const auto color=i%2?rgb(0x47434a):rgb(0x302b34);
+        stone(out,center+drift+Vec{age*12.f,rise,age*9.f},{size,size*.93f,size},tint(color,1.f-age*.25f));
+    }
+    for(unsigned i=0;i<15;++i) {
+        const auto angle=tau*i/15.f;
+        const Vec ray{std::cos(angle),0,std::sin(angle)},side{-ray.z,0,ray.x};
+        const auto flicker=.8f+.2f*std::sin(age*45.f+i*2.7f);
+        const auto base=center+ray*(3.f+18.f*noise(i+14))+Vec{0,1.f,0};
+        const auto height=(27.f-17.f*age)*(1.f-.52f*noise(i+3))*flicker;
+        triangle(out,base-side*5.f,base+side*5.f,base+ray*7.f+Vec{0,height,0},
+            rgb(i%3?0xff751d:0xffe6a2),Material::flat,SurfaceFinish::illuminated_sign);
+        if(age<.4f) {
+            const auto spark=center+ray*(8.f+age*113.f)+Vec{0,age*(53.f+noise(i)*91.f),0};
+            triangle(out,spark-side*1.1f,spark+side*1.1f,spark+ray*7.f+Vec{0,2,0},
+                rgb(0xffcc79),Material::flat,SurfaceFinish::illuminated_sign);
+        }
+    }
+}
+
+void knockout_burst(Mesh& out,const srf::flight::Run& pilot) {
+    const auto age=1.f-float(pilot.down_ticks())/srf::flight::Run::respawn_delay;
+    if(age>.48f)return;
+    const auto center=pilot.craft().position;
+    for(unsigned i=0;i<14;++i) {
+        const auto angle=tau*i/14.f;
+        const Vec side{std::cos(angle),0,std::sin(angle)};
+        const Vec rise=side+Vec{0,2.f*noise(i+71)-1.f,0};
+        const auto point=center+rise*(10.f+age*61.f);
+        const auto color=tint(rgb(i%3==0?0xfff0ac:0xf37c39),1.f-age);
+        triangle(out,point-side*2.7f,point+side*2.7f,point+rise*12.f+Vec{0,4,0},
+            color,Material::flat,SurfaceFinish::illuminated_sign);
     }
 }
 

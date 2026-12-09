@@ -16,11 +16,12 @@
 namespace srf {
 namespace {
 struct Bindings {
-    static constexpr std::size_t camera=9,flight_fire=10,watercraft_trim=3;
-    std::array<SDL_GamepadButton,11> buttons{SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+    static constexpr std::size_t camera=9,flight_fire=10,flight_maneuver=11,event_left=12,event_right=13,watercraft_trim=3;
+    std::array<SDL_GamepadButton,14> buttons{SDL_GAMEPAD_BUTTON_DPAD_LEFT,
         SDL_GAMEPAD_BUTTON_DPAD_RIGHT,SDL_GAMEPAD_BUTTON_SOUTH,SDL_GAMEPAD_BUTTON_EAST,
         SDL_GAMEPAD_BUTTON_WEST,SDL_GAMEPAD_BUTTON_START,SDL_GAMEPAD_BUTTON_BACK,SDL_GAMEPAD_BUTTON_RIGHT_STICK,
-        SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,SDL_GAMEPAD_BUTTON_NORTH,SDL_GAMEPAD_BUTTON_INVALID};
+        SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,SDL_GAMEPAD_BUTTON_NORTH,SDL_GAMEPAD_BUTTON_INVALID,SDL_GAMEPAD_BUTTON_NORTH,
+        SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER};
     std::array<SDL_GamepadAxis,4> axes{SDL_GAMEPAD_AXIS_LEFTX,
         SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,SDL_GAMEPAD_AXIS_LEFTY};
     SDL_GamepadAxis fire_axis=SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
@@ -37,14 +38,15 @@ Bindings read_bindings(const std::filesystem::path& path) {
     if(path.empty() || !std::filesystem::exists(path))return result;
     std::ifstream input(path);
     if(!input)throw std::runtime_error("Cannot read controller settings");
-    const std::array<std::string,11> names{"steer_left","steer_right","accelerate","brake","boost","pause","restart","recenter","drift","camera_cycle","flight_fire"};
+    const std::array<std::string,14> names{"steer_left","steer_right","accelerate","brake","boost","pause","restart","recenter","drift","camera_cycle","flight_fire","flight_maneuver","event_left","event_right"};
     const std::array<std::string,4> axis_names{"steering_axis","accelerate_axis","brake_axis","watercraft_pitch_axis"};
     std::map<std::string,bool> seen;
     std::string line;
     while(std::getline(input,line)) {
         line=trim(line);
         if(line.starts_with("# drift=") || line.starts_with("# handbrake=") || line.starts_with("# camera_cycle=") ||
-           line.starts_with("# flight_fire=") || line.starts_with("# watercraft_pitch_axis="))line.erase(0,2);
+           line.starts_with("# flight_fire=") || line.starts_with("# flight_maneuver=") ||
+           line.starts_with("# watercraft_pitch_axis=") || line.starts_with("# event_left=") || line.starts_with("# event_right="))line.erase(0,2);
         if(line.empty() || line[0]=='#' || line[0]==';')continue;
         const auto split=line.find('=');
         if(split==std::string::npos)throw std::runtime_error("Invalid controller settings line");
@@ -90,6 +92,16 @@ Bindings read_bindings(const std::filesystem::path& path) {
     const auto driving_buttons=std::span(result.buttons).first(Bindings::flight_fire);
     if(!seen.contains("camera_cycle") && std::ranges::count(driving_buttons,SDL_GAMEPAD_BUTTON_NORTH)>1)
         result.buttons[Bindings::camera]=SDL_GAMEPAD_BUTTON_INVALID;
+    if(!seen.contains("flight_maneuver")) {
+        const auto in_use=[&](SDL_GamepadButton button) {
+            const auto flight_buttons=std::span(result.buttons).first(7);
+            return std::ranges::find(flight_buttons,button)!=flight_buttons.end() ||
+                result.buttons[Bindings::flight_fire]==button;
+        };
+        if(in_use(SDL_GAMEPAD_BUTTON_NORTH))
+            result.buttons[Bindings::flight_maneuver]=in_use(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)?
+                SDL_GAMEPAD_BUTTON_INVALID:SDL_GAMEPAD_BUTTON_LEFT_SHOULDER;
+    }
     return result;
 }
 }
@@ -167,6 +179,12 @@ struct Gamepad::Impl {
         const bool drift=button(8),camera=button(Bindings::camera);
         const bool fire=flight_stick && weapons && (button(Bindings::flight_fire) || (bindings.fire_axis!=SDL_GAMEPAD_AXIS_INVALID &&
             SDL_GetGamepadAxis(pad,bindings.fire_axis)>=bindings.trigger_threshold));
+        const bool maneuver=flight_stick && weapons && button(Bindings::flight_maneuver);
+        const auto side_button=[&](std::size_t binding) {
+            return flight_stick && button(binding) &&
+                (!maneuver || bindings.buttons[binding]!=bindings.buttons[Bindings::flight_maneuver]);
+        };
+        const bool action_left=side_button(Bindings::event_left),action_right=side_button(Bindings::event_right);
         const auto stick=[&](SDL_GamepadAxis id) {
             if(id==SDL_GAMEPAD_AXIS_INVALID)return 0.f;
             const int raw=std::clamp(int(SDL_GetGamepadAxis(pad,id)),-32767,32767);
@@ -177,7 +195,7 @@ struct Gamepad::Impl {
         const auto flight_y=flight_stick?stick(!weapons?bindings.axes[Bindings::watercraft_trim]:
             flight_stick==1?SDL_GAMEPAD_AXIS_LEFTY:SDL_GAMEPAD_AXIS_RIGHTY):0.f;
         const bool steering_active=flight_stick?(flight_x!=0 || flight_y!=0 || (!weapons && (left || right))):(left || right);
-        const bool neutral=!(steering_active || throttle || brake || boost || pause || restart || recenter || drift || camera || fire);
+        const bool neutral=!(steering_active || throttle || brake || boost || pause || restart || recenter || drift || camera || fire || maneuver || action_left || action_right);
         if(!focused) {armed=false;previous_pause=previous_restart=previous_recenter=previous_camera=false;return result;}
         // Attach/focus changes must not turn held Start/Back into actions or
         // resume with a stale throttle. Require one neutral observation first.
@@ -185,6 +203,8 @@ struct Gamepad::Impl {
         if(flight_stick) {
             result.look_x=flight_x;result.look_y=flight_y;
             result.flight_fire=fire;
+            result.flight_maneuver=maneuver;
+            result.side_action=int(action_right)-int(action_left);
         }else if(camera_look) {
             auto look=[&](SDL_GamepadAxis id) {
                 const auto driving_axes=std::span(bindings.axes).first(Bindings::watercraft_trim);

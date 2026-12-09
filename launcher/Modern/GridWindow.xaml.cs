@@ -65,19 +65,28 @@ internal partial class GridWindow : Window
         Seats.ItemsSource = new[] { 2, 3, 4 }; Seats.SelectedItem = 4;
         LanStyle.ItemsSource = styles; LanStyle.SelectedIndex = 0;
         ModeChoice.ItemsSource = new[] { "Full game", "Quick Race" }; DisplayChoice.ItemsSource = new[] { "Desktop", "VR" };
+        SetupLaps.ItemsSource = Enumerable.Range(1, GameContent.MaxRaceLaps).ToArray();
+        SetupDifficulty.ItemsSource = Enum.GetValues<DogfightDifficulty>();
+        SetupKills.ItemsSource = Enumerable.Range(1, GameContent.MaxKillLimit).ToArray();
         StyleChoice.ItemsSource = styles; WeatherChoice.ItemsSource = new[] { "Clear", "Partly cloudy", "Overcast", "Fog", "Rain" };
         HourChoice.ItemsSource = Enumerable.Range(0, 24).Select(h => $"{h:00}:00").ToArray();
         ModeChoice.SelectionChanged += (_, _) => EditSetup(() => settings = settings with
         {
-            QuickRace = ModeChoice.SelectedIndex == 1,
+            QuickRace = ModeChoice.SelectedIndex > 0,
+            FlightDogfight = ModeChoice.SelectedIndex == 2,
             NormalVr = RaceLaunch.Vr(settings) && ModeChoice.SelectedIndex == 0,
-            EasyRideVr = RaceLaunch.Vr(settings) && ModeChoice.SelectedIndex == 1
+            EasyRideVr = RaceLaunch.Vr(settings) && ModeChoice.SelectedIndex > 0
         });
+        SetupLaps.SelectionChanged += (_, _) => { if (!syncing && SetupLaps.SelectedItem is int laps) settings = settings with { QuickRaceLaps = laps }; };
+        SetupDifficulty.SelectionChanged += (_, _) => { if (!syncing && SetupDifficulty.SelectedItem is DogfightDifficulty choice) settings = settings with { DogfightAi = choice }; };
+        SetupKills.SelectionChanged += (_, _) => { if (!syncing && SetupKills.SelectedItem is int kills) settings = settings with { FlightKillLimit = kills }; };
         DisplayChoice.SelectionChanged += (_, _) => EditSetup(() => settings = settings with { NormalVr = DisplayChoice.SelectedIndex == 1 && !settings.QuickRace, EasyRideVr = DisplayChoice.SelectedIndex == 1 && settings.QuickRace });
         StyleChoice.SelectionChanged += (_, _) => EditSetup(() =>
         {
             var id = ((RaceStyle)StyleChoice.SelectedIndex).ToString();
-            settings = RaceLaunch.Vr(settings) ? settings with { VrStyle = id } : settings.QuickRace ? settings with { QuickRaceStyle = id } : settings with { NormalStyle = id };
+            settings = RaceLaunch.Vr(settings) ? settings with { VrStyle = id } :
+                settings.QuickRace ? settings with { QuickRaceStyle = id, ClassicDisplayProfile = null } :
+                settings with { NormalStyle = id, ClassicDisplayProfile = null };
         });
         CarChoice.SelectionChanged += (_, _) => EditSetup(() =>
         {
@@ -188,7 +197,19 @@ internal partial class GridWindow : Window
         {
             var car = RaceLaunch.Car(settings); var style = RaceLaunch.Style(settings); bool vr = RaceLaunch.Vr(settings);
             DeskFull.IsChecked = !settings.QuickRace; DeskQuick.IsChecked = settings.QuickRace;
-            ModeChoice.SelectedIndex = settings.QuickRace ? 1 : 0; DisplayChoice.SelectedIndex = vr ? 1 : 0;
+            bool caldera = !vr && settings.Course == GameContent.FlightTrack && settings.CustomContent;
+            bool dogfight = settings.QuickRace && caldera && settings.FlightDogfight;
+            if (ModeChoice.Items.Count != (caldera ? 3 : 2))
+                ModeChoice.ItemsSource = caldera ? new[] { "Full game", "Quick Race", "Dogfight" } : new[] { "Full game", "Quick Race" };
+            ModeChoice.SelectedIndex = dogfight ? 2 : settings.QuickRace ? 1 : 0;
+            DisplayChoice.SelectedIndex = vr ? 1 : 0;
+            SetupLapsField.Visibility = Show(settings.QuickRace && !dogfight);
+            SetupLaps.IsEnabled = installed.Record?.QuickRaceLapSetup == true;
+            SetupLaps.ToolTip = SetupLaps.IsEnabled ? null : "Rebuild from Game files to change the lap count.";
+            SetupDogfightField.Visibility = Show(dogfight);
+            SetupLaps.SelectedItem = GameContent.RaceLaps(settings);
+            SetupDifficulty.SelectedItem = GameContent.AiDifficulty(settings.DogfightAi);
+            SetupKills.SelectedItem = GameContent.KillLimit(settings.FlightKillLimit);
             var cars = Cars(settings.CustomContent, settings.QuickRace && !vr ? settings.Course : null);
             if (!CarChoice.Items.Cast<Vehicle>().SequenceEqual(cars)) SetContentChoices(CarChoice, cars);
             CarChoice.SelectedValuePath = nameof(Vehicle.Id); CarChoice.SelectedValue = car;
@@ -214,12 +235,12 @@ internal partial class GridWindow : Window
             Tiles.Visibility = Show(!DeskHome && settings.QuickRace);
             DeskPreview.Visibility = Show(DeskHome);
             FullHint.Visibility = Show(!DeskHome && !settings.QuickRace);
-            ModeTitle.Text = settings.QuickRace ? "QUICK RACE" : "FULL GAME";
+            ModeTitle.Text = dogfight ? "DOGFIGHT" : settings.QuickRace ? "QUICK RACE" : "FULL GAME";
             RaceName.Text = settings.QuickRace ? $"{GameContent.Course(RaceLaunch.Course(settings)).Name}  ·  {GameContent.DisplayCar(car)}".ToUpperInvariant() : "START AT THE TITLE SCREEN";
             DisplaySummary.Text = $"{(vr ? "VR" : "Desktop")}  ·  {styles[(int)style]}".ToUpperInvariant();
             CatalogTitle.Text = DeskHome ? "Race Desk" : settings.QuickRace ? "Course Atlas" : "Full game";
             SetupTitle.Text = DeskHome ? "Race setup" : settings.QuickRace ? GameContent.Course(RaceLaunch.Course(settings)).Name : "Launch setup";
-            Start.Content = settings.QuickRace ? "START RACE" : "START GAME";
+            Start.Content = dogfight ? "START DOGFIGHT" : settings.QuickRace ? "START RACE" : "START GAME";
             var reason = installed.BlockReason(settings);
             Start.IsEnabled = reason == null && !starting && build == null;
             HeroWatercraft.Visibility = InlineWatercraft.Visibility = HeroFlight.Visibility = InlineFlight.Visibility =
@@ -410,7 +431,8 @@ internal partial class GridWindow : Window
             settings = dialog.Choice;
             RefreshSetup();
             Save();
-            using var game = course == GameContent.FlightTrack ? FlightLaunch.Start(settings) : BuildPipeline.Start(WatercraftLaunch.Prepare(settings));
+            var eventSettings = settings with { QuickRace = true, Course = course, NormalVr = false, EasyRideVr = false };
+            using var game = course == GameContent.FlightTrack ? FlightLaunch.Start(eventSettings) : BuildPipeline.Start(WatercraftLaunch.Prepare(eventSettings));
             Say($"{GameContent.Course(course).Name} launched.");
         }
         catch (Exception error) { Say(error.Message); }

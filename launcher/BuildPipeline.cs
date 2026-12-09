@@ -73,11 +73,12 @@ internal sealed record BuildRecord(string Directory, string RomManifest, string 
     public int FlightRevision { get; init; }
     public bool WatercraftReady { get; init; }
     public int WatercraftRevision { get; init; }
+    public bool QuickRaceLapSetup { get; init; }
 }
 
 internal sealed record BuildProgress(string Step, int? Percent = null);
 
-internal sealed class BuildPipeline(string source, Action<string> report)
+internal sealed partial class BuildPipeline(string source, Action<string> report)
 {
     internal static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     // Bump when launcher-side extraction or build steps change the installed game.
@@ -130,7 +131,7 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             FileAccess.ReadWrite, FileShare.None);
         var toolchain = Toolchain.Load(source);
         LogToolchain(toolchain);
-        var id = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8];
+        var id = NewBuildId();
         var stage = Path.Combine(output, "builds", id);
         Directory.CreateDirectory(stage);
         using var log = new StreamWriter(Path.Combine(stage, "build.log"), false, Encoding.UTF8) { AutoFlush = true };
@@ -169,18 +170,17 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             }
             DesktopUpscaling.StageRuntimes(Path.Combine(source, ".tools", "upscalers"), native);
             var executable = Path.Combine(native, "srf_preview.exe");
-            var replays = Path.Combine(buildSource, "replays");
-            if (!Directory.Exists(replays)) replays = Path.Combine(buildSource, "tests", "fixtures");
+            var replays = ReplayDirectory(buildSource);
 
-            var previewCourses = skipPreviews ? Array.Empty<GameCourse>() : GameContent.Courses.Concat(GameContent.CustomCourses).ToArray();
             if (skipPreviews) Log("Skipping course previews. Game and race validation still run.");
             var customReplays = new[] {
                 (GameContent.CustomCourse, GameContent.CustomCar, "ember_mesa_kestrel_inputs.csv"),
                 (GameContent.CityCourse, GameContent.CargoCar, "kasumi_loop_cargo_inputs.csv"),
                 (GameContent.LunarCourse, "4wd", "lunar_outpost_4wd_inputs.csv")
             };
-            const int launchAndInstall = 3;
-            var total = GameContent.Courses.Length + previewCourses.Length + customReplays.Length + launchAndInstall + 1;
+            const int launchAndInstall = 4;
+            var validationSteps = GameContent.Courses.Length + customReplays.Length + launchAndInstall;
+            var total = validationSteps + (skipPreviews ? 0 : PreviewSteps);
             var completed = 0;
             void ShowStep(string step) => progress?.Report(new(step, 100 * completed / total));
             foreach (var course in GameContent.Courses)
@@ -191,23 +191,6 @@ internal sealed class BuildPipeline(string source, Action<string> report)
                 await RunAsync(executable, ["--assets", Path.Combine(assets, "models.srfmesh"), "--world", world, "--course", course.Id,
                     "--validate-assets"], native, Log, cancel, toolchain);
                 var replay = Path.Combine(replays, course.Id.Replace('-', '_') + "_clean_inputs.csv");
-                if (!skipPreviews)
-                {
-                    ShowStep($"Rendering {course.Name} previews…");
-                    foreach (var car in new[] { "4wd", "coupe", "f-type" })
-                        await RunAsync(executable, ["--world", world, "--race", "--rom", Path.GetFullPath(rom),
-                            "--course", course.Id, "--car", car, "--steps", "50", "--width", "960", "--height", "540",
-                            "--restart-check", "--screenshot-no-hud", "--screenshot", Path.Combine(stage, $"preview-{course.Id}-{car}.png")], native, Log, cancel, toolchain);
-                    foreach (var styledCar in new[] { "4wd", "coupe", "f-type" })
-                    {
-                        var styleReplay = styledCar == "4wd" ? replay : Path.Combine(replays,
-                            $"{course.Id.Replace('-', '_')}_{styledCar.Replace('-', '_')}_inputs.csv");
-                        foreach (var style in new[] { RaceStyle.N64, RaceStyle.Remastered })
-                            await RunAsync(executable, ["--world", world, "--course", course.Id, "--car", styledCar, "--race", style == RaceStyle.N64 ? "--n64" : "--remastered", "--rom", Path.GetFullPath(rom),
-                            "--replay-input", styleReplay, "--steps", course.Id switch { "aqua-tunnel" => "380", "sunset-valley" => "1391", "night-owl" => "388", "kings-forest" => "1853", "sea-breeze" => "505", "white-land" => "1994", "night-cruise" => "1609", "lake-side" => "458", "big-ravine" => "605", "sky-ramp" => "1165", "harbor-city" => "2200", _ => "245" }, "--width", "960", "--height", "540", "--screenshot-no-hud",
-                            "--screenshot", Path.Combine(stage, GameContent.StylePreview(course.Id, styledCar, style, GameContent.CurrentVersion))], native, Log, cancel, toolchain);
-                    }
-                }
                 ShowStep($"Validating {course.Name} race…");
                 var result = await RunAsync(executable, ["--world", world, "--race", "--rom", Path.GetFullPath(rom),
                     "--course", course.Id, "--car", "4wd", "--replay-input", replay, "--restart-check",
@@ -221,25 +204,6 @@ internal sealed class BuildPipeline(string source, Action<string> report)
                 "--course", GameContent.DefaultCourse, "--screenshot", Path.Combine(stage, "native-smoke.png")], native, Log, cancel, toolchain);
             cancel.ThrowIfCancellationRequested();
             ++completed;
-            // Authored content shares the base art pack. Generate its own previews
-            // without assigning it a stock course replay or a championship slot.
-            foreach (var course in previewCourses)
-            {
-                ShowStep($"Rendering {course.Name} custom previews…");
-                var world = Path.Combine(GameContent.AssetDirectory(stage, course.Id), "world.srfworld");
-                string[] models = GameContent.IsCustomCourse(course.Id) ? ["coupe", "4wd", "f-type", ..GameContent.CustomCars] : GameContent.CustomCars;
-                foreach (var model in models)
-                    foreach (var style in new[] { RaceStyle.Original, RaceStyle.N64, RaceStyle.Remastered })
-                    {
-                        List<string> args = ["--world", world, "--race", "--custom-content", "--rom", Path.GetFullPath(rom),
-                            "--course", course.Id, "--car", model, "--steps", "60", "--width", "960", "--height", "540", "--screenshot-no-hud"];
-                        if (style != RaceStyle.Original) args.Add(style == RaceStyle.N64 ? "--n64" : "--remastered");
-                        var image = style == RaceStyle.Original ? $"preview-{course.Id}-{model}.png" : GameContent.StylePreview(course.Id, model, style, GameContent.CurrentVersion);
-                        args.AddRange(["--screenshot", Path.Combine(stage, image)]);
-                        await RunAsync(executable, args, native, Log, cancel, toolchain);
-                    }
-                ++completed;
-            }
             foreach (var (course, car, fixture) in customReplays)
             {
                 ShowStep($"Validating {course.Name} race…");
@@ -252,35 +216,38 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             }
             ShowStep("Validating Caldera Run…");
             var flight = await RunAsync(executable, ["--flight", "caldera-run", "--validate-assets"], native, Log, cancel, toolchain);
-            if (!flight.Contains("\"flight_ready\":true", StringComparison.Ordinal))
-                throw new InvalidDataException("Caldera Run did not complete its validation lap.");
+            if (!flight.Contains($"\"flight_ready\":true,\"rings\":{GameContent.CalderaRunRingCount}", StringComparison.Ordinal) ||
+                !flight.Contains("\"laps\":2", StringComparison.Ordinal))
+                throw new InvalidDataException("Caldera Run did not complete its validation laps.");
             var flightGrid = await RunAsync(executable, ["--flight", "caldera-run", "--flight-drivers", "4", "--validate-assets"], native, Log, cancel, toolchain);
-            if (!flightGrid.Contains("\"flight_grid\":4", StringComparison.Ordinal))
+            if (!flightGrid.Contains($"\"flight_grid\":4,\"rings\":{GameContent.CalderaRunRingCount}", StringComparison.Ordinal))
                 throw new InvalidDataException("Caldera Run's four pilots did not finish their validation race.");
-            if (!skipPreviews)
-                foreach (var style in new[] { RaceStyle.Original, RaceStyle.N64, RaceStyle.Remastered })
-                    await RunAsync(executable, ["--flight", "caldera-run", .. GameContent.FlightStyleArguments(style, true),
-                        "--width", "960", "--height", "540", "--screenshot", Path.Combine(stage, GameContent.FlightPreviewName(style))],
-                        native, Log, cancel, toolchain);
+            var killLimit = GameContent.DefaultKillLimit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var dogfight = await RunAsync(executable, ["--flight", GameContent.FlightTrack, "--dogfight", killLimit, "--validate-assets"], native, Log, cancel, toolchain);
+            if (!dogfight.Contains($"\"dogfight_ready\":true,\"kills\":{killLimit},\"pilots\":4", StringComparison.Ordinal))
+                throw new InvalidDataException("Caldera Dogfight did not reach its validation kill limit.");
             ++completed;
             ShowStep("Validating Coral Wake…");
             var watercraft = await RunAsync(executable, ["--watercraft", GameContent.WatercraftEvent,
                 "--watercraft-models", "skimmer,switchback,skimmer,switchback", "--validate-assets"], native, Log, cancel, toolchain);
-            if (!watercraft.Contains("\"watercraft_ready\":true,\"gates\":16,\"riders\":4", StringComparison.Ordinal))
+            if (!watercraft.Contains($"\"watercraft_ready\":true,\"gates\":{GameContent.CoralWakeGateCount},\"riders\":4,\"laps\":{GameContent.CoralWakeRaceLaps}", StringComparison.Ordinal))
                 throw new InvalidDataException("Coral Wake's four riders did not complete the validation race.");
-            if (!skipPreviews)
-                foreach (var model in GameContent.WatercraftModels)
-                    foreach (var style in new[] { RaceStyle.Original, RaceStyle.N64, RaceStyle.Remastered })
-                        await RunAsync(executable, ["--watercraft", GameContent.WatercraftEvent, "--watercraft-models", model, .. GameContent.FlightStyleArguments(style, true),
-                            "--width", "960", "--height", "540", "--screenshot", Path.Combine(stage, GameContent.WatercraftPreviewName(style, model))],
-                            native, Log, cancel, toolchain);
             ++completed;
+            if (!skipPreviews)
+            {
+                var previous = PreviousPreviewStage(output, verified.RootElement, Log);
+                await RenderCoursePreviewsAsync(stage, stage, Path.GetFullPath(rom), replays, previous,
+                    args => RunAsync(executable, args, native, Log, cancel, toolchain),
+                    (step, index) => progress?.Report(new(step, 100 * (completed + index) / total)), Log, cancel);
+                completed += PreviewSteps;
+            }
             ShowStep("Installing the new build…");
             var record = new BuildRecord(id, verified.RootElement.GetRawText(), SourceDigest(buildSource),
                 toolchain.Name, toolchain.DevelopmentOnly, DateTimeOffset.UtcNow)
                 { RomPath = Path.GetFullPath(rom), ContentVersion = GameContent.CurrentVersion, RecipeVersion = CurrentRecipeVersion,
                     PreviewsSkipped = skipPreviews, FlightReady = true, FlightVisualStyles = true, FlightRaces = true,
-                    FlightRevision = GameContent.FlightRulesRevision, WatercraftReady = true, WatercraftRevision = GameContent.WatercraftRulesRevision };
+                    FlightRevision = GameContent.FlightRulesRevision, WatercraftReady = true, WatercraftRevision = GameContent.WatercraftRulesRevision,
+                    QuickRaceLapSetup = true };
             AtomicWrite(Path.Combine(stage, "build-record.json"), JsonSerializer.Serialize(record, JsonOptions));
             // Promotion is the final operation: no failed or cancelled build replaces the pointer.
             cancel.ThrowIfCancellationRequested();
@@ -450,7 +417,7 @@ internal sealed class BuildPipeline(string source, Action<string> report)
         int desktopFps = 0, int vrRefresh = 0, int vrScale = 100, RaceStyle style = RaceStyle.Original, bool n64LowRaster = false,
         int remasteredHour = 12, int remasteredMsaa = 0, string remasteredWeather = "clear",
         string remasteredCamera = "chase", bool cameraLook = false, int maxCameraDistance = GameContent.DefaultCameraDistance, bool classicSnes = false, bool hideRaceHud = false, bool rayTracedShadows = false, bool rayTracedReflections = false, bool rayTracedIndirect = false,
-        bool materialRoughness = false, bool carClearCoat = false, bool highDetailRoad = false, bool highDetailScenery = false, int shadowRays = 4, bool wetTireSpray = false, bool volumetricLighting = false, bool smoothVrMotion = true, LanGrid? lan = null, string? lanCapture = null, bool lanCaptureHandoff = false, bool customContent = false, bool enhancedPhysics = false, bool practice = false, DesktopUpscaling? upscaling = null, bool exclusiveFullscreen = false)
+        bool materialRoughness = false, bool carClearCoat = false, bool highDetailRoad = false, bool highDetailScenery = false, int shadowRays = 4, bool wetTireSpray = false, bool volumetricLighting = false, bool smoothVrMotion = true, LanGrid? lan = null, string? lanCapture = null, bool lanCaptureHandoff = false, bool customContent = false, bool enhancedPhysics = false, bool practice = false, DesktopUpscaling? upscaling = null, bool exclusiveFullscreen = false, int laps = 0)
     {
         var record = LastSuccess(output) ?? throw new InvalidOperationException("Build the game from Game files first.");
         var stage = Path.Combine(Path.GetFullPath(output), "builds", record.Directory);
@@ -614,21 +581,17 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             var entryPoint = practice ? "--practice" : EntryPointArgument(record, game);
             var world = Path.Combine(GameContent.AssetDirectory(stage, course), "world.srfworld");
             if (!File.Exists(world)) throw new FileNotFoundException("The selected course is missing from this build. Rebuild from Game files.", world);
-            if (string.IsNullOrWhiteSpace(record.RomPath) || !File.Exists(record.RomPath))
-                throw new FileNotFoundException("The ROM used to build this game is missing. Restore it to its original location or rebuild with the new path.");
-            var size = new FileInfo(record.RomPath).Length;
-            if (size != 1048576 && size != 1049088) throw new InvalidDataException("The build's ROM has changed size. Verify and rebuild it.");
-            var romBytes = File.ReadAllBytes(record.RomPath);
-            var normalized = romBytes.AsSpan(romBytes.Length == 1049088 ? 512 : 0);
-            using var identity = JsonDocument.Parse(record.RomManifest);
-            var expected = identity.RootElement.GetProperty("sha256").GetString();
-            if (!string.Equals(Convert.ToHexString(SHA256.HashData(normalized)), expected, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("The build's ROM checksum has changed. Verify and rebuild it.");
+            VerifyInstalledRom(record);
             foreach (var argument in new[] { "--world", world,
                 entryPoint, "--rom", record.RomPath, "--width", width.ToString(), "--height", height.ToString(),
                 "--controller-config", ControllerProfile.FilePath(output) })
                 info.ArgumentList.Add(argument);
             foreach (var argument in contentArguments) info.ArgumentList.Add(argument);
+            if (!game && !practice && record.QuickRaceLapSetup && laps > 0 && laps != GameContent.DefaultRaceLaps)
+            {
+                info.ArgumentList.Add("--laps");
+                info.ArgumentList.Add(laps.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             if ((game && record.ContentVersion >= 13) || record.ContentVersion >= GameContent.SeamlessVersion)
             {
                 info.ArgumentList.Add("--progress-file");
@@ -636,6 +599,20 @@ internal sealed class BuildPipeline(string source, Action<string> report)
             }
         }
         return info;
+    }
+
+    private static void VerifyInstalledRom(BuildRecord record)
+    {
+        if (string.IsNullOrWhiteSpace(record.RomPath) || !File.Exists(record.RomPath))
+            throw new FileNotFoundException("The ROM used to build this game is missing. Restore it to its original location or rebuild with the new path.");
+        var size = new FileInfo(record.RomPath).Length;
+        if (size != 1048576 && size != 1049088) throw new InvalidDataException("The build's ROM has changed size. Verify and rebuild it.");
+        var romBytes = File.ReadAllBytes(record.RomPath);
+        var normalized = romBytes.AsSpan(romBytes.Length == 1049088 ? 512 : 0);
+        using var identity = JsonDocument.Parse(record.RomManifest);
+        var expected = identity.RootElement.GetProperty("sha256").GetString();
+        if (!string.Equals(Convert.ToHexString(SHA256.HashData(normalized)), expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The build's ROM checksum has changed. Verify and rebuild it.");
     }
 
     internal static bool IsWithin(string path, string root) => Path.GetFullPath(path).StartsWith(

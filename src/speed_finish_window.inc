@@ -40,16 +40,18 @@ public:
         }
     }
     std::span<const std::uint32_t> draw(const srf::Championship* session,const srf::RoundResult& result,
-        const std::array<std::uint32_t,3>& laps,std::optional<unsigned> best,unsigned tick,
+        std::span<const std::uint32_t> laps,std::optional<unsigned> best,unsigned tick,
         std::span<const std::uint32_t> dash,std::string_view record_notice) {
         course_header(srf::course_definition(result.course).name,session?session->initials():"---");
         unsigned sum=0;
-        for(unsigned i=0;i<laps.size();++i) {
+        const auto start=3*((tick/150)%((laps.size()+2)/3));
+        for(unsigned i=0;i<3 && start+i<laps.size();++i) {
+            const auto lap=start+i;
             const unsigned elapsed=tick>30*i?std::min(30u,tick-30*i):0;
-            const auto counted=laps[i]*elapsed/30;
+            const auto counted=laps[lap]*elapsed/30;
             sum+=counted;
             constexpr unsigned colors[]{0,2,3};
-            text("LAP "+std::to_string(i+1),32,74+16*i,colors[i]);
+            text("LAP "+std::to_string(lap+1),32,74+16*i,colors[i]);
             text(elapsed?time(counted):"-'--\"--",80,74+16*i,colors[i]);
         }
         text("TOTAL",163,74,0);
@@ -70,19 +72,20 @@ constexpr unsigned goal_ticks=74,replay_ticks=224,board_tick=goal_ticks+replay_t
 
 void draw_finish_scene(Renderer& renderer,const srf::Rom& rom,const srf::World& world,PresentationRoad& road,
     const std::deque<FinishFrame>& frames,std::size_t player,RaceLook look,const srf::RoundResult& result,
-    bool carry,double ticks,const SpeedFinishArt& results,const srf::BonusTallyArt& lettering,
+    bool carry,bool coasting,double ticks,const SpeedFinishArt& results,const srf::BonusTallyArt& lettering,
     std::span<std::uint32_t> overlay,std::span<const std::uint32_t> dash) {
     const unsigned tick=unsigned(ticks);
     const unsigned bank=std::min<unsigned>(99,result.remaining_seconds);
     const bool replay=tick>=goal_ticks;
-    const double pos=replay?std::min(1.,(ticks-goal_ticks)/(replay_ticks-1))*(frames.size()-1):frames.size()-1;
+    const double pos=coasting?std::min(1.,ticks/(board_tick-1))*(frames.size()-1):
+        replay?std::min(1.,(ticks-goal_ticks)/(replay_ticks-1))*(frames.size()-1):frames.size()-1;
     const auto index=std::size_t(pos);
     const auto& frame=frames[index];
     const auto& next=frames[std::min(index+1,frames.size()-1)];
     const float blend=float(pos-index);
     const auto surface=road.sample(frame.bridges);
-    const auto& camera_car=frames[replay?frames.size()/2:frames.size()-1].vehicles[player].body;
-    controls.yaw=lerp_angle(camera_car.word(0x24),camera_car.word(0x24),1)+(replay?.8f:0.f);
+    const auto& camera_car=frames[coasting?index:replay?frames.size()/2:frames.size()-1].vehicles[player].body;
+    controls.yaw=lerp_angle(camera_car.word(0x24),camera_car.word(0x24),1)+(coasting?float(ticks)*.005f:replay?.8f:0.f);
     constexpr float angle_units=65536.f/6.28318530718f;
     const auto sprite_yaw=static_cast<std::uint8_t>(-(static_cast<std::uint16_t>(std::lround(-controls.yaw*angle_units))>>8));
     auto cars=vehicle_poses(rom,frame.vehicles,next.vehicles,player,blend,true,
@@ -111,10 +114,10 @@ void draw_finish_scene(Renderer& renderer,const srf::Rom& rom,const srf::World& 
 
 enum class FinishChoice { back,advance,skip_bonus,race_again };
 
-// Only the final four seconds of race phases are retained. Playback samples those
-// poses without advancing physics, course triggers, the championship or its clock.
+// Quick Race supplies post-finish driving poses. Championship supplies its finish replay.
+// Playback takes the official result from the caller and only samples the recorded poses.
 FinishChoice show_speed_finish(GameHost& host,const srf::Rom& rom,const srf::Championship* session,srf::PlayerCar car,
-    const srf::RoundResult& result,const std::array<std::uint32_t,3>& laps,std::optional<unsigned> best,std::optional<unsigned> prior_best,
+    const srf::RoundResult& result,std::span<const std::uint32_t> laps,std::optional<unsigned> best,std::optional<unsigned> prior_best,
     const std::deque<FinishFrame>& frames,const srf::World& world,PresentationRoad& road,
     std::size_t player,RaceLook look,const std::filesystem::path& profile,std::unique_ptr<srf::AudioDevice> audio) {
     if(frames.empty())throw std::logic_error("A finished race has no replay frames");
@@ -186,7 +189,7 @@ FinishChoice show_speed_finish(GameHost& host,const srf::Rom& rom,const srf::Cha
             renderer.render_course_map(results.draw(session,result,laps,best,tick-board_tick,dash,look==RaceLook::classic && !game_xr?std::string_view{}:notice));
             continue;
         }
-        draw_finish_scene(renderer,rom,world,road,frames,player,look,result,carry,ticks,results,lettering,overlay,dash);
+        draw_finish_scene(renderer,rom,world,road,frames,player,look,result,carry,!session,ticks,results,lettering,overlay,dash);
     }
     return FinishChoice::back;
 }
