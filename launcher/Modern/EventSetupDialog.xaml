@@ -47,9 +47,16 @@
               <StackPanel x:Name="KillLimitField" Visibility="Collapsed">
                 <TextBlock Text="AI difficulty" Style="{StaticResource Caption}"/>
                 <ComboBox x:Name="AiDifficultyChoice" AutomationProperties.Name="AI difficulty"/>
-                <TextBlock x:Name="KillLimitLabel" Style="{StaticResource Caption}"/>
-                <Slider x:Name="KillLimit" Minimum="1" Maximum="15" TickFrequency="1" IsSnapToTickEnabled="True"
-                        AutomationProperties.Name="Kill limit"/>
+                <StackPanel x:Name="KillLimitControls">
+                  <TextBlock x:Name="KillLimitLabel" Style="{StaticResource Caption}"/>
+                  <Slider x:Name="KillLimit" Minimum="1" Maximum="15" TickFrequency="1" IsSnapToTickEnabled="True"
+                          AutomationProperties.Name="Kill limit"/>
+                </StackPanel>
+                <StackPanel x:Name="CoopWavesField" Visibility="Collapsed">
+                  <TextBlock Text="Enemy waves" Style="{StaticResource Caption}"/>
+                  <ComboBox x:Name="CoopWaves" AutomationProperties.Name="Enemy waves"/>
+                  <Button Content="Endless leaderboard" Click="OpenCoopLeaderboard" Margin="0,5,0,0"/>
+                </StackPanel>
               </StackPanel>
               <TextBlock Text="Flight stick" Style="{StaticResource Caption}"/>
               <ComboBox x:Name="StickChoice" AutomationProperties.Name="Flight stick"/>

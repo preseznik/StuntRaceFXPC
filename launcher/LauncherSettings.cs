@@ -25,7 +25,8 @@ internal sealed record LauncherSettings(string RomPath = "", string OutputPath =
     bool SkipPreviews = false, bool FlightRightStick = false, bool InvertFlightPitch = false, string Watercraft = GameContent.Skimmer,
     EventSpeed FlightSpeed = EventSpeed.Entry, EventSpeed WatercraftSpeed = EventSpeed.Entry,
     bool FlightDogfight = false, int FlightKillLimit = GameContent.DefaultKillLimit,
-    string? ClassicDisplayProfile = null, int QuickRaceLaps = 0, DogfightDifficulty DogfightAi = DogfightDifficulty.Easy);
+    string? ClassicDisplayProfile = null, int QuickRaceLaps = 0, DogfightDifficulty DogfightAi = DogfightDifficulty.Easy,
+    bool FlightDogfightCoop = false, int DogfightCoopWaveLimit = GameContent.DogfightCoopWaves);
 
 internal sealed record RemasteredQuality(
     int RemasteredMsaa = 0, bool RayTracedShadows = false, bool RayTracedReflections = false,

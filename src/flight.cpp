@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -546,13 +547,18 @@ std::uint32_t Run::digest(std::uint32_t seed) const {
     return seed;
 }
 
-Grid::Grid(const Course& course,unsigned drivers,EventSpeed speed,unsigned kill_goal,unsigned race_laps,DogfightDifficulty difficulty):
-    course_(course),kill_goal_(kill_goal),race_laps_(race_laps),difficulty_(difficulty) {
+Grid::Grid(const Course& course,unsigned drivers,EventSpeed speed,unsigned kill_goal,unsigned race_laps,DogfightDifficulty difficulty,bool coop,unsigned wave_limit):
+    course_(course),kill_goal_(kill_goal),race_laps_(race_laps),difficulty_(difficulty),speed_(speed),coop_(coop),wave_limit_(wave_limit) {
     if(drivers<2 || drivers>capacity)throw std::invalid_argument("Flight grids support two to four pilots.");
     if(kill_goal>max_kill_goal)throw std::invalid_argument("Invalid Dogfight kill limit.");
+    if(coop_ && (drivers!=capacity || kill_goal))throw std::invalid_argument("Dogfight Co-op needs four squad seats.");
+    if(coop_ && wave_limit_>max_coop_waves)throw std::invalid_argument("Invalid Dogfight Co-op wave limit.");
     pilots_.reserve(drivers);
-    for(unsigned seat=0;seat<drivers;++seat)
-        pilots_.emplace_back(course,seat,drivers,speed,kill_goal?RunMode::dogfight:RunMode::race,race_laps);
+    for(unsigned seat=0;seat<drivers;++seat) {
+        auto& pilot=pilots_.emplace_back(course,seat,drivers,speed,combat()?RunMode::dogfight:RunMode::race,race_laps);
+        if(coop_)pilot.start_={-930.f+float(seat)*62.f,215.f,-1380.f-float(seat%2)*38.f};
+    }
+    if(coop_)restart();
 }
 
 void Grid::restart() {
@@ -563,11 +569,13 @@ void Grid::restart() {
     shield_cooldown_.fill(0);
     finishers_=0;
     ticks_=finish_tick_=0;
+    if(coop_) {waves_cleared_=reinforcement_ticks_=0;start_wave();}
 }
 
 void Grid::step(std::span<const Input> inputs) {
     if(finished())return;
     ++ticks_;
+    if(coop_) {step_coop(inputs);return;}
     std::array<Run::Target,capacity> targets{};
     std::array<bool,capacity> moved{};
     std::array<std::array<unsigned,capacity>,capacity> hits{};
@@ -595,7 +603,10 @@ void Grid::step(std::span<const Input> inputs) {
             break;
         }
     }
-    if(!kill_goal_)return;
+    if(kill_goal_)collect_shields(moved);
+}
+
+void Grid::collect_shields(std::span<const bool> moved) {
     for(unsigned i=0;i<Course::shields.size();++i) {
         if(shield_cooldown_[i]){--shield_cooldown_[i];continue;}
         for(unsigned seat=0;seat<pilots_.size();++seat) {
@@ -609,7 +620,116 @@ void Grid::step(std::span<const Input> inputs) {
     }
 }
 
+unsigned Grid::enemies_left() const {
+    return reinforcements_pending_+unsigned(std::ranges::count_if(enemies_,[](const Run& enemy){return enemy.health()>0;}));
+}
+
+unsigned Grid::squad_alive() const {
+    return unsigned(std::ranges::count_if(pilots_,[](const Run& pilot){return pilot.health()>0;}));
+}
+
+void Grid::start_wave() {
+    reinforcements_pending_=wave()+1;
+    spawn_reinforcements();
+}
+
+void Grid::spawn_reinforcements() {
+    enemies_.clear();
+    Vec center{};
+    for(const auto& pilot:pilots_)if(pilot.health()>0)center=center+pilot.craft().position;
+    center=center*(1.f/squad_alive());
+    const auto count=std::min(reinforcements_pending_,max_coop_enemies);
+    const auto formation=[&](Vec anchor,unsigned i) {
+        const auto heading=yaw_to(center-anchor);
+        const Vec side{std::cos(heading),0,-std::sin(heading)};
+        return anchor+side*(64.f*(float(i)-.5f*float(count-1)))+forward(heading,0)*(i%2?70.f:0.f);
+    };
+    Vec anchor{};
+    float best_score=std::numeric_limits<float>::max();
+    // Choose the closest safe formation to the squad, checking each spawn against each pilot.
+    for(float radius:{1150.f,1600.f,2100.f})for(unsigned slot=0;slot<16;++slot) {
+        const float angle=2*pi*(float(slot)+.25f*float((wave()+reinforcements_pending_)%4))/16.f;
+        const auto candidate=forward(angle,0)*radius;
+        float clearance=std::numeric_limits<float>::max();
+        for(unsigned i=0;i<count;++i) {
+            const auto spawn=formation(candidate,i);
+            for(const auto& pilot:pilots_)if(pilot.health()>0) {
+                const auto offset=spawn-pilot.craft().position;
+                clearance=std::min(clearance,std::hypot(offset.x,offset.z));
+            }
+        }
+        const float score=clearance<coop_spawn_clearance?5000.f-clearance:std::abs(clearance-1120.f);
+        if(score<best_score) {anchor=candidate;best_score=score;}
+    }
+    reinforcements_pending_-=count;
+    enemies_.reserve(count);
+    for(unsigned i=0;i<count;++i) {
+        auto& enemy=enemies_.emplace_back(course_,0,capacity,speed_,RunMode::dogfight);
+        auto launch=formation(anchor,i);
+        launch.y=std::max(std::clamp(center.y,170.f,490.f)+35.f+26.f*float(i%2),course_.altitude(launch.x,launch.z)+130.f);
+        enemy.start_=launch;
+        enemy.respawn();
+        const auto approach=center-launch;
+        enemy.craft_.yaw=yaw_to(approach);
+        enemy.craft_.pitch=std::clamp(pitch_to(approach),-.22f,.22f);
+        enemy.countdown_=ticks_?0:Run::countdown_ticks;
+        enemy.health_=72.f+18.f*float(difficulty_);
+    }
+}
+
+void Grid::step_coop(std::span<const Input> inputs) {
+    std::array<Run::Target,capacity> squad_targets{};
+    std::array<Run::Target,max_coop_enemies> enemy_targets{};
+    std::array<bool,capacity> squad_moved{};
+    std::array<bool,max_coop_enemies> enemy_moved{};
+    const auto advance=[](Run& pilot,Input input,Run::Target& target) {
+        if(pilot.health()<=0) {
+            if(pilot.down_ticks_)--pilot.down_ticks_;
+            return false;
+        }
+        const auto from=pilot.craft().position;
+        const bool moved=pilot.move(input);
+        target={from,pilot.craft().position,moved && !pilot.protected_from_hits()};
+        return moved;
+    };
+    for(unsigned i=0;i<capacity;++i)squad_moved[i]=advance(pilots_[i],inputs[i],squad_targets[i]);
+    for(unsigned i=0;i<enemies_.size();++i) {
+        auto& enemy=enemies_[i];
+        enemy.health_delay_=Run::rate; // Enemy hulls take lasting damage within the wave.
+        enemy_moved[i]=advance(enemy,combat_input(enemy,pilots_,i+capacity,difficulty_,false),enemy_targets[i]);
+        if(enemy.down_ticks_ && enemy.health()>0)enemy.health_=0;
+    }
+    std::array<unsigned,capacity> squad_hits{};
+    std::array<unsigned,max_coop_enemies> enemy_hits{};
+    for(unsigned i=0;i<capacity;++i)if(squad_moved[i])
+        pilots_[i].trace_pulses(std::span(enemy_targets).first(enemies_.size()),enemy_targets.size(),enemy_hits);
+    for(unsigned i=0;i<enemies_.size();++i)if(enemy_moved[i])
+        enemies_[i].trace_pulses(squad_targets,squad_targets.size(),squad_hits);
+    const auto enemy_damage=5+2*unsigned(difficulty_);
+    for(unsigned i=0;i<capacity;++i)if(squad_hits[i] && pilots_[i].damage(squad_hits[i]*enemy_damage))pilots_[i].go_down();
+    for(unsigned i=0;i<enemies_.size();++i)if(enemy_hits[i] && enemies_[i].damage(enemy_hits[i]*Run::pulse_damage))enemies_[i].go_down();
+    collect_shields(squad_moved);
+
+    if(reinforcement_ticks_) {
+        if(--reinforcement_ticks_==0) {
+            for(auto& pilot:pilots_)if(pilot.health()<=0) {
+                pilot.down_ticks_=0;
+                pilot.respawn();
+                pilot.protected_ticks_=Run::reset_protection;
+            }
+            start_wave();
+        }
+    }else if(squad_alive()) {
+        if(!enemies_left()) {
+            ++waves_cleared_;
+            if(waves_cleared_==wave_limit_)winner_=0;
+            else reinforcement_ticks_=4*Run::rate;
+        }else if(reinforcements_pending_==enemies_left())spawn_reinforcements();
+    }
+}
+
 bool Grid::finished() const {
+    if(coop_)return (wave_limit_ && waves_cleared_==wave_limit_) || !squad_alive();
     if(kill_goal_)return winner_.has_value();
     return ticks_>=Run::rate*(140*race_laps_+40) || (winner_ && (ticks_-finish_tick_>=Run::rate*20*race_laps_ ||
         std::ranges::all_of(pilots_,&Run::finished)));
@@ -632,17 +752,26 @@ unsigned Grid::position(unsigned seat) const {
 std::uint32_t Grid::digest() const {
     auto digest=2166136261u;
     for(const auto& pilot:pilots_)digest=pilot.digest(digest);
-    if(kill_goal_) {
+    if(combat()) {
         digest=(digest^kill_goal_)*16777619u;
         for(auto score:kills_)digest=(digest^score)*16777619u;
         for(auto clock:shield_cooldown_)digest=(digest^clock)*16777619u;
+    }
+    if(coop_) {
+        for(auto state:{ticks_,waves_cleared_,wave_limit_,reinforcement_ticks_,reinforcements_pending_})digest=(digest^state)*16777619u;
+        for(const auto& enemy:enemies_)digest=enemy.digest(digest);
     }
     return digest;
 }
 
 Input Grid::controls_for(unsigned seat) const {
     const auto& pilot=pilots_[seat];
-    if(!kill_goal_)return bot_input(course_,pilot,seat);
+    if(!combat())return bot_input(course_,pilot,seat);
+    if(coop_)return combat_input(pilot,enemies_,seat,DogfightDifficulty::hard,true);
+    return combat_input(pilot,pilots_,seat,difficulty_,true);
+}
+
+Input Grid::combat_input(const Run& pilot,std::span<const Run> opponents,unsigned seat,DogfightDifficulty difficulty,bool can_resupply) const {
     const auto& craft=pilot.craft();
     const auto edge=craft.position-Course::arena;
     const auto heading=forward(craft.yaw,craft.pitch);
@@ -650,9 +779,8 @@ Input Grid::controls_for(unsigned seat) const {
     const Run* target=nullptr;
     float nearest=6000.f;
     if(std::hypot(edge.x,edge.z)<Course::arena_radius && craft.position.y>55.f) {
-        for(unsigned i=0;i<pilots_.size();++i) {
-            const auto& rival=pilots_[i];
-            if(i==seat || rival.down_ticks() || rival.protected_from_hits())continue;
+        for(const auto& rival:opponents) {
+            if(&rival==&pilot || rival.health()<=0 || rival.down_ticks() || rival.protected_from_hits())continue;
             const auto away=rival.craft().position-craft.position;
             const auto distance=length(away);
             const auto cost=distance+170.f*(1-dot(unit(away),heading));
@@ -664,7 +792,7 @@ Input Grid::controls_for(unsigned seat) const {
                 (craft_target.speed*std::min(distance,500.f)/768.f);
         }
         float supply_distance=490.f;
-        if(!pilot.shield() && pilot.health()<Run::max_health*.55f)for(unsigned i=0;i<Course::shields.size();++i) {
+        if(can_resupply && !pilot.shield() && pilot.health()<Run::max_health*.55f)for(unsigned i=0;i<Course::shields.size();++i) {
             const auto distance=length(Course::shields[i]-craft.position);
             if(!shield_active(i) || distance>supply_distance)continue;
             supply_distance=distance;
@@ -674,7 +802,7 @@ Input Grid::controls_for(unsigned seat) const {
     }
     // Take turns opening distance when two aircraft are caught in a tight turning fight.
     if(target && length(target->craft().position-craft.position)<260.f &&
-        (ticks_/(Run::rate*3))%pilots_.size()==seat) {
+        (ticks_/(Run::rate*3))%pilots_.size()==seat%pilots_.size()) {
         const auto exit=craft.position+forward(craft.yaw,0)*280.f;
         const auto away=exit-Course::arena;
         if(std::hypot(away.x,away.z)<Course::arena_radius) {
@@ -697,7 +825,7 @@ Input Grid::controls_for(unsigned seat) const {
     const auto desired_pitch=climb>0?std::max(target_pitch,std::atan(climb)+.10f):target_pitch;
     const auto pitch=desired_pitch-craft.pitch;
     const bool brake=std::abs(yaw)>.42f || (target && length(aim)<120.f);
-    const auto grade=unsigned(difficulty_);
+    const auto grade=unsigned(difficulty);
     constexpr std::array ranges{380.f,425.f,470.f};
     const bool fire=target && length(aim)<ranges[grade] && std::abs(yaw)<.077f &&
         std::abs(target_pitch-craft.pitch)<.075f;

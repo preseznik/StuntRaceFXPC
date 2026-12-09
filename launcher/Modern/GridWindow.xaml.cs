@@ -67,6 +67,7 @@ internal partial class GridWindow : Window
         ModeChoice.ItemsSource = new[] { "Full game", "Quick Race" }; DisplayChoice.ItemsSource = new[] { "Desktop", "VR" };
         SetupLaps.ItemsSource = Enumerable.Range(1, GameContent.MaxRaceLaps).ToArray();
         SetupDifficulty.ItemsSource = Enum.GetValues<DogfightDifficulty>();
+        SetupCoopWaves.ItemsSource = GameContent.CoopWaveChoices;
         SetupKills.ItemsSource = Enumerable.Range(1, GameContent.MaxKillLimit).ToArray();
         StyleChoice.ItemsSource = styles; WeatherChoice.ItemsSource = new[] { "Clear", "Partly cloudy", "Overcast", "Fog", "Rain" };
         HourChoice.ItemsSource = Enumerable.Range(0, 24).Select(h => $"{h:00}:00").ToArray();
@@ -74,11 +75,13 @@ internal partial class GridWindow : Window
         {
             QuickRace = ModeChoice.SelectedIndex > 0,
             FlightDogfight = ModeChoice.SelectedIndex == 2,
+            FlightDogfightCoop = ModeChoice.SelectedIndex == 3,
             NormalVr = RaceLaunch.Vr(settings) && ModeChoice.SelectedIndex == 0,
             EasyRideVr = RaceLaunch.Vr(settings) && ModeChoice.SelectedIndex > 0
         });
         SetupLaps.SelectionChanged += (_, _) => { if (!syncing && SetupLaps.SelectedItem is int laps) settings = settings with { QuickRaceLaps = laps }; };
         SetupDifficulty.SelectionChanged += (_, _) => { if (!syncing && SetupDifficulty.SelectedItem is DogfightDifficulty choice) settings = settings with { DogfightAi = choice }; };
+        SetupCoopWaves.SelectionChanged += (_, _) => { if (!syncing && SetupCoopWaves.SelectedIndex >= 0) settings = settings with { DogfightCoopWaveLimit = SetupCoopWaves.SelectedIndex }; };
         SetupKills.SelectionChanged += (_, _) => { if (!syncing && SetupKills.SelectedItem is int kills) settings = settings with { FlightKillLimit = kills }; };
         DisplayChoice.SelectionChanged += (_, _) => EditSetup(() => settings = settings with { NormalVr = DisplayChoice.SelectedIndex == 1 && !settings.QuickRace, EasyRideVr = DisplayChoice.SelectedIndex == 1 && settings.QuickRace });
         StyleChoice.SelectionChanged += (_, _) => EditSetup(() =>
@@ -199,14 +202,18 @@ internal partial class GridWindow : Window
             DeskFull.IsChecked = !settings.QuickRace; DeskQuick.IsChecked = settings.QuickRace;
             bool caldera = !vr && settings.Course == GameContent.FlightTrack && settings.CustomContent;
             bool dogfight = settings.QuickRace && caldera && settings.FlightDogfight;
-            if (ModeChoice.Items.Count != (caldera ? 3 : 2))
-                ModeChoice.ItemsSource = caldera ? new[] { "Full game", "Quick Race", "Dogfight" } : new[] { "Full game", "Quick Race" };
-            ModeChoice.SelectedIndex = dogfight ? 2 : settings.QuickRace ? 1 : 0;
+            bool coop = settings.QuickRace && caldera && settings.FlightDogfightCoop;
+            if (ModeChoice.Items.Count != (caldera ? 4 : 2))
+                ModeChoice.ItemsSource = caldera ? new[] { "Full game", "Quick Race", "Dogfight", GameContent.DogfightCoopName } : new[] { "Full game", "Quick Race" };
+            ModeChoice.SelectedIndex = coop ? 3 : dogfight ? 2 : settings.QuickRace ? 1 : 0;
             DisplayChoice.SelectedIndex = vr ? 1 : 0;
-            SetupLapsField.Visibility = Show(settings.QuickRace && !dogfight);
+            SetupLapsField.Visibility = Show(settings.QuickRace && !dogfight && !coop);
             SetupLaps.IsEnabled = installed.Record?.QuickRaceLapSetup == true;
             SetupLaps.ToolTip = SetupLaps.IsEnabled ? null : "Rebuild from Game files to change the lap count.";
-            SetupDogfightField.Visibility = Show(dogfight);
+            SetupDogfightField.Visibility = Show(dogfight || coop);
+            SetupKillsField.Visibility = Show(dogfight && !coop);
+            SetupCoopWavesField.Visibility = Show(coop);
+            SetupCoopWaves.SelectedIndex = GameContent.CoopWaves(settings.DogfightCoopWaveLimit);
             SetupLaps.SelectedItem = GameContent.RaceLaps(settings);
             SetupDifficulty.SelectedItem = GameContent.AiDifficulty(settings.DogfightAi);
             SetupKills.SelectedItem = GameContent.KillLimit(settings.FlightKillLimit);
@@ -235,12 +242,12 @@ internal partial class GridWindow : Window
             Tiles.Visibility = Show(!DeskHome && settings.QuickRace);
             DeskPreview.Visibility = Show(DeskHome);
             FullHint.Visibility = Show(!DeskHome && !settings.QuickRace);
-            ModeTitle.Text = dogfight ? "DOGFIGHT" : settings.QuickRace ? "QUICK RACE" : "FULL GAME";
+            ModeTitle.Text = coop ? "DOGFIGHT CO-OP" : dogfight ? "DOGFIGHT" : settings.QuickRace ? "QUICK RACE" : "FULL GAME";
             RaceName.Text = settings.QuickRace ? $"{GameContent.Course(RaceLaunch.Course(settings)).Name}  ·  {GameContent.DisplayCar(car)}".ToUpperInvariant() : "START AT THE TITLE SCREEN";
             DisplaySummary.Text = $"{(vr ? "VR" : "Desktop")}  ·  {styles[(int)style]}".ToUpperInvariant();
             CatalogTitle.Text = DeskHome ? "Race Desk" : settings.QuickRace ? "Course Atlas" : "Full game";
             SetupTitle.Text = DeskHome ? "Race setup" : settings.QuickRace ? GameContent.Course(RaceLaunch.Course(settings)).Name : "Launch setup";
-            Start.Content = dogfight ? "START DOGFIGHT" : settings.QuickRace ? "START RACE" : "START GAME";
+            Start.Content = coop ? "START CO-OP" : dogfight ? "START DOGFIGHT" : settings.QuickRace ? "START RACE" : "START GAME";
             var reason = installed.BlockReason(settings);
             Start.IsEnabled = reason == null && !starting && build == null;
             HeroWatercraft.Visibility = InlineWatercraft.Visibility = HeroFlight.Visibility = InlineFlight.Visibility =
@@ -420,6 +427,8 @@ internal partial class GridWindow : Window
     }
 
     private void OpenFlight(object sender, RoutedEventArgs e) => OpenTimeTrial(GameContent.FlightTrack);
+    private void OpenSoloCoopLeaderboard(object sender, RoutedEventArgs e) =>
+        new CoopLeaderboardDialog(this, GameContent.AiDifficulty(settings.DogfightAi), GameContent.SpeedFor(settings, GameContent.FlightTrack)).ShowDialog();
     private void OpenWatercraft(object sender, RoutedEventArgs e) => OpenTimeTrial(GameContent.WatercraftEvent);
     private void OpenTimeTrial(string course)
     {

@@ -27,15 +27,19 @@ internal static class GameContent
     internal const string RallyTruck = "rally-truck";
     internal const int RallyTruckVersion = 147;
     internal const string FlightCar = "tern-7", FlightTrack = "caldera-run";
-    internal const int FlightRulesRevision = 10, CalderaRunRingCount = 25;
+    internal const int FlightRulesRevision = 12, CalderaRunRingCount = 25, DogfightCoopWaves = 5, MaxDogfightCoopWaves = 20;
     internal const int DefaultRaceLaps = 3, MaxRaceLaps = 9;
     internal static int RaceLaps(LauncherSettings s) => s.QuickRaceLaps > 0 ? Math.Clamp(s.QuickRaceLaps, 1, MaxRaceLaps) : DefaultRaceLaps;
     internal static DogfightDifficulty AiDifficulty(DogfightDifficulty difficulty) =>
         Enum.IsDefined(difficulty) ? difficulty : DogfightDifficulty.Easy;
     internal const int DefaultKillLimit = 5, MaxKillLimit = 15;
-    internal static readonly string[] FlightModes = ["Race", "Dogfight"];
+    internal const string DogfightCoopName = "Dogfight Co-op";
+    internal static readonly string[] CoopWaveChoices = ["Endless", .. Enumerable.Range(1, MaxDogfightCoopWaves).Select(waves => waves.ToString())];
+    internal static int CoopWaves(int waves) => waves is >= 0 and <= MaxDogfightCoopWaves ? waves : DogfightCoopWaves;
+    internal static string CoopWaveLabel(int waves) => waves == 0 ? "Endless" : $"{waves} enemy {(waves == 1 ? "wave" : "waves")}";
+    internal static readonly string[] FlightModes = ["Race", "Dogfight", DogfightCoopName];
     internal static int KillLimit(int value) => Math.Clamp(value, 1, MaxKillLimit);
-    internal static int DogfightGoal(LauncherSettings settings) => settings.FlightDogfight ? KillLimit(settings.FlightKillLimit) : 0;
+    internal static int DogfightGoal(LauncherSettings settings) => settings.FlightDogfight && !settings.FlightDogfightCoop ? KillLimit(settings.FlightKillLimit) : 0;
     internal const string WatercraftEvent = "coral-wake", Skimmer = "skimmer", Switchback = "switchback";
     internal const int WatercraftRulesRevision = 12;
     internal const int CoralWakeGateCount = 20, CoralWakeRaceLaps = 3;
@@ -200,7 +204,7 @@ internal static class GameContent
     internal const int FourDriverLanVersion = 119;
     internal const int EnhancedPhysicsVersion = 124;
     internal const int RacerPhysicsVersion = 144;
-    internal const int CurrentVersion = 150;
+    internal const int CurrentVersion = 151;
     internal static string DrivingPhysicsHelp =>
         "Applies to practice, Quick Race and LAN races you host. Hold Shift or the right bumper and steer at speed. " +
         "Blue sparks mean you can release for a boost (0.7 seconds). Gold sparks mean full boost (2 seconds). " +

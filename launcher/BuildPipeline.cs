@@ -178,7 +178,7 @@ internal sealed partial class BuildPipeline(string source, Action<string> report
                 (GameContent.CityCourse, GameContent.CargoCar, "kasumi_loop_cargo_inputs.csv"),
                 (GameContent.LunarCourse, "4wd", "lunar_outpost_4wd_inputs.csv")
             };
-            const int launchAndInstall = 4;
+            const int launchAndInstall = 5;
             var validationSteps = GameContent.Courses.Length + customReplays.Length + launchAndInstall;
             var total = validationSteps + (skipPreviews ? 0 : PreviewSteps);
             var completed = 0;
@@ -226,6 +226,11 @@ internal sealed partial class BuildPipeline(string source, Action<string> report
             var dogfight = await RunAsync(executable, ["--flight", GameContent.FlightTrack, "--dogfight", killLimit, "--validate-assets"], native, Log, cancel, toolchain);
             if (!dogfight.Contains($"\"dogfight_ready\":true,\"kills\":{killLimit},\"pilots\":4", StringComparison.Ordinal))
                 throw new InvalidDataException("Caldera Dogfight did not reach its validation kill limit.");
+            ++completed;
+            ShowStep("Validating Dogfight Co-op…");
+            var coop = await RunAsync(executable, ["--flight", GameContent.FlightTrack, "--dogfight-coop", "--validate-assets"], native, Log, cancel, toolchain);
+            if (!coop.Contains($"\"dogfight_coop_ready\":true,\"waves\":{GameContent.DogfightCoopWaves},\"pilots\":4", StringComparison.Ordinal))
+                throw new InvalidDataException("The Dogfight Co-op squad did not clear its validation waves.");
             ++completed;
             ShowStep("Validating Coral Wake…");
             var watercraft = await RunAsync(executable, ["--watercraft", GameContent.WatercraftEvent,

@@ -157,8 +157,8 @@ int play_flight_lan(const FlightOptions& options,const srf::flight::Course& cour
                     const std::filesystem::path& controller,const std::filesystem::path& capture,
                     bool borderless,const RaceGraphics& graphics,unsigned seat,bool drop_in) {
     using namespace srf::flight;
-    Grid grid(course,options.drivers,options.speed,options.kill_goal,options.laps,options.difficulty);
-    const auto title=options.kill_goal?L"Stunt Race FX — Caldera Dogfight LAN":L"Stunt Race FX — Caldera Run LAN";
+    Grid grid(course,options.drivers,options.speed,options.kill_goal,options.laps,options.difficulty,options.coop,options.coop_waves);
+    const auto title=options.coop?L"Stunt Race FX — Dogfight Co-op LAN":options.kill_goal?L"Stunt Race FX — Caldera Dogfight LAN":L"Stunt Race FX — Caldera Run LAN";
     return play_event_lan(grid,controller,capture,borderless,graphics,seat,drop_in,title,
         [&](Renderer& renderer){renderer.set_flight_mesh(flight_art::island(course),race_banner_art::Theme::caldera);},
         [&](Renderer& renderer,FlightHud& hud,unsigned ticks) {

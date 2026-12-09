@@ -226,6 +226,65 @@ void dogfight_ring(const Course& course) {
     require(Run::max_health>=150 && Run::pulse_damage<=10,"Dogfight needs a longer time to kill");
 }
 
+void dogfight_coop(const Course& course) {
+    Grid match(course,4,srf::EventSpeed::entry,0,3,DogfightDifficulty::easy,true);
+    auto peer=match;
+    std::array<unsigned,Grid::coop_waves> wave_sizes{};
+    bool saw_reinforcements=false;
+    for(unsigned tick=0;tick<Run::rate*240 && !match.finished();++tick) {
+        if(!match.reinforcement_ticks())wave_sizes[match.wave()-1]=unsigned(match.enemies().size());
+        saw_reinforcements|=match.reinforcement_ticks()!=0;
+        std::array<Input,Grid::capacity> inputs{};
+        for(unsigned seat=0;seat<inputs.size();++seat)inputs[seat]=match.controls_for(seat);
+        match.step(inputs);peer.step(inputs);
+        require(match.digest()==peer.digest(),"Co-op enemy state and reinforcement timers must replay deterministically");
+    }
+    require(wave_sizes==std::array{2u,3u,4u,5u,6u} && saw_reinforcements,"Co-op must grow each enemy wave after a break");
+    require(match.finished() && match.winner()==0 && match.waves_cleared()==Grid::coop_waves,"The squad should win by clearing every wave");
+    match.restart();
+    require(!match.finished() && match.squad_alive()==4 && match.waves_cleared()==0 && match.enemies_left()==2,
+        "A Co-op retry must restart the squad and enemy count");
+
+    for(unsigned tick=0;tick<Run::countdown_ticks;++tick)match.step(std::array<Input,4>{});
+    const auto place=[](const Run& p,Vec at) {
+        auto& craft=const_cast<Craft&>(p.craft());
+        craft.position=at;craft.yaw=craft.pitch=craft.bank=0;
+    };
+    const Vec start{-1400,600,-1520};
+    place(match.pilots()[0],start);place(match.pilots()[1],start+Vec{0,0,30});
+    place(match.pilots()[2],start+Vec{220,0,0});place(match.pilots()[3],start+Vec{-220,0,0});
+    place(match.enemies()[0],start+Vec{0,0,115});place(match.enemies()[1],start+Vec{280,0,115});
+    const auto enemy_hull=match.enemies()[0].health();
+    std::array<Input,Grid::capacity> fire{};fire[0].fire=true;
+    for(unsigned tick=0;tick<60;++tick)match.step(fire);
+    require(match.pilots()[1].health()==Run::max_health && match.enemies()[0].health()<enemy_hull,
+        "Squad shots must pass through wingmates and still hit enemies");
+
+    Grid endless(course,4,srf::EventSpeed::entry,0,3,DogfightDifficulty::easy,true,0);
+    const std::array<Vec,4> scattered{{{-1750,700,-920},{1480,700,-1150},{-680,700,1660},{1850,700,800}}};
+    const auto park_squad=[&] {
+        for(unsigned i=0;i<scattered.size();++i)place(endless.pilots()[i],scattered[i]);
+    };
+    for(unsigned tick=0;tick<Run::countdown_ticks;++tick) {park_squad();endless.step(std::array<Input,4>{});}
+    for(unsigned wave=1;wave<=10;++wave) {
+        require(endless.wave()==wave && endless.enemies_left()==wave+1,"Endless waves must keep growing beyond the active enemy cap");
+        while(endless.waves_cleared()<wave) {
+            for(const auto& enemy:endless.enemies()) {
+                for(const auto& pilot:endless.pilots()) {
+                    const auto dx=enemy.craft().position.x-pilot.craft().position.x;
+                    const auto dz=enemy.craft().position.z-pilot.craft().position.z;
+                    require(std::hypot(dx,dz)>=Grid::coop_spawn_clearance,"Every reinforcement must spawn away from every squad pilot");
+                }
+                place(enemy,{2800,550,0}); // Take this group beyond the arena to exercise the spawn logic without relying on aim.
+            }
+            require(endless.enemies().size()<=Grid::max_coop_enemies,"Endless waves must bound the active flight grid");
+            park_squad();endless.step(std::array<Input,4>{});
+        }
+        while(endless.reinforcement_ticks()) {park_squad();endless.step(std::array<Input,4>{});}
+    }
+    require(!endless.finished() && endless.waves_cleared()==10,"Endless must continue once the default and extended wave targets are passed");
+}
+
 void mixed_dogfight(const Course& course) {
     Grid match(course,4,srf::EventSpeed::entry,Grid::default_kill_goal,3,DogfightDifficulty::normal);
     std::array<Input,Grid::capacity> inputs{};
@@ -434,6 +493,7 @@ int main() {
         maneuvers_and_crashes(course);
         dogfight_ring(course);
         dogfight(course);
+        dogfight_coop(course);
         mixed_dogfight(course);
         opponent_hits(course);
         bot_grids(course);

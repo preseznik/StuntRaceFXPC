@@ -4481,6 +4481,18 @@ int wmain(int argc,wchar_t** argv) {
                 if(value.size()!=1 || value[0]<L'1' || value[0]>L'9')throw std::invalid_argument("--laps requires 1 to 9.");
                 quick_laps=flight_options.laps=watercraft_options.laps=unsigned(value[0]-L'0');
             }
+            else if(arg==L"--dogfight-coop")flight_options.coop=true;
+            else if(arg==L"--coop-waves" && i+1<argc) {
+                const std::wstring_view value=argv[++i];
+                constexpr auto max_waves=srf::flight::Grid::max_coop_waves;
+                if(value.empty() || value.size()>2 || !std::ranges::all_of(value,[](wchar_t c){return c>=L'0' && c<=L'9';}))
+                    throw std::invalid_argument("--coop-waves requires 1 to 20 waves, or 0 for Endless.");
+                unsigned waves=0;
+                for(auto digit:value)waves=10*waves+unsigned(digit-L'0');
+                if(waves>max_waves)throw std::invalid_argument("--coop-waves requires 1 to 20 waves, or 0 for Endless.");
+                flight_options.coop_waves=waves;
+            }
+            else if(arg==L"--coop-record-file" && i+1<argc)flight_options.coop_records=argv[++i];
             else if(arg==L"--dogfight-ai" && i+1<argc) {
                 const std::wstring_view id=argv[++i];
                 using srf::flight::DogfightDifficulty;
@@ -4765,7 +4777,11 @@ int wmain(int argc,wchar_t** argv) {
         if(!std::isfinite(simulation_hz) || simulation_hz<1 || simulation_hz>120 || steps>1000000 || fixed_control>65535 ||
            !std::isfinite(controls.yaw) || !std::isfinite(controls.pitch) || !std::isfinite(controls.zoom) || controls.zoom<=0 || controls.zoom>80 || controls.width<64 || controls.width>7680 || controls.height<64 || controls.height>4320)
             throw std::runtime_error("Camera or image dimensions are out of range");
-        if(flight_options.kill_goal && !flight)throw std::invalid_argument("Dogfight requires --flight caldera-run.");
+        if((flight_options.kill_goal || flight_options.coop) && !flight)throw std::invalid_argument("Dogfight requires --flight caldera-run.");
+        if(flight_options.coop && (flight_options.kill_goal || lan_drop_in || (lan_slot>=0 && flight_options.drivers!=srf::flight::Grid::capacity)))
+            throw std::invalid_argument("Dogfight Co-op uses four seats and wave objectives.");
+        if(!flight_options.coop_records.empty() && (!flight_options.coop || flight_options.coop_waves || lan_slot>=0))
+            throw std::invalid_argument("A native record file applies to solo Endless Co-op only.");
         if(watercraft) {
             if(flight || controls.race || launch_game || vr || (lan_drop_in && lan_slot<1) ||
                (lan_slot>=0 && (watercraft_options.drivers<2 || unsigned(lan_slot)>=watercraft_options.drivers || validate)))
@@ -4776,7 +4792,7 @@ int wmain(int argc,wchar_t** argv) {
             return play_watercraft(watercraft_options,controller_path,screenshot,borderless,graphics,lan_slot,lan_drop_in);
         }
         if(flight) {
-            if(flight_options.kill_goal && lan_slot<0)flight_options.drivers=srf::flight::Grid::capacity;
+            if((flight_options.kill_goal || flight_options.coop) && lan_slot<0)flight_options.drivers=srf::flight::Grid::capacity;
             if(controls.race || launch_game || vr || (lan_drop_in && lan_slot<1) ||
                (lan_slot>=0 && (flight_options.drivers<2 || unsigned(lan_slot)>=flight_options.drivers || validate)))
                 throw std::invalid_argument("Caldera Run supports desktop flight and two-to-four pilot LAN grids.");

@@ -1,0 +1,28 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="StuntRaceFX.Launcher.Modern.CoopLeaderboardDialog" x:ClassModifier="internal" Title="Endless leaderboard"
+        Width="520" SizeToContent="Height" WindowStartupLocation="CenterOwner" WindowStyle="None" ResizeMode="NoResize"
+        ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True" Background="{DynamicResource Base}">
+  <Window.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Paddock.xaml"/></ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Window.Resources>
+  <Border Background="{DynamicResource Base}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
+    <DockPanel>
+      <Border DockPanel.Dock="Top" Background="{DynamicResource Surface}" Padding="20,12">
+        <TextBlock Text="Endless leaderboard" Style="{StaticResource Heading}" FontSize="24" Margin="0"/>
+      </Border>
+      <Button DockPanel.Dock="Bottom" Content="Close" IsCancel="True" IsDefault="True"
+              HorizontalAlignment="Right" Margin="20,0,20,16" MinWidth="90"/>
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20">
+          <TextBlock x:Name="RankingClass" Style="{StaticResource Caption}"/>
+          <TextBlock Text="Solo" FontWeight="Bold" Margin="0,14,0,4"/>
+          <TextBlock x:Name="SoloScores" TextWrapping="Wrap"/>
+          <TextBlock Text="LAN squads" FontWeight="Bold" Margin="0,14,0,4"/>
+          <TextBlock x:Name="SquadScores" TextWrapping="Wrap"/>
+        </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
+  </Border>
+</Window>

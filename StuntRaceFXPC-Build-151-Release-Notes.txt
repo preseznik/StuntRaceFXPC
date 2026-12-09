@@ -1,0 +1,7 @@
+Stunt Race FX PC — Build 151
+
+- Fly Dogfight Co-op on Caldera Run with three AI wingmates in solo or a four-player squad on LAN. Fight progressively larger waves of enemy jets. New waves look for a spawn clear of your squad, giving you room to regroup.
+- Choose 1–20 waves or play Endless. The launcher’s local Endless leaderboards rank runs by waves cleared, with separate solo and LAN records for each difficulty and speed class.
+- The Co-op HUD puts the radar in the top right and stacks Wave, Enemies, and Squad in the top left. Each pilot has a jet icon. An underline marks your jet, and a red X marks a downed pilot.
+
+After updating, choose Rebuild game. For Dogfight Co-op over LAN, update and rebuild on all four PCs.

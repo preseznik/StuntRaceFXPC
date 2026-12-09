@@ -425,6 +425,8 @@ Mesh island(const Course& course) {
     return out;
 }
 
+constexpr std::array<unsigned,5> jet_markings{0xed6946,0x52c985,0x9b75e2,0xf5b943,0xff3e61};
+
 void jet(Mesh& out,const srf::flight::Craft& craft,unsigned livery=0) {
     const auto nose=srf::flight::forward(craft.yaw,craft.pitch);
     const Vec lateral{std::cos(craft.yaw),0,-std::sin(craft.yaw)};
@@ -441,9 +443,8 @@ void jet(Mesh& out,const srf::flight::Craft& craft,unsigned livery=0) {
     face({0,2.8f,-4},{0,1.42f,7},{1.42f,1.3f,3.8f},0x1d8fa1);
     for(int side:{-1,1}) {
         const float k=float(side);
-        panel({k*1.6f,.3f,2},{k*13,-1.7f,-5},{k*10,-1.8f,-9},{k*2,.1f,-6.8f},side>0?0xd9e4dc:0xacd1d1);
-        constexpr std::array<unsigned,4> markings{0xed6946,0x52c985,0x9b75e2,0xf5b943};
-        panel({k*10,-1.65f,-3.3f},{k*13,-1.61f,-5},{k*10,-1.71f,-9},{k*8,-1.16f,-8.4f},markings[livery]);
+        panel({k*1.6f,.3f,2},{k*13,-1.7f,-5},{k*10,-1.8f,-9},{k*2,.1f,-6.8f},livery==4?0x672c43:side>0?0xd9e4dc:0xacd1d1);
+        panel({k*10,-1.65f,-3.3f},{k*13,-1.61f,-5},{k*10,-1.71f,-9},{k*8,-1.16f,-8.4f},jet_markings[livery]);
         panel({k*3.1f,1.15f,-3},{k*5.7f,1.1f,-4},{k*5.8f,1.3f,-9},{k*3,1.7f,-8},0x84b0b7);
         panel({k*5.7f,1.1f,-4},{k*5.8f,1.3f,-9},{k*5.8f,-1.2f,-10},{k*5.7f,-1,-4},0x44576f);
         panel({k*3,1.7f,-8},{k*5.8f,1.3f,-9},{k*5.8f,-1.2f,-10},{k*3,-1.2f,-9},0x2d394e);

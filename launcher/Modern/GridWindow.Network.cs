@@ -39,19 +39,23 @@ internal partial class GridWindow
     {
         LanFlightMode.ItemsSource = GameContent.FlightModes;
         LanDifficulty.ItemsSource = Enum.GetValues<DogfightDifficulty>();
+        LanCoopWaves.ItemsSource = GameContent.CoopWaveChoices;
         async Task ChangeDogfight()
         {
             if (roomSync || LanFlightMode.SelectedIndex < 0) return;
             bool dogfight = LanFlightMode.SelectedIndex == 1;
-            settings = settings with { FlightDogfight = dogfight, FlightKillLimit = (int)LanKills.Value,
-                DogfightAi = LanDifficulty.SelectedItem is DogfightDifficulty ai ? ai : settings.DogfightAi };
+            settings = settings with { FlightDogfight = dogfight, FlightDogfightCoop = LanFlightMode.SelectedIndex == 2, FlightKillLimit = (int)LanKills.Value,
+                DogfightAi = LanDifficulty.SelectedItem is DogfightDifficulty ai ? ai : settings.DogfightAi,
+                DogfightCoopWaveLimit = LanCoopWaves.SelectedIndex >= 0 ? LanCoopWaves.SelectedIndex : settings.DogfightCoopWaveLimit };
             if (lobby is { Host: true, Closed: false, Racing: false } session)
-                await LobbyAction(() => session.SelectDogfight(GameContent.DogfightGoal(settings), settings.DogfightAi));
+                await LobbyAction(() => session.SelectDogfight(GameContent.DogfightGoal(settings), settings.DogfightAi,
+                    settings.FlightDogfightCoop, GameContent.CoopWaves(settings.DogfightCoopWaveLimit)));
             else UpdateRoom();
         }
         LanFlightMode.SelectionChanged += async (_, _) => await ChangeDogfight();
         LanKills.ValueChanged += async (_, _) => await ChangeDogfight();
         LanDifficulty.SelectionChanged += async (_, _) => await ChangeDogfight();
+        LanCoopWaves.SelectionChanged += async (_, _) => await ChangeDogfight();
         LanStyle.SelectionChanged += (_, _) => _ = RefreshLobbyPreview();
         Address.TextChanged += (_, _) => Join.IsEnabled = !connecting && !string.IsNullOrWhiteSpace(Address.Text);
         LanCar.SelectionChanged += async (_, _) =>
@@ -106,12 +110,15 @@ internal partial class GridWindow
         try
         {
             lobby?.Dispose();
-            session = new LanLobby(host, DriverName.Text, ((Vehicle)LanCar.SelectedItem).Id, grid =>
+            var vehicle = ((Vehicle)LanCar.SelectedItem).Id;
+            bool coop = settings.FlightDogfightCoop && GameContent.VehicleEvent(vehicle) == GameContent.FlightTrack;
+            session = new LanLobby(host, DriverName.Text, vehicle, grid =>
             {
                 var (snapshot, style) = Dispatcher.CheckAccess() ? LaunchSelection() : Dispatcher.Invoke(LaunchSelection);
                 return RaceLaunch.Start(snapshot, grid, style);
-            }, (int)Seats.SelectedItem, settings.CustomContent, settings.EnhancedPhysics, installed.Version >= GameContent.RacerPhysicsVersion,
-                installed.FlightRaces, installed.WatercraftRaces, settings.FlightSpeed, settings.WatercraftSpeed, GameContent.DogfightGoal(settings), settings.DogfightAi);
+            }, coop ? LanLobby.MaxDrivers : (int)Seats.SelectedItem, settings.CustomContent, settings.EnhancedPhysics, installed.Version >= GameContent.RacerPhysicsVersion,
+                installed.FlightRaces, installed.WatercraftRaces, settings.FlightSpeed, settings.WatercraftSpeed, GameContent.DogfightGoal(settings), settings.DogfightAi, coop,
+                GameContent.CoopWaves(settings.DogfightCoopWaveLimit));
             (LauncherSettings, RaceStyle) LaunchSelection() => (settings, (RaceStyle)LanStyle.SelectedIndex);
             lobby = session;
             session.Log += line => Dispatcher.InvokeAsync(() =>
@@ -154,20 +161,31 @@ internal partial class GridWindow
                 SetSpeedChoices(LanSpeed, eventCourse!, active ? session!.Speed : GameContent.SpeedFor(settings, eventCourse!));
             LanSpeed.IsEnabled = !racing && (!active || host);
             var dogfightGoal = active ? session!.DogfightGoal : GameContent.DogfightGoal(settings);
+            var coop = active ? session!.DogfightCoop : settings.FlightDogfightCoop && eventCourse == GameContent.FlightTrack;
             LanFlightField.Visibility = Show(eventCourse == GameContent.FlightTrack);
-            LanKillField.Visibility = Show(dogfightGoal > 0);
+            LanKillField.Visibility = Show(dogfightGoal > 0 || coop);
+            LanKillControls.Visibility = Show(dogfightGoal > 0);
+            LanCoopWavesField.Visibility = Show(coop);
+            LanCoopWaves.SelectedIndex = active ? session!.CoopWaveLimit : GameContent.CoopWaves(settings.DogfightCoopWaveLimit);
             LanDifficulty.SelectedItem = active && !host ? session!.DogfightAi : GameContent.AiDifficulty(settings.DogfightAi);
-            LanFlightMode.SelectedIndex = dogfightGoal > 0 ? 1 : 0;
+            bool allowCoop = !active || session!.Drivers.Length == LanLobby.MaxDrivers;
+            if (LanFlightMode.Items.Count != (allowCoop ? 3 : 2))
+                LanFlightMode.ItemsSource = allowCoop ? GameContent.FlightModes : GameContent.FlightModes[..2];
+            LanFlightMode.SelectedIndex = coop ? 2 : dogfightGoal > 0 ? 1 : 0;
             LanKills.Value = dogfightGoal > 0 ? dogfightGoal : GameContent.KillLimit(settings.FlightKillLimit);
             LanKillLabel.Text = $"Kill limit · {(int)LanKills.Value}";
             LanFlightMode.IsEnabled = LanKills.IsEnabled = LanDifficulty.IsEnabled = !racing && (!active || host);
+            LanCoopWaves.IsEnabled = LanDifficulty.IsEnabled;
             var courses = Courses(custom, session?.FlightAllowed == true, session?.WatercraftAllowed == true);
             if (!LanCourse.Items.Cast<GameCourse>().SequenceEqual(courses)) SetContentChoices(LanCourse, courses);
             if (active) LanCourse.SelectedItem = GameContent.Course(session!.Course);
             NetworkTitle.Text = active ? GameContent.Course(session!.Course).Name +
-                (dogfightGoal > 0 ? " · Dogfight" : session.EnhancedPhysics && !GameContent.IsEvent(session.Course) ? " · Enhanced physics" : "") : "Find a lobby";
+                (coop ? " · Dogfight Co-op" : dogfightGoal > 0 ? " · Dogfight" : session.EnhancedPhysics && !GameContent.IsEvent(session.Course) ? " · Enhanced physics" : "") : "Find a lobby";
             FindCard.Visibility = HostCard.Visibility = Show(!active); ChatCard.Visibility = RosterCard.Visibility = Show(active);
             HostCourse.Visibility = Go.Visibility = Force.Visibility = Show(host);
+            Force.Visibility = Show(host && !coop);
+            if (!active && coop) Seats.SelectedItem = LanLobby.MaxDrivers;
+            Seats.IsEnabled = !coop;
             Host.IsEnabled = !connecting; Join.IsEnabled = !connecting && Address.Text.Trim().Length > 0;
             DriverName.IsEnabled = !active && !connecting; LanCar.IsEnabled = !racing && !flying; LanStyle.IsEnabled = !racing;
             LanCourse.IsEnabled = !racing;
@@ -181,7 +199,8 @@ internal partial class GridWindow
             Ready.Content = session.Local.Ready ? "Unready" : "Ready"; Ready.IsEnabled = session.Connected && !racing;
             Go.IsEnabled = session.Connected && session.AllReady && !racing; Force.IsEnabled = !racing;
             Message.IsEnabled = session.Connected;
-            Waiting.Text = racing ? (dogfightGoal > 0 ? "Dogfight in progress" : "Race in progress") : !session.Connected ? "Waiting for drivers" : session.AllReady ? "All drivers ready" :
+            Waiting.Text = racing ? (coop ? "Co-op in progress" : dogfightGoal > 0 ? "Dogfight in progress" : "Race in progress") :
+                coop && seats.Any(d => d == null) ? "Dogfight Co-op needs four players" : !session.Connected ? "Waiting for drivers" : session.AllReady ? "All drivers ready" :
                 "Waiting for " + string.Join(", ", seats.Where(d => d is { Ready: false }).Select(d => d!.Name));
         }
         finally { roomSync = false; }
@@ -192,6 +211,9 @@ internal partial class GridWindow
         catch (Exception ex) { if (!closed) Say(ex.Message); }
         finally { if (!closed) UpdateRoom(); }
     }
+    private void OpenLanCoopLeaderboard(object sender, RoutedEventArgs e) =>
+        new CoopLeaderboardDialog(this, (DogfightDifficulty)LanDifficulty.SelectedItem,
+            lobby is { Closed: false } session ? session.Speed : GameContent.SpeedFor(settings, GameContent.FlightTrack)).ShowDialog();
     private async void ReadyClick(object sender, RoutedEventArgs e) { if (lobby is { } session) await LobbyAction(() => session.SetDriver(session.Local.Car, !session.Local.Ready)); }
     private async void GoClick(object sender, RoutedEventArgs e) { if (lobby is { } session) await LobbyAction(() => session.Start(false)); }
     private async void ForceClick(object sender, RoutedEventArgs e) { if (lobby is { } session) await LobbyAction(() => session.Start(true)); }

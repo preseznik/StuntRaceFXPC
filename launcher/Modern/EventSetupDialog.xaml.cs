@@ -39,17 +39,22 @@ internal partial class EventSetupDialog : Window
         void RefreshMode()
         {
             bool dogfight = flight && FlightMode.SelectedIndex == 1;
-            KillLimitField.Visibility = dogfight ? Visibility.Visible : Visibility.Collapsed;
-            RaceLapsField.Visibility = race && !dogfight ? Visibility.Visible : Visibility.Collapsed;
+            bool coop = flight && FlightMode.SelectedIndex == 2;
+            KillLimitField.Visibility = dogfight || coop ? Visibility.Visible : Visibility.Collapsed;
+            KillLimitControls.Visibility = dogfight ? Visibility.Visible : Visibility.Collapsed;
+            CoopWavesField.Visibility = coop ? Visibility.Visible : Visibility.Collapsed;
+            RaceLapsField.Visibility = race && !dogfight && !coop ? Visibility.Visible : Visibility.Collapsed;
             KillLimitLabel.Text = $"Kill limit · {(int)KillLimit.Value}";
             var laps = (int)(RaceLapsChoice.SelectedItem ?? GameContent.RaceLaps(settings));
-            EventFormat.Text = dogfight ? $"Dogfight against 3 bots · First to {(int)KillLimit.Value} · {RaceLaunch.StyleName(style)}" :
+            EventFormat.Text = coop ? $"{GameContent.CoopWaveLabel(CoopWaves.SelectedIndex)} · 3 AI wingmates · {RaceLaunch.StyleName(style)}" :
+                dogfight ? $"Dogfight against 3 bots · First to {(int)KillLimit.Value} · {RaceLaunch.StyleName(style)}" :
                 $"{(race ? $"Quick Race against 3 bots · {laps} {(laps == 1 ? "lap" : "laps")}" : "Solo time trial · Unlimited laps")} · {format} · {RaceLaunch.StyleName(style)}";
-            LaunchEvent.Content = dogfight ? "Start Dogfight" : race ? "Start race" : "Start time trial";
+            LaunchEvent.Content = coop ? "Start Co-op" : dogfight ? "Start Dogfight" : race ? "Start race" : "Start time trial";
             if (flight)
                 ControlGuide.Text = "WASD / Xbox stick to fly. Up / A to accelerate, Down / LT to brake, Space / X to boost, F / RT to fire. " +
                     "LB / RB (L1 / R1) or Z / X roll left or right. Hold Shift / Y and flick left–right or right–left to roll, or down–up to loop. Release the upward input at the top to reverse course. " +
-                    (dogfight ? "Fight across the island. Collect cyan shields and fly through rotating gold rings for a surge of speed. Hull regenerates after three seconds without a hit." : "Backspace / View to recover.");
+                    (dogfight || coop ? "Collect cyan shields and fly through rotating gold rings for a surge of speed. Hull regenerates after three seconds without a hit." : "Backspace / View to recover.") +
+                    (coop ? " Downed pilots rejoin when the squad clears the wave." : "");
         }
         VehicleChoice.ItemsSource = flight ? new[] { "Tern-7" } : new[] { "Skimmer (seated)", "Switchback (stand-up)" };
         VehicleChoice.IsEnabled = !flight;
@@ -57,15 +62,18 @@ internal partial class EventSetupDialog : Window
         SpeedChoice.ItemsSource = GameContent.SpeedOptions(course);
         SpeedChoice.SelectedIndex = Array.IndexOf(GameContent.EventSpeeds, GameContent.SpeedFor(settings, course));
         FlightControls.Visibility = flight ? Visibility.Visible : Visibility.Collapsed;
-        FlightMode.ItemsSource = new[] { race ? "Quick Race" : "Time trial", "Dogfight" };
-        FlightMode.SelectedIndex = settings.FlightDogfight ? 1 : 0;
+        FlightMode.ItemsSource = new[] { race ? "Quick Race" : "Time trial", "Dogfight", GameContent.DogfightCoopName };
+        FlightMode.SelectedIndex = settings.FlightDogfightCoop ? 2 : settings.FlightDogfight ? 1 : 0;
         RaceLapsChoice.ItemsSource = Enumerable.Range(1, GameContent.MaxRaceLaps).ToArray();
         RaceLapsChoice.SelectedItem = GameContent.RaceLaps(settings);
         AiDifficultyChoice.ItemsSource = Enum.GetValues<DogfightDifficulty>();
         AiDifficultyChoice.SelectedItem = GameContent.AiDifficulty(settings.DogfightAi);
+        CoopWaves.ItemsSource = GameContent.CoopWaveChoices;
+        CoopWaves.SelectedIndex = GameContent.CoopWaves(settings.DogfightCoopWaveLimit);
         KillLimit.Value = GameContent.KillLimit(settings.FlightKillLimit);
         FlightMode.SelectionChanged += (_, _) => RefreshMode();
         KillLimit.ValueChanged += (_, _) => RefreshMode();
+        CoopWaves.SelectionChanged += (_, _) => RefreshMode();
         RaceLapsChoice.SelectionChanged += (_, _) => RefreshMode();
         RefreshMode();
         StickChoice.ItemsSource = new[] { "Left stick", "Right stick" };
@@ -107,12 +115,15 @@ internal partial class EventSetupDialog : Window
 
     private string Watercraft() => GameContent.WatercraftModels[Math.Max(0, VehicleChoice.SelectedIndex)];
 
+    private void OpenCoopLeaderboard(object sender, RoutedEventArgs e) =>
+        new CoopLeaderboardDialog(this, (DogfightDifficulty)AiDifficultyChoice.SelectedItem, ((SpeedOption)SpeedChoice.SelectedItem).Speed).ShowDialog();
+
     private void Confirm(object sender, RoutedEventArgs e)
     {
         var edits = course == GameContent.FlightTrack
             ? initial with { FlightRightStick = StickChoice.SelectedIndex == 1, InvertFlightPitch = InvertPitch.IsChecked == true,
-                FlightDogfight = FlightMode.SelectedIndex == 1, FlightKillLimit = (int)KillLimit.Value,
-                DogfightAi = (DogfightDifficulty)AiDifficultyChoice.SelectedItem }
+                FlightDogfight = FlightMode.SelectedIndex == 1, FlightDogfightCoop = FlightMode.SelectedIndex == 2, FlightKillLimit = (int)KillLimit.Value,
+                DogfightAi = (DogfightDifficulty)AiDifficultyChoice.SelectedItem, DogfightCoopWaveLimit = CoopWaves.SelectedIndex }
             : initial with { Watercraft = Watercraft() };
         if (RaceLapsField.Visibility == Visibility.Visible) edits = edits with { QuickRaceLaps = (int)RaceLapsChoice.SelectedItem };
         Choice = GameContent.WithSpeed(edits, course, ((SpeedOption)SpeedChoice.SelectedItem).Speed);

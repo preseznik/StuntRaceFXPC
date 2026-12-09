@@ -3,6 +3,7 @@
 #include "srf/event_speed.hpp"
 #include "srf/fixed_step_clock.hpp"
 #include "srf/lap_timer.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -191,8 +192,10 @@ class Grid {
 public:
     static constexpr unsigned capacity=4;
     static constexpr unsigned max_kill_goal=15, default_kill_goal=5;
+    static constexpr unsigned coop_waves=5,max_coop_waves=20,max_coop_enemies=8;
+    static constexpr float coop_spawn_clearance=950.f;
     explicit Grid(const Course& course,unsigned drivers,EventSpeed speed=EventSpeed::entry,unsigned kill_goal=0,
-                  unsigned race_laps=1,DogfightDifficulty difficulty=DogfightDifficulty::hard);
+                  unsigned race_laps=1,DogfightDifficulty difficulty=DogfightDifficulty::hard,bool coop=false,unsigned wave_limit=coop_waves);
     void restart();
     void step(std::span<const Input> inputs);
     const std::vector<Run>& pilots() const { return pilots_; }
@@ -202,7 +205,16 @@ public:
     unsigned kill_goal() const { return kill_goal_; }
     unsigned kills(unsigned seat) const { return kills_[seat]; }
     bool shield_active(unsigned index) const { return shield_cooldown_[index]==0; }
-    unsigned result(unsigned seat) const { return kill_goal_?kills_[seat]:unsigned(pilots_[seat].finished()); }
+    bool coop() const { return coop_; }
+    bool combat() const { return coop_ || kill_goal_; }
+    const std::vector<Run>& enemies() const { return enemies_; }
+    unsigned waves_cleared() const { return waves_cleared_; }
+    unsigned wave_limit() const { return wave_limit_; }
+    unsigned wave() const { return wave_limit_?std::min(waves_cleared_+1,wave_limit_):waves_cleared_+1; }
+    unsigned reinforcement_ticks() const { return reinforcement_ticks_; }
+    unsigned enemies_left() const;
+    unsigned squad_alive() const;
+    unsigned result(unsigned seat) const { return coop_?waves_cleared_:kill_goal_?kills_[seat]:unsigned(pilots_[seat].finished()); }
     Input controls_for(unsigned seat) const;
     std::uint32_t digest() const;
 private:
@@ -210,13 +222,23 @@ private:
     const unsigned kill_goal_;
     const unsigned race_laps_;
     const DogfightDifficulty difficulty_;
+    const EventSpeed speed_;
+    const bool coop_;
+    const unsigned wave_limit_;
     std::vector<Run> pilots_;
+    std::vector<Run> enemies_;
     std::optional<unsigned> winner_;
     std::array<unsigned,capacity> finishing_positions_{};
     std::array<unsigned,capacity> kills_{};
     std::array<unsigned,Course::shields.size()> shield_cooldown_{};
     unsigned finishers_{};
     unsigned ticks_{},finish_tick_{};
+    unsigned waves_cleared_{},reinforcement_ticks_{},reinforcements_pending_{};
+    void start_wave();
+    void spawn_reinforcements();
+    void step_coop(std::span<const Input> inputs);
+    void collect_shields(std::span<const bool> moved);
+    Input combat_input(const Run& pilot,std::span<const Run> opponents,unsigned seat,DogfightDifficulty difficulty,bool can_resupply) const;
 };
 
 // Deterministic reference inputs for the build's course check and gameplay tests.

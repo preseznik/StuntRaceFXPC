@@ -20,15 +20,31 @@ internal static class FlightLaunch
         var style = lanStyle ?? RaceLaunch.Style(settings);
         var info = PrepareDesktopEvent(settings, stage, style, "--flight", GameContent.FlightTrack, lan?.Speed);
         var goal = lan?.DogfightGoal ?? GameContent.DogfightGoal(settings);
-        if (race || goal != 0)
+        bool coop = lan?.DogfightCoop ?? settings.FlightDogfightCoop;
+        if (race || goal != 0 || coop)
         {
             info.ArgumentList.Add("--flight-drivers");
             info.ArgumentList.Add((lan?.Cars.Length ?? LanLobby.MaxDrivers).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        if (coop)
+        {
+            var waves = lan?.CoopWaveLimit ?? GameContent.CoopWaves(settings.DogfightCoopWaveLimit);
+            info.ArgumentList.Add("--dogfight-coop");
+            info.ArgumentList.Add("--coop-waves");
+            info.ArgumentList.Add(waves.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (waves == 0 && lan == null)
+            {
+                info.ArgumentList.Add("--coop-record-file");
+                info.ArgumentList.Add(DogfightCoopLeaderboard.NewSoloSession(GameContent.AiDifficulty(settings.DogfightAi), GameContent.SpeedFor(settings, GameContent.FlightTrack)));
+            }
         }
         if (goal != 0)
         {
             info.ArgumentList.Add("--dogfight");
             info.ArgumentList.Add(goal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        if (goal != 0 || coop)
+        {
             info.ArgumentList.Add("--dogfight-ai");
             info.ArgumentList.Add(GameContent.AiDifficulty(lan?.DogfightAi ?? settings.DogfightAi).ToString().ToLowerInvariant());
         }
@@ -98,7 +114,7 @@ internal static class FlightLaunch
     }
 }
 
-internal sealed record FlightControls(bool RightStick, bool InvertPitch, EventSpeed Speed, bool Dogfight, int KillLimit, DogfightDifficulty Ai);
+internal sealed record FlightControls(bool RightStick, bool InvertPitch, EventSpeed Speed, bool Dogfight, int KillLimit, DogfightDifficulty Ai, bool Coop, int CoopWaves);
 
 internal sealed class FlightDialog : Form
 {
@@ -108,8 +124,9 @@ internal sealed class FlightDialog : Form
     private readonly ComboBox mode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, AccessibleName = "Flight launch mode" };
     private readonly TrackBar kills = new() { Minimum = 1, Maximum = GameContent.MaxKillLimit, Width = 200, AutoSize = true, AccessibleName = "Kill limit" };
     private readonly ComboBox ai = new() { Width = 150, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "AI difficulty" };
+    private readonly ComboBox waves = new() { Width = 150, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Enemy waves" };
     internal FlightControls SelectedControls => new(stick.SelectedIndex == 1, invert.Checked, ((SpeedOption)speed.SelectedItem!).Speed,
-        mode.SelectedIndex == 1, kills.Value, ai.SelectedItem is DogfightDifficulty choice ? choice : DogfightDifficulty.Easy);
+        mode.SelectedIndex == 1, kills.Value, (DogfightDifficulty)ai.SelectedItem!, mode.SelectedIndex == 2, waves.SelectedIndex);
 
     internal FlightDialog(LauncherSettings settings, LauncherLook look, string? stage, bool race)
     {
@@ -147,7 +164,7 @@ internal sealed class FlightDialog : Form
         var power = new FlowLayoutPanel { AutoSize = true };
         power.Controls.AddRange([new Label { Text = "Speed class", AutoSize = true, Margin = new Padding(3, 7, 3, 3) }, speed]);
         panel.Controls.Add(power);
-        mode.Items.AddRange([race ? "Quick Race" : "Time trial", "Dogfight"]);
+        mode.Items.AddRange([race ? "Quick Race" : "Time trial", "Dogfight", GameContent.DogfightCoopName]);
         ai.Items.AddRange(Enum.GetValues<DogfightDifficulty>().Cast<object>().ToArray());
         ai.SelectedItem = GameContent.AiDifficulty(settings.DogfightAi);
         kills.Value = GameContent.KillLimit(settings.FlightKillLimit);
@@ -155,33 +172,43 @@ internal sealed class FlightDialog : Form
         var config = new FlowLayoutPanel { AutoSize = true };
         config.Controls.AddRange([goal, kills]);
         var difficulty = LauncherDesign.FieldBox("AI difficulty", ai);
+        waves.Items.AddRange(GameContent.CoopWaveChoices);
+        waves.SelectedIndex = GameContent.CoopWaves(settings.DogfightCoopWaveLimit);
+        var wavesField = LauncherDesign.FieldBox("Enemy waves", waves);
         panel.Controls.Add(LauncherDesign.FieldBox("Flight launch mode", mode));
         panel.Controls.Add(difficulty);
         panel.Controls.Add(config);
+        panel.Controls.Add(wavesField);
         if (stage == null)
             panel.Controls.Add(new Label { Text = "Rebuild in Settings → Game files to fly Caldera Run in this style.", AutoSize = true });
         var actions = new FlowLayoutPanel { AutoSize = true };
         var launch = new Button { Text = "Fly Caldera Run", AutoSize = true, DialogResult = DialogResult.OK, Enabled = stage != null, Tag = SurfaceRole.Primary };
         var close = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
-        actions.Controls.AddRange([launch, close]); panel.Controls.Add(actions);
+        var records = new Button { Text = "Endless leaderboard", AutoSize = true };
+        records.Click += (_, _) => DogfightCoopLeaderboardDialog.Show(this, look, (DogfightDifficulty)ai.SelectedItem!, (SpeedOption)speed.SelectedItem!);
+        actions.Controls.AddRange([launch, close, records]); panel.Controls.Add(actions);
         void RefreshMode()
         {
             bool dogfight = mode.SelectedIndex == 1;
+            bool coop = mode.SelectedIndex == 2;
             config.Visible = dogfight;
-            difficulty.Visible = dogfight;
+            difficulty.Visible = dogfight || coop;
+            wavesField.Visible = records.Visible = coop;
             goal.Text = $"Kill limit · {kills.Value}";
-            format.Text = dogfight ? $"Dogfight against 3 bots · {RaceLaunch.StyleName(style)}" :
+            format.Text = coop ? $"{GameContent.CoopWaveLabel(waves.SelectedIndex)} · 3 AI wingmates · {RaceLaunch.StyleName(style)}" :
+                dogfight ? $"Dogfight against 3 bots · {RaceLaunch.StyleName(style)}" :
                 (race ? $"Quick Race · {GameContent.RaceLaps(settings)} laps · {GameContent.CalderaRunRingCount} rings per lap · {RaceLaunch.StyleName(style)}" :
                     $"Solo time trial · Unlimited laps · {GameContent.CalderaRunRingCount} rings per lap · {RaceLaunch.StyleName(style)}");
             guide.Text = "WASD / Xbox stick to fly · Up / A to accelerate · Down / LT to brake\nSpace / X to boost · F / RT to fire\n" +
                 "LB / RB (L1 / R1) or Z / X to roll left / right.\n" +
                 "Hold Shift / Y. Flick left–right or right–left (A–D or D–A) to roll.\nFlick down–up (S–W) to loop. Release upward input at the top to reverse." +
-                (dogfight ? "\nCollect cyan shields and fly through rotating gold rings for a speed surge.\nHull regenerates after three seconds without a hit." : " · Backspace / View to recover");
-            launch.Text = dogfight ? "Start Dogfight" : "Fly Caldera Run";
+                (dogfight || coop ? "\nCollect cyan shields and fly through rotating gold rings for a speed surge.\nHull regenerates after three seconds without a hit." : " · Backspace / View to recover");
+            launch.Text = coop ? "Start Co-op" : dogfight ? "Start Dogfight" : "Fly Caldera Run";
         }
         kills.ValueChanged += (_, _) => RefreshMode();
+        waves.SelectedIndexChanged += (_, _) => RefreshMode();
         mode.SelectedIndexChanged += (_, _) => RefreshMode();
-        mode.SelectedIndex = settings.FlightDogfight ? 1 : 0;
+        mode.SelectedIndex = settings.FlightDogfightCoop ? 2 : settings.FlightDogfight ? 1 : 0;
         AcceptButton = launch; CancelButton = close;
         Controls.Add(panel);
         LauncherDesign.For(look).Apply(this);

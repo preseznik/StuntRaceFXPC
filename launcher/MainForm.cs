@@ -107,6 +107,8 @@ internal sealed partial class MainForm : Form
     private string roadCar = "4wd", watercraftVehicle = GameContent.Skimmer;
     private EventSpeed flightSpeed, watercraftSpeed;
     private bool flightDogfight;
+    private bool flightDogfightCoop;
+    private int flightCoopWaveLimit = GameContent.DogfightCoopWaves;
     private int flightKillLimit = GameContent.DefaultKillLimit;
     private DogfightDifficulty dogfightAi;
     private readonly ComboBox eventSpeedChoice = new() { Name = "EventSpeed", AccessibleName = "Speed class", DropDownStyle = ComboBoxStyle.DropDownList };
@@ -536,6 +538,8 @@ internal sealed partial class MainForm : Form
             watercraftVehicle = GameContent.WatercraftModel(settings.Watercraft);
             flightSpeed = GameContent.ValidSpeed(settings.FlightSpeed);
             flightDogfight = settings.FlightDogfight;
+            flightDogfightCoop = settings.FlightDogfightCoop;
+            flightCoopWaveLimit = GameContent.CoopWaves(settings.DogfightCoopWaveLimit);
             flightKillLimit = GameContent.KillLimit(settings.FlightKillLimit);
             dogfightAi = GameContent.AiDifficulty(settings.DogfightAi);
             quickLaps.SelectedItem = GameContent.RaceLaps(settings);
@@ -625,7 +629,7 @@ internal sealed partial class MainForm : Form
             EnhancedPhysics: enhancedPhysics.Checked, Upscaling: ReadUpscaling(), ExclusiveFullscreen: display.ExclusiveFullscreen,
             SkipPreviews: skipPreviews.Checked, FlightRightStick: flightRightStick, InvertFlightPitch: invertFlightPitch, Watercraft: watercraftVehicle,
             FlightSpeed: flightSpeed, WatercraftSpeed: watercraftSpeed, FlightDogfight: flightDogfight, FlightKillLimit: flightKillLimit,
-            ClassicDisplayProfile: classicDisplayProfile, DogfightAi: dogfightAi,
+            ClassicDisplayProfile: classicDisplayProfile, DogfightAi: dogfightAi, FlightDogfightCoop: flightDogfightCoop, DogfightCoopWaveLimit: flightCoopWaveLimit,
             QuickRaceLaps: quickLaps.SelectedItem is int laps ? laps : GameContent.DefaultRaceLaps);
         var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         var size = IsHandleCreated && bounds.Width > 0 && bounds.Height > 0
@@ -683,6 +687,7 @@ internal sealed partial class MainForm : Form
         var distance = laps == 1 ? "1 lap" : $"{laps} laps";
         session.Text = NormalVr ? "Use your gamepad or keyboard to navigate the menus in the headset." :
             VrSelected ? $"{vrCar.Text} • Bonnet view • F2 or right stick to recenter." :
+            flight && flightDogfightCoop ? $"{GameContent.CoopWaveLabel(flightCoopWaveLimit)} · three AI wingmates." :
             flight && flightDogfight ? $"Dogfight against three opponents. First to {flightKillLimit} wins." :
             quick ? $"{distance} against three {(watercraft ? "riders" : "opponents")}." : "Start at the title screen and choose an event in-game.";
         controller.Enabled = active == null && !string.IsNullOrWhiteSpace(output.Text);
@@ -723,7 +728,7 @@ internal sealed partial class MainForm : Form
         RefreshDrivingSettings();
         if (quick && enhancedPhysics.Checked && !physicsAvailable) launch.Enabled = false;
         classicRasterAvailable = record?.ContentVersion >= GameContent.ClassicRasterVersion;
-        quickLapsLabel.Visible = quickLaps.Visible = QuickRaceSelected && !(CourseId == GameContent.FlightTrack && flightDogfight && !VrSelected);
+        quickLapsLabel.Visible = quickLaps.Visible = QuickRaceSelected && !(CourseId == GameContent.FlightTrack && (flightDogfight || flightDogfightCoop) && !VrSelected);
         quickLaps.Enabled = record?.QuickRaceLapSetup == true;
         var editStyle = editingProfile == "VR" ? SelectedStyle : editingProfile switch { "N64 Mode" => RaceStyle.N64, "Remastered" => RaceStyle.Remastered, _ => RaceStyle.Original };
         classicSnes.Visible = editStyle == RaceStyle.Original;
@@ -848,12 +853,14 @@ internal sealed partial class MainForm : Form
             invertFlightPitch = choice.InvertPitch;
             flightSpeed = choice.Speed;
             flightDogfight = choice.Dogfight;
+            flightDogfightCoop = choice.Coop;
+            flightCoopWaveLimit = choice.CoopWaves;
             flightKillLimit = choice.KillLimit;
             dogfightAi = choice.Ai;
             RefreshLaunch();
             SaveSettings();
             using var game = BuildPipeline.Start(FlightLaunch.Prepare(CurrentSettings(), race));
-            status.Text = flightDogfight ? "Dogfight launched." : "Caldera Run launched.";
+            status.Text = flightDogfightCoop ? "Dogfight Co-op launched." : flightDogfight ? "Dogfight launched." : "Caldera Run launched.";
         }
         catch (Exception error) { ShowError(error); }
     }

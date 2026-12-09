@@ -209,8 +209,15 @@
             <StackPanel x:Name="SetupDogfightField" Visibility="Collapsed">
               <TextBlock Text="AI difficulty" Style="{StaticResource Caption}"/>
               <ComboBox x:Name="SetupDifficulty" AutomationProperties.Name="AI difficulty"/>
-              <TextBlock Text="Kill limit" Style="{StaticResource Caption}"/>
-              <ComboBox x:Name="SetupKills" AutomationProperties.Name="Kill limit"/>
+              <StackPanel x:Name="SetupKillsField">
+                <TextBlock Text="Kill limit" Style="{StaticResource Caption}"/>
+                <ComboBox x:Name="SetupKills" AutomationProperties.Name="Kill limit"/>
+              </StackPanel>
+              <StackPanel x:Name="SetupCoopWavesField" Visibility="Collapsed">
+                <TextBlock Text="Enemy waves" Style="{StaticResource Caption}"/>
+                <ComboBox x:Name="SetupCoopWaves" AutomationProperties.Name="Enemy waves"/>
+                <Button Content="Endless leaderboard" Click="OpenSoloCoopLeaderboard" Margin="0,5,0,0"/>
+              </StackPanel>
             </StackPanel>
             <StackPanel x:Name="DeskCourseField">
               <TextBlock Text="Course" Style="{StaticResource Caption}"/>
@@ -343,9 +350,16 @@
                 <StackPanel x:Name="LanKillField" Visibility="Collapsed">
                   <TextBlock Text="AI difficulty" Style="{StaticResource Caption}"/>
                   <ComboBox x:Name="LanDifficulty" AutomationProperties.Name="LAN AI difficulty"/>
-                  <TextBlock x:Name="LanKillLabel" Style="{StaticResource Caption}"/>
-                  <Slider x:Name="LanKills" Minimum="1" Maximum="15" TickFrequency="1" IsSnapToTickEnabled="True"
-                          AutomationProperties.Name="LAN kill limit"/>
+                  <StackPanel x:Name="LanKillControls">
+                    <TextBlock x:Name="LanKillLabel" Style="{StaticResource Caption}"/>
+                    <Slider x:Name="LanKills" Minimum="1" Maximum="15" TickFrequency="1" IsSnapToTickEnabled="True"
+                            AutomationProperties.Name="LAN kill limit"/>
+                  </StackPanel>
+                  <StackPanel x:Name="LanCoopWavesField" Visibility="Collapsed">
+                    <TextBlock Text="Enemy waves" Style="{StaticResource Caption}"/>
+                    <ComboBox x:Name="LanCoopWaves" AutomationProperties.Name="LAN enemy waves"/>
+                    <Button Content="Endless leaderboard" Click="OpenLanCoopLeaderboard" Margin="0,5,0,0"/>
+                  </StackPanel>
                 </StackPanel>
               </StackPanel>
               <TextBlock Text="Your visual style" Style="{StaticResource Caption}"/>

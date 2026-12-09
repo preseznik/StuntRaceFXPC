@@ -1,13 +1,21 @@
 namespace {
 struct FlightOptions {
-    bool right_stick{},invert_pitch{},validate{};
+    bool right_stick{},invert_pitch{},validate{},coop{};
     unsigned drivers=1;
     unsigned kill_goal{};
     unsigned laps=3;
+    unsigned coop_waves=srf::flight::Grid::coop_waves;
     srf::flight::DogfightDifficulty difficulty=srf::flight::DogfightDifficulty::easy;
     srf::EventSpeed speed{};
     std::wstring_view view=L"lagoon";
+    std::filesystem::path coop_records;
 };
+
+void record_coop_wave(const FlightOptions& options,unsigned attempt,unsigned cleared) {
+    if(options.coop_records.empty())return;
+    std::ofstream record(options.coop_records,std::ios::app);
+    record<<attempt<<'\t'<<cleared<<'\n';
+}
 
 struct FlightHud {
     HDC dc=CreateCompatibleDC(nullptr);
@@ -74,18 +82,19 @@ struct FlightHud {
         Polygon(dc,tip.data(),int(tip.size()));
         SelectObject(dc,old_brush);SelectObject(dc,old_pen);
     }
-    void stunt_status(const srf::flight::Run& run,COLORREF color) {
+    void stunt_status(const srf::flight::Run& run,COLORREF color,int y=45) {
         using srf::flight::Maneuver;
         switch(run.maneuver()) {
-        case Maneuver::barrel_roll: text(L"BARREL ROLL",0,45,color,true);break;
-        case Maneuver::loop: text(L"HOLD UP FOR FULL LOOP",0,45,color,true);break;
-        case Maneuver::half_loop_exit: text(L"HALF LOOP",0,45,color,true);break;
+        case Maneuver::barrel_roll: text(L"BARREL ROLL",0,y,color,true);break;
+        case Maneuver::loop: text(L"HOLD UP FOR FULL LOOP",0,y,color,true);break;
+        case Maneuver::half_loop_exit: text(L"HALF LOOP",0,y,color,true);break;
         case Maneuver::none: break;
         }
     }
     void radar(const srf::flight::Run& run,const srf::flight::Grid& grid,unsigned seat) {
         using namespace srf::flight;
-        constexpr int x=177,y=76,r=21;
+        const int x=grid.coop()?181:177,y=grid.coop()?26:76;
+        constexpr int r=21;
         const auto old_brush=SelectObject(dc,GetStockObject(DC_BRUSH));
         const auto old_pen=SelectObject(dc,GetStockObject(DC_PEN));
         SetDCBrushColor(dc,RGB(14,32,47)); SetDCPenColor(dc,RGB(89,138,152));
@@ -100,55 +109,105 @@ struct FlightHud {
             SetDCBrushColor(dc,color);
             FillRect(dc,&area,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         };
-        for(unsigned i=0;i<grid.pilots().size();++i) {
-            if(i==seat || grid.pilots()[i].down_ticks())continue;
-            const auto offset=grid.pilots()[i].craft().position-craft.position;
+        const auto blip=[&](const Run& contact,COLORREF color) {
+            if(&contact==&run || contact.down_ticks() || contact.health()<=0)return;
+            const auto offset=contact.craft().position-craft.position;
             const auto spread=std::max(1850.f,std::hypot(offset.x,offset.z));
             const auto radius=float(r-3)/spread;
-            dot_at(x+int(std::lround(dot(offset,side)*radius)),y-int(std::lround(dot(offset,nose)*radius)),1,RGB(255,73,71));
-        }
+            dot_at(x+int(std::lround(dot(offset,side)*radius)),y-int(std::lround(dot(offset,nose)*radius)),1,color);
+        };
+        for(unsigned i=0;i<grid.pilots().size();++i)if(i!=seat)blip(grid.pilots()[i],grid.coop()?RGB(112,229,246):RGB(255,73,71));
+        for(const auto& enemy:grid.enemies())blip(enemy,RGB(255,73,71));
         dot_at(x,y,1,RGB(230,250,255));
         dot_at(x,y-2,0,RGB(230,250,255));
         SelectObject(dc,old_brush);SelectObject(dc,old_pen);
     }
-    void draw(Renderer& renderer,const srf::flight::Course& course,const srf::flight::Run& run,
+    void squad_icons(const srf::flight::Grid& grid,unsigned seat) {
+        constexpr std::array<POINT,11> silhouette{{{0,-6},{2,-2},{6,2},{6,5},{2,3},{1,6},
+            {-1,6},{-2,3},{-6,5},{-6,2},{-2,-2}}};
+        const auto brush=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+        const auto old_brush=SelectObject(dc,brush);
+        const auto old_pen=SelectObject(dc,GetStockObject(DC_PEN));
+        for(unsigned i=0;i<grid.pilots().size();++i) {
+            const int x=45+18*int(i),y=37;
+            const bool alive=grid.pilots()[i].health()>0;
+            const auto paint=flight_art::jet_markings[i];
+            auto shape=silhouette;
+            for(auto& point:shape) {point.x+=x;point.y+=y;}
+            SetDCPenColor(dc,RGB(14,22,32));
+            SetDCBrushColor(dc,alive?RGB(paint>>16,(paint>>8)&255,paint&255):RGB(83,100,116));
+            Polygon(dc,shape.data(),int(shape.size()));
+            if(alive) {
+                const RECT cockpit{x-1,y-2,x+2,y+2};
+                SetDCBrushColor(dc,RGB(236,245,242));
+                FillRect(dc,&cockpit,brush);
+            }else {
+                SetDCPenColor(dc,RGB(255,87,83));
+                MoveToEx(dc,x-4,y-3,nullptr);LineTo(dc,x+5,y+6);
+                MoveToEx(dc,x+4,y-3,nullptr);LineTo(dc,x-5,y+6);
+            }
+            if(i==seat) {
+                const RECT marker{x-2,y+7,x+3,y+8};
+                SetDCBrushColor(dc,RGB(236,245,242));
+                FillRect(dc,&marker,brush);
+            }
+        }
+        SelectObject(dc,old_brush);SelectObject(dc,old_pen);
+    }
+    void draw(Renderer& renderer,const srf::flight::Course& course,const srf::flight::Run& run,const srf::flight::Run& view,
               bool paused,bool ready,float recovery_notice,const srf::flight::Grid* grid,unsigned seat) {
         using namespace srf::flight;
         std::fill_n(pixels,rgba.size(),0);
         constexpr auto gold=RGB(255,215,104),white=RGB(242,247,241),blue=RGB(127,239,243),pink=RGB(250,142,237);
-        if(grid && grid->kill_goal()) {
-            text(L"DOGFIGHT  /  FIRST TO "+std::to_wstring(grid->kill_goal()),0,3,gold,true);
-            for(unsigned i=0;i<grid->pilots().size();++i)
-                text(L"P"+std::to_wstring(i+1)+L" "+std::to_wstring(grid->kills(i)),18+46*i,18,seat==i?gold:white);
+        if(grid && grid->combat()) {
+            const bool coop=grid->coop();
+            const int alert_y=coop?54:35;
+            if(coop) {
+                const auto wave=grid->reinforcement_ticks()?grid->waves_cleared():grid->wave();
+                const auto total=grid->wave_limit()?L" / "+std::to_wstring(grid->wave_limit()):std::wstring{};
+                text((grid->wave_limit()?L"WAVE ":L"ENDLESS / WAVE ")+std::to_wstring(wave)+total,5,4,gold);
+                text(L"ENEMIES "+std::to_wstring(grid->enemies_left()),5,17,white);
+                text(L"SQUAD",5,31,blue);
+                squad_icons(*grid,seat);
+            }else {
+                text(L"DOGFIGHT  /  FIRST TO "+std::to_wstring(grid->kill_goal()),0,3,gold,true);
+                for(unsigned i=0;i<grid->pilots().size();++i)
+                    text(L"P"+std::to_wstring(i+1)+L" "+std::to_wstring(grid->kills(i)),18+46*i,18,seat==i?gold:white);
+            }
             text(L"HULL",5,102,white);
             text(L"SHIELD",105,102,blue);
             bar(5,116,91,run.health()/Run::max_health,RGB(106,234,143));
             bar(105,116,96,float(run.shield())/Run::max_shield,blue);
-            radar(run,*grid,seat);
-            if(grid->finished() || paused || ready || run.countdown() || run.down_ticks()) {
+            radar(view,*grid,seat);
+            if(grid->finished() || paused || ready || run.countdown() || run.down_ticks() || (coop && run.health()<=0)) {
                 SelectObject(dc,large);
-                text(grid->finished()?L"P"+std::to_wstring(grid->winner()+1)+L" WINS":paused?L"PAUSED":ready?L"DOGFIGHT":
-                    run.ground_impact()?L"CRASH":run.down_ticks()?L"RESPAWNING":
+                const auto outcome=coop?(grid->winner()==0?L"SQUAD WINS":L"SQUAD LOST"):L"P"+std::to_wstring(grid->winner()+1)+L" WINS";
+                text(grid->finished()?outcome:paused?L"PAUSED":ready?(coop?L"DOGFIGHT CO-OP":L"DOGFIGHT"):
+                    coop && run.health()<=0?L"DOWNED":run.ground_impact()?L"CRASH":run.down_ticks()?L"RESPAWNING":
                     std::to_wstring((run.countdown()+Run::rate-1)/Run::rate),0,49,gold,true);
                 SelectObject(dc,font);
                 if(ready)text(L"ENTER / START  FLY",0,72,blue,true);
                 else if(paused)text(L"ESC / START  RESUME",0,72,blue,true);
                 else if(grid->finished())text(L"R / START  RETRY     ESC / VIEW  EXIT",0,72,blue,true);
+                else if(coop && run.health()<=0)text(L"REJOIN IN THE NEXT WAVE",0,72,blue,true);
+            }else if(coop && grid->reinforcement_ticks()) {
+                text(L"WAVE CLEARED  /  NEXT IN "+std::to_wstring((grid->reinforcement_ticks()+Run::rate-1)/Run::rate),0,alert_y,blue,true);
             }else if(std::hypot(run.craft().position.x-Course::arena.x,run.craft().position.z-Course::arena.z)>Course::arena_radius) {
-                text(L"RETURN TO ARENA",0,31,gold,true);
+                text(L"RETURN TO ARENA",0,coop?alert_y:31,gold,true);
             }else if(run.surge_ticks()) {
-                text(L"SURGE BOOST",0,36,gold,true);
+                text(L"SURGE BOOST",0,coop?alert_y:36,gold,true);
             }else if(run.maneuver()!=Maneuver::none) {
-                stunt_status(run,gold);
+                stunt_status(run,gold,coop?alert_y:45);
             }else {
                 const auto& craft=run.craft();
                 const auto nose=forward(craft.yaw,0);
                 const auto side=unit(cross(Vec{0,1,0},nose));
                 Vec rival{};
                 auto nearest=std::numeric_limits<float>::max();
-                for(unsigned i=0;i<grid->pilots().size();++i) {
-                    if(i==seat || grid->pilots()[i].down_ticks())continue;
-                    const auto difference=grid->pilots()[i].craft().position-craft.position;
+                const auto& contacts=coop?grid->enemies():grid->pilots();
+                for(const auto& contact:contacts) {
+                    if(&contact==&run || contact.down_ticks() || contact.health()<=0)continue;
+                    const auto difference=contact.craft().position-craft.position;
                     const auto distance=length(difference);
                     if(distance<nearest) {nearest=distance;rival=difference;}
                 }
@@ -157,7 +216,7 @@ struct FlightHud {
                     const auto across=dot(side,rival);
                     const auto ahead=dot(nose,rival);
                     text(ahead>0 && std::abs(across)<ahead*.30f?L"RIVAL AHEAD  "+metres:
-                        across<0?L"<  RIVAL  "+metres:L"RIVAL  "+metres+L"  >",0,35,blue,true);
+                        across<0?L"<  RIVAL  "+metres:L"RIVAL  "+metres+L"  >",0,alert_y,blue,true);
                 }
             }
             present(renderer);
@@ -255,11 +314,16 @@ void draw_flight(Renderer& renderer,const srf::flight::Course& course,const srf:
                  const srf::flight::Grid* grid=nullptr,unsigned seat=0,bool inspect_outlet=false,float finish_time=0) {
     using namespace srf::flight;
     using namespace flight_art;
-    const auto& craft=run.craft();
+    const Run* camera=&run;
+    if(grid && grid->coop() && !grid->finished() && run.health()<=0) {
+        const auto pilot=std::ranges::find_if(grid->pilots(),[](const Run& p){return p.health()>0 && !p.down_ticks();});
+        if(pilot!=grid->pilots().end())camera=&*pilot;
+    }
+    const auto& craft=camera->craft();
     Mesh objects;
     Mesh aircraft;
     objects.reserve(4600);
-    const bool dogfight=grid && grid->kill_goal();
+    const bool dogfight=grid && grid->combat();
     const auto flash=.5f+.5f*std::sin(time*6);
     const auto visible_gates=dogfight?0u:std::min(Course::finish_gate,run.next_gate()+5);
     for(unsigned i=run.next_gate();i<visible_gates;++i) {
@@ -286,7 +350,7 @@ void draw_flight(Renderer& renderer,const srf::flight::Course& course,const srf:
         if(dogfight && pilot.down_ticks() && pilot.health()<=0)knockout_burst(objects,pilot);
         if(!pilot.finished())for(const auto& pulse:pilot.pulses())if(pulse.ticks_left)laser_pulse(objects,pulse);
         for(const auto& impact:pilot.impacts())if(impact.ticks_left)energy_splash(objects,impact);
-        if(pilot.visible())jet(aircraft,pilot.craft(),livery);
+        if(pilot.visible() && (!grid || !grid->coop() || pilot.health()>0))jet(aircraft,pilot.craft(),livery);
         const auto gap=length(pilot.craft().position-craft.position);
         if(dogfight && livery!=seat && pilot.visible() && !pilot.down_ticks() && gap>45.f && gap<530.f) {
             const auto above=pilot.craft().position+Vec{0,21,0};
@@ -297,30 +361,31 @@ void draw_flight(Renderer& renderer,const srf::flight::Course& course,const srf:
                     SurfaceFinish::illuminated_sign);
             };
             plate(0,1.f,0x293d53);
-            plate(.08f,pilot.health()/Run::max_health,0xff796e);
+            plate(.08f,pilot.health()/Run::max_health,grid->coop() && livery<4?0x82eaf3:0xff796e);
             plate(3,float(pilot.shield())/Run::max_shield,0x84e7ff);
         }
     };
     if(grid) {
         for(unsigned i=0;i<grid->pilots().size();++i)
             if(i==seat || !grid->pilots()[i].finished())draw_pilot(i==seat?run:grid->pilots()[i],i);
+        for(const auto& enemy:grid->enemies())if(enemy.health()>0 || enemy.down_ticks())draw_pilot(enemy,4);
     }else draw_pilot(run,0);
     eruption(objects,course,time);
     animate_waterfall(objects,time);
     const auto aim=forward(craft.yaw,craft.pitch);
     const auto t=std::min(run.approach_progress()/.68f,1.f);
     const auto orbit=1.f-t*t*(3-2*t);
-    const auto angle=run.camera_yaw()+std::numbers::pi_v<float>*orbit+finish_time*.42f;
-    const auto surface=run.down_ticks()?std::optional<float>{}:course.water_level(craft.position);
+    const auto angle=camera->camera_yaw()+std::numbers::pi_v<float>*orbit+finish_time*.42f;
+    const auto surface=camera->down_ticks()?std::optional<float>{}:course.water_level(craft.position);
     const auto skim=surface?std::clamp((48.f-(craft.position.y-*surface))/34.f,0.f,1.f):0.f;
-    const auto with_target=run.ground_impact()?run.ground_impact()->position+Vec{0,10,0}:
-        run.down_ticks() && run.water_impact()?run.water_impact()->position+Vec{0,7,0}:
-        craft.position+aim*((finish_time>0?0.f:run.maneuver()==Maneuver::none?17.f:7.f)*(1-orbit))+Vec{0,4-11*skim,0};
+    const auto with_target=camera->ground_impact()?camera->ground_impact()->position+Vec{0,10,0}:
+        camera->down_ticks() && camera->water_impact()?camera->water_impact()->position+Vec{0,7,0}:
+        craft.position+aim*((finish_time>0?0.f:camera->maneuver()==Maneuver::none?17.f:7.f)*(1-orbit))+Vec{0,4-11*skim,0};
     controls.yaw=-angle;
     const auto frame_gate=run.countdown() || run.next_gate()>=Course::finish_gate;
     const auto lift=frame_gate? .21f*(1-orbit)*std::clamp((line_distance-12.f)/88.f,0.f,1.f):0.f;
-    controls.pitch=run.ground_impact()?-.37f:run.down_ticks() && run.water_impact()?-.24f:
-        finish_time>0?-.24f:run.maneuver()==Maneuver::loop?std::sin(craft.pitch)*.42f-.15f:craft.pitch*.72f-.15f+lift;
+    controls.pitch=camera->ground_impact()?-.37f:camera->down_ticks() && camera->water_impact()?-.24f:
+        finish_time>0?-.24f:camera->maneuver()==Maneuver::loop?std::sin(craft.pitch)*.42f-.15f:craft.pitch*.72f-.15f+lift;
     controls.target_x=with_target.x*scale;controls.target_y=with_target.y*scale;controls.target_z=with_target.z*scale;
     const auto camera_forward=forward(angle,controls.pitch);
     const auto boost_view=std::clamp((craft.speed/run.power()-122.f)/136.f,0.f,1.f);
@@ -338,7 +403,7 @@ void draw_flight(Renderer& renderer,const srf::flight::Course& course,const srf:
     renderer.set_race_phase(time*14.f);
     objects.insert(objects.end(),aircraft.begin(),aircraft.end());
     renderer.update_flight_mesh(objects,aircraft);
-    if(hud)hud->draw(renderer,course,finish_time>0 && grid?grid->pilots()[seat]:run,paused,ready,recovery_notice,grid,seat);
+    if(hud)hud->draw(renderer,course,finish_time>0 && grid?grid->pilots()[seat]:run,*camera,paused,ready,recovery_notice,grid,seat);
     renderer.render();
 }
 
@@ -349,11 +414,22 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
     using namespace srf::flight;
     const Course course;
     if(options.validate && options.drivers>1) {
-        Grid checks(course,options.drivers,options.speed,options.kill_goal,options.laps,options.difficulty);
+        Grid checks(course,options.drivers,options.speed,options.kill_goal,options.laps,options.difficulty,options.coop,options.coop_waves);
+        const auto wave_check=options.coop_waves?options.coop_waves:Grid::coop_waves;
         for(unsigned tick=0;tick<Run::rate*std::max(480u,140*options.laps+40) && !checks.finished();++tick) {
             std::array<Input,Grid::capacity> inputs{};
             for(unsigned i=0;i<options.drivers;++i)inputs[i]=checks.controls_for(i);
+            const auto before=checks.waves_cleared();
             checks.step(inputs);
+            if(checks.waves_cleared()!=before) {
+                record_coop_wave(options,1,checks.waves_cleared());
+                if(checks.waves_cleared()==wave_check)break;
+            }
+        }
+        if(options.coop) {
+            if(checks.waves_cleared()!=wave_check)throw std::runtime_error("Co-op bots did not clear the enemy waves.");
+            std::cout<<"{\"dogfight_coop_ready\":true,\"waves\":"<<checks.waves_cleared()<<",\"pilots\":"<<options.drivers<<"}\n";
+            return 0;
         }
         if(options.kill_goal) {
             if(!checks.finished())throw std::runtime_error("Dogfight bots did not reach the kill limit.");
@@ -368,13 +444,13 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
     Run solo(course,0,1,options.speed,options.drivers==1?RunMode::time_trial:RunMode::race);
     std::optional<Grid> grid;
     const bool inspect_finish=options.view==L"finish-camera" && !screenshot.empty();
-    if(options.drivers>1 && !options.validate && (screenshot.empty() || options.view==L"approach" || inspect_finish || options.kill_goal))
-        grid.emplace(course,options.drivers,options.speed,options.kill_goal,options.laps,options.difficulty);
+    if(options.drivers>1 && !options.validate && (screenshot.empty() || options.view==L"approach" || inspect_finish || options.kill_goal || options.coop))
+        grid.emplace(course,options.drivers,options.speed,options.kill_goal,options.laps,options.difficulty,options.coop,options.coop_waves);
     const auto& run=grid?grid->pilots()[0]:solo;
     if(options.validate || !screenshot.empty()) {
         const auto lagoon=options.view==L"lagoon";
         std::optional<Run> coast;
-        if(inspect_finish && grid && !options.kill_goal) {
+        if(inspect_finish && grid && !grid->combat()) {
             for(unsigned tick=0;tick<Run::rate*(140*options.laps+40) && !run.finished() && !grid->finished();++tick) {
                 std::array<Input,Grid::capacity> inputs{};
                 for(unsigned i=0;i<grid->pilots().size();++i)inputs[i]=grid->controls_for(i);
@@ -385,10 +461,10 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
             coast->resume_for_finish_camera();
             for(unsigned tick=0;tick<Run::rate*2;++tick)coast->step(reference_input(course,*coast));
             if(length(coast->craft().position-run.craft().position)<75.f)throw std::runtime_error("The finish pilot did not coast.");
-        }else if(grid && options.kill_goal) {
+        }else if(grid && grid->combat()) {
             const auto inspect_ring=options.view==L"surge-ring";
             const auto& ring=Course::dogfight_rings.front();
-            for(unsigned tick=0;tick<Run::rate*(inspect_ring?25:9) && !grid->finished();++tick) {
+            for(unsigned tick=0;tick<Run::rate*(inspect_ring?25:options.coop?6:9) && !grid->finished();++tick) {
                 std::array<Input,Grid::capacity> inputs{};
                 for(unsigned i=0;i<grid->pilots().size();++i)inputs[i]=grid->controls_for(i);
                 if(inspect_ring) {
@@ -489,7 +565,7 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
         Renderer renderer(nullptr,nullptr,0,graphics);
         renderer.set_flight_mesh(flight_art::island(course),race_banner_art::Theme::caldera);
         FlightHud hud;
-        draw_flight(renderer,course,coast?*coast:run,3.f,!options.kill_goal && (lagoon || options.view==L"outlet")?nullptr:&hud,
+        draw_flight(renderer,course,coast?*coast:run,3.f,(!grid || !grid->combat()) && (lagoon || options.view==L"outlet")?nullptr:&hud,
             false,false,0,grid?&*grid:nullptr,0,options.view==L"outlet",coast?2.f:0.f);
         renderer.screenshot(screenshot);
         return 0;
@@ -502,7 +578,7 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
     auto& renderer=*host.presenter;
     renderer.set_flight_mesh(flight_art::island(course),race_banner_art::Theme::caldera);
     BootWindowInput keys;
-    const auto title=options.kill_goal?L"Stunt Race FX — Caldera Dogfight":
+    const auto title=options.coop?L"Stunt Race FX — Dogfight Co-op":options.kill_goal?L"Stunt Race FX — Caldera Dogfight":
         graphics.look==RaceLook::remastered?L"Stunt Race FX — Caldera Run · Remastered":
         graphics.look==RaceLook::n64?L"Stunt Race FX — Caldera Run · N64 Mode":L"Stunt Race FX — Caldera Run";
     GameScreen screen(host,title,boot_window_proc,&keys);
@@ -518,8 +594,10 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
     std::optional<Run> coaster;
     srf::FixedStepClock finish_clock;
     float finish_time=0;
+    unsigned attempt=1;
     const auto restart=[&] {
         if(grid)grid->restart();else solo.restart();
+        ++attempt;
         coaster.reset();finish_clock.reset();finish_time=0;
         clock.reset();keys.suppress_held();paused=false;pending_recover=false;
     };
@@ -568,14 +646,16 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
                 const auto before=run.recoveries();
                 input.recover=std::exchange(pending_recover,false);
                 if(grid) {
+                    const auto previous_wave=grid->waves_cleared();
                     std::array<Input,Grid::capacity> inputs{input};
                     for(unsigned i=1;i<grid->pilots().size();++i)inputs[i]=grid->controls_for(i);
                     grid->step(inputs);
+                    if(grid->waves_cleared()!=previous_wave)record_coop_wave(options,attempt,grid->waves_cleared());
                 }else solo.step(input);
                 if(run.recoveries()>before)recovery_notice=1.7f;
             });
         }
-        if(grid && !grid->kill_goal() && (grid->finished() || run.finished())) {
+        if(grid && !grid->combat() && (grid->finished() || run.finished())) {
             if(!coaster) {
                 coaster.emplace(run);
                 coaster->resume_for_finish_camera();

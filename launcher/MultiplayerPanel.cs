@@ -23,7 +23,12 @@ internal sealed class MultiplayerPanel : UserControl
     private readonly Control flightModeField, killLimitField;
     private readonly ComboBox difficulty = List(Enum.GetNames<DogfightDifficulty>());
     private readonly Control difficultyField;
+    private readonly ComboBox coopWaves = List(GameContent.CoopWaveChoices);
+    private readonly Control coopWavesField;
+    private readonly Button coopRecords = Button("Endless leaderboard");
     private bool flightDogfight;
+    private bool flightDogfightCoop;
+    private int flightCoopWaveLimit = GameContent.DogfightCoopWaves;
     private int flightKills = GameContent.DefaultKillLimit;
     private DogfightDifficulty dogfightAi;
     private EventSpeed flightSpeed, watercraftSpeed;
@@ -111,12 +116,18 @@ internal sealed class MultiplayerPanel : UserControl
         flightModeField = LauncherDesign.FieldBox("Flight launch mode", flightMode);
         killLimitField = LauncherDesign.FieldBox("Kill limit", killLimit);
         difficultyField = LauncherDesign.FieldBox("AI difficulty", difficulty);
+        coopWavesField = LauncherDesign.FieldBox("Enemy waves", coopWaves);
+        coopWaves.AccessibleName = "LAN enemy waves";
         choices.Controls.Add(flightModeField, 0, 2);
         choices.Controls.Add(killLimitField, 0, 3);
         choices.Controls.Add(difficultyField, 0, 4);
+        choices.Controls.Add(coopWavesField, 0, 5);
+        choices.Controls.Add(coopRecords, 0, 6);
         choices.SetColumnSpan(flightModeField, 2);
         choices.SetColumnSpan(killLimitField, 2);
         choices.SetColumnSpan(difficultyField, 2);
+        choices.SetColumnSpan(coopWavesField, 2);
+        choices.SetColumnSpan(coopRecords, 2);
         discoveryChoices.Controls.Add(choices);
         var identity = LauncherDesign.Columns(34, 66);
         identity.Controls.Add(LauncherDesign.FieldBox("Driver name", name)); identity.Controls.Add(discoveryChoices);
@@ -201,15 +212,23 @@ internal sealed class MultiplayerPanel : UserControl
         {
             if (syncingLobby || flightMode.SelectedIndex < 0) return;
             flightDogfight = flightMode.SelectedIndex == 1;
+            flightDogfightCoop = flightMode.SelectedIndex == 2;
+            if (coopWaves.SelectedIndex >= 0) flightCoopWaveLimit = coopWaves.SelectedIndex;
             flightKills = killLimit.Value;
             if (difficulty.SelectedIndex >= 0) dogfightAi = (DogfightDifficulty)difficulty.SelectedIndex;
             if (lobby is { Host: true, Closed: false } session)
-                await Execute(() => session.SelectDogfight(flightDogfight ? flightKills : 0, dogfightAi));
+                await Execute(() => session.SelectDogfight(flightDogfight ? flightKills : 0, dogfightAi, flightDogfightCoop, flightCoopWaveLimit));
             else RefreshLobby();
         }
         flightMode.SelectedIndexChanged += async (_, _) => await ChangeDogfight();
         killLimit.ValueChanged += async (_, _) => await ChangeDogfight();
         difficulty.SelectedIndexChanged += async (_, _) => await ChangeDogfight();
+        coopWaves.SelectedIndexChanged += async (_, _) => await ChangeDogfight();
+        coopRecords.Click += (_, _) =>
+        {
+            if (speed.SelectedItem is SpeedOption option)
+                DogfightCoopLeaderboardDialog.Show(this, look, (DogfightDifficulty)difficulty.SelectedIndex, option);
+        };
         track.SelectedIndexChanged += async (_, _) =>
         {
             if (!syncingLobby && track.SelectedItem is GameCourse course)
@@ -386,9 +405,10 @@ internal sealed class MultiplayerPanel : UserControl
         try
         {
             CancelScan(); discoveryError.Text = ""; chat.Items.Clear();
-            lobby = new LanLobby(hosting, name.Text, Car, grid => launch(grid, (RaceStyle)style.SelectedIndex), (int)capacity.Value,
+            bool coop = flightDogfightCoop && GameContent.VehicleEvent(Car) == GameContent.FlightTrack;
+            lobby = new LanLobby(hosting, name.Text, Car, grid => launch(grid, (RaceStyle)style.SelectedIndex), coop ? LanLobby.MaxDrivers : (int)capacity.Value,
                 customContent, EnhancedPhysics, buildVersion >= GameContent.RacerPhysicsVersion, flightRaces, watercraftRaces, flightSpeed, watercraftSpeed,
-                flightDogfight ? flightKills : 0, dogfightAi);
+                flightDogfight ? flightKills : 0, dogfightAi, coop, flightCoopWaveLimit);
             lobby.Changed += RefreshLobby;
             lobby.Log += Append;
             RefreshLobby();
@@ -431,7 +451,8 @@ internal sealed class MultiplayerPanel : UserControl
         leave.Enabled = active;
         style.Enabled = !racing;
         car.Enabled = !racing && !flying;
-        banner.Text = active ? GameContent.Course(lobby!.Course).Name + (lobby.DogfightGoal > 0 ? " · Dogfight" : "") : "Find a lobby";
+        bool coop = active ? lobby!.DogfightCoop : flightDogfightCoop && GameContent.VehicleEvent(Car) == GameContent.FlightTrack;
+        banner.Text = active ? GameContent.Course(lobby!.Course).Name + (coop ? " · Dogfight Co-op" : lobby.DogfightGoal > 0 ? " · Dogfight" : "") : "Find a lobby";
         banner.Subtitle = active ? (lobby!.Host ? "LAN lobby   /   Hosting" : "LAN lobby   /   Guest") : "Race with drivers on your local network.";
         if (active && lobby!.EnhancedPhysics && !GameContent.IsEvent(lobby.Course)) banner.Subtitle += "   /   Enhanced physics";
         UpdateBannerImage(); banner.Invalidate();
@@ -475,21 +496,29 @@ internal sealed class MultiplayerPanel : UserControl
             var goal = active ? lobby!.DogfightGoal : flightDogfight ? flightKills : 0;
             flightModeField.Visible = speedCourse == GameContent.FlightTrack;
             killLimitField.Visible = speedCourse == GameContent.FlightTrack && goal > 0;
-            difficultyField.Visible = killLimitField.Visible;
-            flightMode.SelectedIndex = goal > 0 ? 1 : 0;
+            difficultyField.Visible = killLimitField.Visible || coop;
+            coopWavesField.Visible = coopRecords.Visible = coop;
+            coopWaves.SelectedIndex = active ? lobby!.CoopWaveLimit : flightCoopWaveLimit;
+            bool allowCoop = !active || lobby!.Drivers.Length == LanLobby.MaxDrivers;
+            if (allowCoop && flightMode.Items.Count == 2) flightMode.Items.Add(GameContent.DogfightCoopName);
+            else if (!allowCoop && flightMode.Items.Count == 3) flightMode.Items.RemoveAt(2);
+            flightMode.SelectedIndex = coop ? 2 : goal > 0 ? 1 : 0;
             killLimit.Value = goal > 0 ? goal : flightKills;
             killLimitField.Controls[0].Text = $"Kill limit · {killLimit.Value}";
             difficulty.SelectedIndex = (int)(active ? lobby!.DogfightAi : dogfightAi);
             flightMode.Enabled = killLimit.Enabled = difficulty.Enabled = !racing && (!active || lobby!.Host);
+            coopWaves.Enabled = difficulty.Enabled;
             track.SelectedItem = GameContent.Course(active ? lobby!.Course : GameContent.DefaultCourse);
         }
         finally { syncingLobby = false; }
         ready.Text = active && lobby!.Local.Ready ? "Unready" : "Ready";
         force.Text = active && lobby!.Host && !connected && !racing ? "Force Start (CPU)" : "Force Start";
-        force.Enabled = active && lobby!.Host && !racing;
-        start.Enabled = connected && force.Enabled && lobby!.AllReady;
+        force.Enabled = active && lobby!.Host && !racing && !coop;
+        start.Enabled = active && lobby!.Host && !racing && lobby.AllReady;
+        if (!active && coop) { capacity.Value = LanLobby.MaxDrivers; capacity.Enabled = false; }
         var unready = active ? lobby!.Drivers.Where(d => d is { Ready: false }).Select(d => d!.Name).ToArray() : [];
-        waiting.Text = !active ? "" : racing ? (lobby!.DogfightGoal > 0 ? "Dogfight in progress" : "Race in progress") : !connected ? "Waiting for drivers"
+        waiting.Text = !active ? "" : racing ? (coop ? "Co-op in progress" : lobby!.DogfightGoal > 0 ? "Dogfight in progress" : "Race in progress") :
+            coop && lobby!.Drivers.Any(d => d == null) ? "Dogfight Co-op needs four players" : !connected ? "Waiting for drivers"
             : unready.Length > 0 ? "Waiting for " + string.Join(", ", unready) : "All drivers ready";
         more.Enabled = force.Enabled;
         message.Enabled = send.Enabled = connected;
