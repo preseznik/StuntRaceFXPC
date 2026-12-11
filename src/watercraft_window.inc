@@ -339,8 +339,9 @@ int play_watercraft(const WatercraftOptions& options,const std::filesystem::path
     controls.world=true;
     GameHost host;
     host.open(borderless,graphics);
-    auto& renderer=*host.presenter;
-    renderer.set_flight_mesh(watercraft_art::atoll(),race_banner_art::Theme::coral);
+    PauseMenu pause_menu(host,PauseMenu::Layout::style_row);
+    const auto bind=[&]{host.presenter->set_flight_mesh(watercraft_art::atoll(),race_banner_art::Theme::coral);};
+    bind();
     BootWindowInput keys;
     GameScreen screen(host,L"Stunt Race FX — Coral Wake",boot_window_proc,&keys);
     std::unique_ptr<srf::Gamepad> controller_input;
@@ -412,7 +413,8 @@ int play_watercraft(const WatercraftOptions& options,const std::filesystem::path
             view.yaw+=finish_time*.42f;
             view.pitch=-.34f;
         }
-        draw_watercraft(renderer,course,visual,view,0,&hud,ready,paused,false,0,coaster?&grid:nullptr);
+        if(pause_menu.update(paused,focused,controller_input.get()))bind();
+        draw_watercraft(*host.presenter,course,visual,view,0,&hud,ready,paused,false,0,coaster?&grid:nullptr);
     }
     return 0;
 }

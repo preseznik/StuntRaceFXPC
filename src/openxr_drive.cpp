@@ -321,6 +321,12 @@ struct Drive::Impl {
                 if(timing)gpu_time.end(context.Get());
                 end.layerCount=1;end.layers=layers;++projections;
                 if(!display.race_hud.empty()){
+                    if(display.navigation_inset){
+                        // Keep the full-resolution map below the driver's sightline.
+                        // Square texels give its 160 x 120 cutout a 4:3 aspect.
+                        quad.size={1.28f,1.12f};
+                        quad.pose.position={-.39f,-.64f,-1.45f};
+                    }
                     if(!std::equal(last_hud.begin(),last_hud.end(),display.race_hud.begin(),display.race_hud.end())){
                         upload_panel(display.race_hud);
                         last_hud.assign(display.race_hud.begin(),display.race_hud.end());

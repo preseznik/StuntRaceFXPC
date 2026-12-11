@@ -1,0 +1,183 @@
+// IslandBoard shares one bitmap with the GPS. Popups use the pause layer so the
+// player can still see the building and the stopped vehicle behind the menu.
+private:
+    static constexpr COLORREF ink=RGB(15,33,43),slate=RGB(35,59,69),muted=RGB(152,175,179);
+    void centered(const std::wstring& str,int x,int y,int width,COLORREF color){
+        const RECT bounds{x,y,x+width,y+15};
+        constexpr auto format=DT_CENTER|DT_SINGLELINE|DT_VCENTER;
+        SIZE size{};
+        GetTextExtentPoint32W(bitmap.dc,str.c_str(),int(str.size()),&size);
+        if(size.cx>width-2)bitmap.compact_text(str,bounds,format,color);
+        else bitmap.text(str,bounds,format,color);
+    }
+    void portrait(adv::Dealer type,int frame){
+        const auto cap=accent(type);
+        const bool dock=type==adv::Dealer::docks,air=type==adv::Dealer::airport;
+        const auto skin=dock?RGB(186,115,78):air?RGB(245,193,137):RGB(226,151,101);
+        const auto hair=air?RGB(115,65,50):dock?RGB(227,223,200):RGB(68,47,49);
+        const int bob=(frame/6)%2;
+        const auto block=[&](int x,int y,int w,int h,COLORREF color){bar(27+3*x,64+3*y+bob,w*3,h*3,color);};
+        bar(24,60,69,72,slate);
+        for(int j=0;j<6;++j)bar(24,62+j*12,69,2,RGB(41,67,76));
+        block(3,18,15,4,cap);block(1,20,19,2,cap);
+        block(8,16,5,4,skin);block(9,19,3,2,ink);
+        block(4,3,13,12,hair);block(5,6,11,10,skin);
+        block(6,15,9,2,skin);block(7,17,7,1,skin);
+        block(3,10,2,3,skin);block(16,10,2,3,skin);
+        for(int x:{6,12}){
+            block(x,8,3,1,hair);
+            if(frame%38<2)block(x,11,3,1,ink);
+            else{block(x,10,3,2,cream);block(x+1,10,2,2,ink);}
+        }
+        block(10,12,2,1,RGB(162,83,61));
+        if(dock){
+            block(6,13,9,3,hair);block(7,16,7,2,hair);
+            block(4,2,13,5,cream);block(4,5,13,1,cap);block(8,3,5,2,ink);
+        }else if(air){
+            block(3,4,4,4,hair);block(6,3,8,4,hair);block(13,4,4,4,hair);
+            block(4,4,13,1,ink);
+            for(int x:{5,12}){block(x,3,4,3,ink);block(x+1,3,2,2,cap);}
+            for(int x:{2,16})block(x,9,3,5,cap);
+        }else{
+            block(5,1,10,5,cap);block(4,3,13,3,cap);block(6,6,13,1,ink);
+            block(9,2,2,3,cream);block(8,3,4,1,cream);
+        }
+        block(8,14,5,frame%10<4?2:1,ink);
+        if(frame%10<4)block(9,14,3,1,cream);
+    }
+    std::wstring stat(const adv::Profile& profile,unsigned item){
+        switch(item){
+        case adv::coupe:return L"Handling   Balanced";
+        case adv::four_wd:return L"Traction   All terrain";
+        case adv::f_type:return L"Speed   Fastest car";
+        case adv::boost_kit:return L"All cars   +25% boost";
+        case adv::endurance:{
+            auto n=profile.tank;
+            return profile.owns(item)?L"180 s   Max tank":std::to_wstring(adv::flight_seconds[n])+L" s  >  "+
+                std::to_wstring(adv::flight_seconds[n+1])+L" s";
+        }
+        default:return L"Top speed   "+std::to_wstring(adv::offers[item].speed)+L" km/h";
+        }
+    }
+    void showroom(const adv::Vendor& shop,const adv::Profile& profile,unsigned item,int frame){
+        const auto color=accent(shop.type);
+        const auto& offer=adv::offers[item];
+        const bool owned=profile.owns(item);
+        bar(15,34,226,156,ink);bar(18,32,220,3,color);
+        glyph(shop.type,24,43,1,color);
+        bitmap.text(island_text(shop.name),{38,39,156,55},DT_SINGLELINE,cream);
+        small(std::to_wstring(profile.credits)+L" Trax Bux",150,41,232,color,DT_RIGHT);
+        portrait(shop.type,frame);
+        constexpr const wchar_t* dealers[]{L"MAX",L"CAPTAIN JO",L"SKYE"};
+        bar(24,132,69,14,color);
+        small(dealers[unsigned(shop.type)],24,134,93,ink,DT_CENTER);
+        bar(100,60,132,25,slate);
+        centered(island_text(offer.name),109,65,114,cream);
+        for(int i=0;i<4;++i){
+            bar(104+i,72-i,1,2*i+1,color);
+            bar(227-i,72-i,1,2*i+1,color);
+        }
+        centered(stat(profile,item),98,88,136,mint);
+        std::wstring detail;
+        if(item==adv::tern)detail=std::to_wstring(adv::flight_seconds[profile.tank])+L" s per flight";
+        else if(item==adv::solar_tern)detail=L"Unlimited flight";
+        else if(item==adv::endurance)detail=L"Tern-7 flight time";
+        else if(offer.dealer==adv::Dealer::docks)detail=item==adv::skimmer?L"Sit-down watercraft":L"Stand-up watercraft";
+        else detail=item==adv::boost_kit?L"Garage upgrade":L"Road vehicle";
+        small(detail,100,105,232,muted,DT_CENTER);
+        centered(owned?L"Owned":std::to_wstring(offer.price)+L" Trax Bux",100,125,132,gold);
+        std::wstring action;
+        if(profile.level()<offer.level)action=L"Unlocks at level "+std::to_wstring(offer.level);
+        else if(!profile.available(item))action=L"Buy a Tern-7 first";
+        else if(owned && (item==adv::boost_kit || item==adv::endurance))action=L"Fully upgraded";
+        else if(owned)action=L"Enter / A   Drive";
+        else if(profile.credits<offer.price)action=L"Need "+std::to_wstring(offer.price-profile.credits)+L" more Bux";
+        else action=L"Enter / A   Buy";
+        bar(24,152,208,1,slate);
+        centered(action,20,155,216,color);
+        small(L"Left / Right   Browse             Esc / X   Back",20,174,236,cream,DT_CENTER);
+    }
+    static constexpr std::array<unsigned,7> rides{adv::coupe,adv::four_wd,adv::f_type,adv::skimmer,adv::switchback,adv::tern,adv::solar_tern};
+    void wheel(const adv::Profile& profile,const adv::Drive& drive,unsigned item){
+        bar(21,8,214,208,ink);bar(24,8,208,2,mint);
+        centered(L"VEHICLE WHEEL",24,12,208,cream);
+        constexpr double step=6.28318530718/rides.size();
+        for(unsigned i=0;i<rides.size();++i){
+            const auto id=rides[i];
+            const auto& model=adv::offers[id];
+            const auto color=accent(model.dealer);
+            const auto at=[&](double angle,double radius){
+                return POINT{LONG(std::round(128+std::sin(angle)*radius)),LONG(std::round(107-std::cos(angle)*radius))};
+            };
+            POINT sector[16];
+            for(int j=0;j<8;++j){
+                const auto angle=step*(i+(j/7.-.5)*.96);
+                sector[j]=at(angle,77);sector[15-j]=at(angle,41);
+            }
+            SelectObject(bitmap.dc,GetStockObject(DC_BRUSH));SetDCBrushColor(bitmap.dc,item==id?color:slate);
+            SelectObject(bitmap.dc,GetStockObject(DC_PEN));SetDCPenColor(bitmap.dc,ink);
+            Polygon(bitmap.dc,sector,16);
+            const auto q=at(i*step,59);
+            glyph(model.dealer,q.x-9,q.y-10,2,item==id?ink:profile.owns(id)?color:muted);
+            constexpr const wchar_t* tags[]{L"Coupe",L"4WD",L"F-Type",L"Skim",L"Switch",L"Tern-7",L"Solar"};
+            small(tags[i],q.x-19,q.y+5,q.x+19,item==id?ink:cream,DT_CENTER);
+            if(!profile.owns(id)){bar(q.x+6,q.y-12,6,5,ink);bar(q.x+7,q.y-14,4,4,cream);bar(q.x+6,q.y-12,6,4,muted);}
+        }
+        const auto& offer=adv::offers[item];
+        centered(island_text(offer.name),88,91,80,accent(offer.dealer));
+        std::wstring detail=offer.dealer==adv::Dealer::motors?L"Road":offer.dealer==adv::Dealer::docks?L"Water":item==adv::solar_tern?
+            L"Unlimited":std::to_wstring(adv::flight_seconds[profile.tank])+L" s flight";
+        small(detail,88,110,168,cream,DT_CENTER);
+        const std::wstring action=!profile.owns(item)?
+            (offer.dealer==adv::Dealer::motors?L"Buy at Motors":offer.dealer==adv::Dealer::docks?L"Buy at a dock":L"Buy at Vale Airport"):
+            !drive.can_switch(item)?L"Move near water to launch":L"Enter / A   Switch";
+        centered(action,23,184,210,gold);
+        small(L"Stick or arrows   Select       Esc / X   Back",23,201,233,mint,DT_CENTER);
+    }
+public:
+    std::optional<unsigned> choose(GameHost& host,const adv::Profile& profile,const adv::Drive& drive,
+                                   srf::Gamepad* pad,const adv::Vendor* shop){
+        std::vector<unsigned> items;
+        if(shop){
+            for(unsigned i=0;i<adv::item_count;++i)if(adv::offers[i].dealer==shop->type)items.push_back(i);
+        }else items.assign(rides.begin(),rides.end());
+        const auto active=drive.craft()?drive.craft()->item:unsigned(profile.selected);
+        const auto pick=std::ranges::find(items,active);
+        unsigned index=pick==items.end()?0:unsigned(pick-items.begin());
+        BootWindowInput keys;
+        const auto title=L"Stunt Race FX - Adventure Trax - "+(shop?island_text(shop->name):std::wstring(L"Vehicle wheel"));
+        GameScreen screen(host,title.c_str(),boot_window_proc,&keys);
+        auto& layer=host.presenter->pause_panel;
+        unsigned previous=0xffff;
+        std::optional<unsigned> result;
+        while(!game_closing && !keys.quit){
+            MSG msg{};
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+                if(msg.message==WM_QUIT)game_closing=true;
+                TranslateMessage(&msg);DispatchMessageW(&msg);
+            }
+            const bool focused=game_focused(host.window);
+            const unsigned held=keys.held()|(pad?pad->poll_frontend(focused):0);
+            const auto edge=focused?held&~previous:0;previous=held;
+            if(keys.escape || (edge&0x4080) || game_closing)break;
+            if(!shop && pad)if(const auto angle=pad->wheel_direction(focused))
+                index=unsigned(std::lround((*angle/6.28318530718+1)*items.size()))%unsigned(items.size());
+            if(edge&0x0500)index=(index+1)%unsigned(items.size());
+            if(edge&0x0a00)index=(index+unsigned(items.size())-1)%unsigned(items.size());
+            const auto item=items[index];
+            if(edge&0x9000){
+                const bool ready=profile.owns(item)?drive.can_switch(item):
+                    shop && profile.available(item) && profile.credits>=adv::offers[item].price;
+                if(ready){result=item;break;}
+            }
+            std::fill_n(bitmap.pixels,256*224,0u);
+            if(shop)showroom(*shop,profile,item,int((GetTickCount64()/90)%380));
+            else wheel(profile,drive,item);
+            bitmap.overlay(layer);
+            host.presenter->render();
+            Sleep(12);
+        }
+        layer.clear();pause_arrow=0;gps_tick=~0u;
+        SetWindowTextW(host.window,L"Stunt Race FX - Adventure Trax - Stunt Island");
+        return result;
+    }

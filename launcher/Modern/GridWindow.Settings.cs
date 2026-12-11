@@ -48,7 +48,7 @@ internal partial class GridWindow
                     };
                     tileKey = null; RefreshSetup();
                 }, lobby is not { Closed: false });
-                Hint(content, lobby is { Closed: false } ? "Leave the lobby to change its content catalog." : "Applies to Quick Race and LAN. Enable custom content on each participating PC.");
+                Hint(content, lobby is { Closed: false } ? "Leave the lobby to change its content catalog." : "Enables Adventure Trax, plus custom cars and courses in Quick Race and LAN.");
                 break;
             case "Controls": ControllerSettings(); break;
             case "Game files": FilesSettings(); break;

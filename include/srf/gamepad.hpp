@@ -35,6 +35,7 @@ public:
     GamepadInput poll_watercraft(bool focused);
     MenuButton poll_menu(bool focused);
     std::uint16_t poll_frontend(bool focused); // Held buttons in SNES controller bit order.
+    std::optional<float> wheel_direction(bool focused) const;
     CourseMapButtons poll_course_map(bool focused);
     unsigned connected_count() const;
     std::vector<std::uint32_t> connected_devices() const;

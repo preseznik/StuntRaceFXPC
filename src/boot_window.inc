@@ -21,7 +21,7 @@ void capture_boot_title(const srf::Rom& rom,const std::filesystem::path& path) {
     renderer.screenshot(path);
 }
 
-enum class BootExit { quit,championship,quick,resume };
+enum class BootExit { quit,championship,quick,resume,adventure };
 BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoice& selection,bool cold,
                     const std::filesystem::path& controller,
                     std::unique_ptr<srf::AudioDevice>& audio,
@@ -30,7 +30,6 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
                     const StuntReplay& replay,const std::optional<srf::Championship>& checkpoint,bool custom_content) {
     BootWindowInput keys;
     GameScreen scope(host,L"Stunt Race FX",stunt_window_proc,&keys);
-    auto& renderer=*host.presenter;
     srf::BootTitleArt title_art(rom);
     srf::BootMenuArt menu_art(rom);
     std::optional<srf::BootTitle> title;
@@ -48,7 +47,7 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
     const auto open_stunt=[&](unsigned course=0){
         stunt.emplace(selection.car);
         stunt->course=course;
-        renderer.select_course(std::nullopt);
+        host.presenter->select_course(std::nullopt);
         stunt_art.emplace(rom,records);
     };
     std::vector<std::uint32_t> pixels(256*224);
@@ -80,6 +79,8 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
         const bool focused=game_focused(scope.window);
         const auto held=static_cast<std::uint16_t>(keys.held()|(pad?pad->poll_frontend(focused):0));
         const bool game_selection=!title && !demo && !stunt && menu.game_selection_ready();
+        if(custom_content && game_selection && focused && (keys.key(VK_F3) || (held&~previous_buttons&0x0010)))
+            return BootExit::adventure;
         const bool credits_down=focused && (keys.key(VK_F1) || (held&0x0040)); // Controller top face button.
         const bool open_credits=game_selection && credits_down && !credits_held;
         credits_held=credits_down;
@@ -143,8 +144,8 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
                     demo.reset();
                 }else if(scene)scene->advance();
                 else if(frame.tick==57) {
-                    renderer.select_course(srf::CourseId::easy_ride);
-                    scene.emplace(rom,renderer);
+                    host.presenter->select_course(srf::CourseId::easy_ride);
+                    scene.emplace(rom,*host.presenter);
                 }
             }else if(stunt) {
                 stunt->advance(held);
@@ -159,7 +160,7 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
                     audio.reset();
                     race_camera=driving_camera;
                     const auto exit=play_stunt_course(rom,selection,score_directory,records.at(stunt->course),
-                                                      scope.window,keys,renderer,pad.get(),replay);
+                                                      scope.window,keys,host,pad.get(),replay);
                     driving_camera=race_camera;
                     race_camera={};
                     if(exit==StuntExit::quit)return BootExit::quit;
@@ -227,7 +228,7 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
         if(!focused && !game_xr){Sleep(12);continue;}
         RECT rect{};GetClientRect(scope.window,&rect);
         if(rect.right>0 && rect.bottom>0 && (controls.width!=unsigned(rect.right) || controls.height!=unsigned(rect.bottom))) {
-            controls.width=rect.right;controls.height=rect.bottom;renderer.resize(controls.width,controls.height);
+            controls.width=rect.right;controls.height=rect.bottom;host.presenter->resize(controls.width,controls.height);
         }
         static constexpr const wchar_t* mode_titles[]{L"Stunt Race FX — Speed Trax — Game Selection",
             L"Stunt Race FX — Stunt Trax — Game Selection",L"Stunt Race FX — Battle Trax — Game Selection",
@@ -239,7 +240,7 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
             menu.frame().screen==srf::BootMenuScreen::game?(menu.frame().entering?L"Stunt Race FX — Game Selection":mode_titles[menu.frame().mode]):
             menu.frame().screen==srf::BootMenuScreen::car?L"Stunt Race FX — Car Selection":L"Stunt Race FX — Input Your Name";
         if(caption!=last_caption){SetWindowTextW(scope.window,caption);last_caption=caption;}
-        if(scene)scene->draw(renderer,demo->frame().tick-57,demo->frame().brightness);
+        if(scene)scene->draw(*host.presenter,demo->frame().tick-57,demo->frame().brightness);
         else {
             if(stunt)stunt_art->draw(pixels,*stunt);
             else if(title)title_art.draw(pixels,title->frame());
@@ -249,10 +250,11 @@ BootExit run_boot_menus(GameHost& host,const srf::Rom& rom,srf::GameSessionChoic
                 std::copy(pixels.begin(),pixels.end(),shortcut.pixels);
                 shortcut.compact_text(L"Tab / Select  Quick Race",{12,188,126,202},DT_CENTER|DT_VCENTER|DT_SINGLELINE,RGB(24,32,29));
                 shortcut.compact_text(L"F1 / Top face  Credits",{130,188,244,202},DT_CENTER|DT_VCENTER|DT_SINGLELINE,RGB(24,32,29));
+                if(custom_content)shortcut.text(L"F3 / RB   Adventure Trax",{8,201,248,217},DT_CENTER|DT_SINGLELINE,RGB(24,32,29));
                 GdiFlush();
                 std::copy_n(shortcut.pixels,pixels.size(),pixels.begin());
             }
-            renderer.render_course_map(pixels);
+            host.presenter->render_course_map(pixels);
         }
     }
     return BootExit::quit;

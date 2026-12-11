@@ -42,10 +42,10 @@ void load_bonnet_pose(Renderer& renderer,const srf::World& world,const srf::Rom&
     bonnet_camera(renderer,poses[race.player_index()],lerp_angle(heading,heading,1));
     renderer.load_race_world(world,poses,rom,race,scenery);
 }
-void run_bonnet_drive(HWND window,srf::vr::Drive& drive,Renderer& renderer,const srf::Rom& rom,
+void run_bonnet_drive(HWND window,srf::vr::Drive& drive,GameHost& host,const auto& bind_race,const srf::Rom& rom,
                       srf::NativeRace& race,srf::CourseScenery& scenery,srf::CourseEnvironment& environment,
                       const srf::World& world,const std::array<srf::Vehicle,4>& previous,PresentationRoad& road,
-                      const RivalWheelTravel& travel,RaceLook look,bool native_motion,const WetTireSpray* spray,const DriftTrails* drift_trails,const std::filesystem::path& profile,srf::GridCountdownArt& hud_art,std::span<std::uint32_t> hud_pixels,std::unique_ptr<srf::AudioDevice>& audio,
+                      const RivalWheelTravel& travel,const RaceLook& look,bool native_motion,const WetTireSpray* spray,const DriftTrails* drift_trails,const std::filesystem::path& profile,srf::GridCountdownArt& hud_art,std::span<std::uint32_t> hud_pixels,std::unique_ptr<srf::AudioDevice>& audio,
                       const auto& step,const auto& reset,std::ostream& log) {
     std::unique_ptr<srf::Gamepad> gamepad;
     try{gamepad=std::make_unique<srf::Gamepad>(profile);}catch(const std::exception& e){log<<"Controller: "<<e.what()<<std::endl;}
@@ -59,6 +59,7 @@ void run_bonnet_drive(HWND window,srf::vr::Drive& drive,Renderer& renderer,const
     std::string_view last_backdrop;
     bool muted=false,finished=false;
     srf::DriftInput drift;
+    PauseMenu pause_menu(host);
     std::optional<std::tuple<uint64_t,bool,bool>> displayed;
     drive.run([&]{
         MSG msg{};
@@ -78,6 +79,11 @@ void run_bonnet_drive(HWND window,srf::vr::Drive& drive,Renderer& renderer,const
             reset();displayed.reset();clock={};midpoint=race.racers();uploaded.reset();controls.paused=false;finished=false;
         }
         controls.restart=false;
+        if(pause_menu.update(controls.paused,focused,gamepad.get())){
+            targets.clear();displayed.reset();uploaded.reset();
+            bind_race(*host.presenter);
+        }
+        auto& renderer=*host.presenter;
         const bool driving=focused && !controls.paused;
         if(audio && muted==driving){muted=!driving;audio->pause(muted);}
         const auto input=srf::combine_player_input(focused?keyboard_control(window):0,pad);
@@ -97,10 +103,11 @@ void run_bonnet_drive(HWND window,srf::vr::Drive& drive,Renderer& renderer,const
             draw_driving_hud(renderer,hud_art,hud_pixels,race,0,race_hud_visible);
             displayed=state;
         }
-        srf::vr::Display hud{renderer.headset_hud};
+        srf::vr::Display hud{renderer.display_hud()};
         hud.recenter=focused && (controls.recenter || pad.recenter);controls.recenter=false;
         return hud;
     },[&](ID3D11Texture2D* texture,DXGI_FORMAT format,const srf::vr::Eye& eye){
+        auto& renderer=*host.presenter;
         const auto pose_id=std::tuple{uint64_t(race.phase()),race.phase()?blend:0.f,race_camera.view};
         if(uploaded!=pose_id){
             const auto& cars=race.racers();

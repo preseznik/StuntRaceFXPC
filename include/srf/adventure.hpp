@@ -1,0 +1,431 @@
+#pragma once
+#include "srf/native_race.hpp"
+#include "srf/race_audio.hpp"
+#include <cmath>
+#include <map>
+#include <memory>
+#include <string>
+
+namespace srf::adventure {
+struct Point {
+    double x{},z{};
+    constexpr Point operator+(Point b) const {return {x+b.x,z+b.z};}
+    constexpr Point operator-(Point b) const {return {x-b.x,z-b.z};}
+    constexpr Point operator*(double k) const {return {x*k,z*k};}
+};
+double distance(Point a,Point b);
+enum Road { quay, quay_north, quarry_pass, ridge_coast, east_coast, south_coast, bridge, quarry_cut, logging, highway, parkway, access_road, circuit_road, tunnel, viaduct };
+// Distances run outwards from the pavement. The same cross-section supports
+// the tyres and the two strips of mesh along an at-grade road.
+struct RoadBank {
+    double rise,shoulder,reach;
+    double fill(double offset) const;
+};
+RoadBank road_bank(Point p,Road road);
+struct Segment {
+    Point a,b;
+    Road road;
+    double width;
+    Point side_a{},side_b{}; // shared miter at each end of the ribbon
+    double chainage{};       // distance along this road, for continuous lane markings
+    double lift_a{},lift_b{};
+    double width_a{},width_b{};
+    int venue=-1;
+    double gate_width=650.;
+    double trim_a{},trim_b{}; // Paved junction takes over at this distance from each endpoint.
+    double half_width(double t) const {return width_a?width_a+(width_b-width_a)*t:width;}
+};
+inline constexpr unsigned main_circuit_count=courses.size()+custom_courses.size();
+inline constexpr unsigned circuit_count=main_circuit_count+8; // Battle, Bonus and Test Run
+Scene circuit_scene(const Rom&,unsigned);
+World circuit_world(const Rom&,unsigned);
+unsigned local_scene_index(unsigned);
+std::wstring circuit_title(unsigned);
+inline constexpr double river_south=6580,river_north=7660,river_west=-46000,river_east=18200;
+struct Ramp {
+    Point public_end,track_end; double height{},edge{};
+    Point outward() const {return (public_end-track_end)*(1./distance(public_end,track_end));}
+    Point barrier() const {return track_end+outward()*(edge+900.);}
+};
+struct TrackPose {Point p; double y; std::uint16_t yaw;};
+struct DeckFace {std::array<Vertex,3> vertices;bool bank{};};
+struct Trunk {Point p;double base,radius,height;};
+struct CourseTree {Trunk trunk;unsigned command;};
+struct Circuit {
+    unsigned index{};
+    unsigned first{},count{}; // ordered, closed ribbon in Island::roads
+    double length{};
+    Point origin,minimum,maximum; // island = original course + a single translation
+    double datum{};
+    int floor=16; // Island earth stays below the lowest original road.
+    std::array<TrackPose,4> grid{};
+    std::vector<DeckFace> deck_faces;
+    std::map<std::pair<int,int>,std::vector<unsigned>> deck_cells;
+    std::vector<CollisionShape> shapes;
+    std::vector<CourseWall> walls;
+    std::vector<CourseWall> buildings;
+    std::vector<CourseTree> trees;
+    std::vector<Point> forecourts;
+    std::vector<Ramp> ramps;
+    double clearance(Point p) const;
+    std::optional<WheelSurface> pavement(Point p,double reference,bool include_banks=false) const;
+    std::optional<std::pair<double,double>> wall_opening(Point a,Point b) const;
+    double verge_height(Point p,double earth) const;
+    void import(const Rom&,const Scene&,Point center,double base);
+
+    Point parking() const;
+    unsigned required_level() const {return 1+index/3;}
+};
+enum Site { garage, ferry, quarry, ridge, lighthouse, terminal, booth, marina, harbor_view, lake_view, pass_view, ember_view, falls_view, site_count };
+enum Event { ferry_dash, star_run, downhill, island_run, event_count };
+inline constexpr std::array<const char*,site_count> site_names{"Harbor Motors","Ferry terminal","Quarry","Pine Ridge","Lighthouse","North pier","Bridge booth","Marina","Gull Point","Mirror Lake Bluff","Whitecap Saddle","Mount Cinder","Split Rock Falls"};
+inline constexpr std::array<const char*,event_count> event_names{"Beat the Ferry","Quarry Stars","Timberline Sprint","Island Run"};
+inline constexpr std::array<const char*,3> car_names{"Coupe","4WD","F-Type"};
+inline constexpr unsigned hz=14;
+inline constexpr unsigned overlook_xp=75;
+inline constexpr unsigned ferry_seconds=15;
+inline constexpr double atlas_scale=1500;
+inline constexpr std::uint16_t garage_heading=4223;
+inline constexpr Point from_atlas(Point uv){return {(uv.z-790)*atlas_scale,(uv.x-257)*atlas_scale+7120};}
+inline constexpr Point to_atlas(Point p){return {(p.z-7120)/atlas_scale+257,p.x/atlas_scale+790};}
+inline constexpr Point cinder_vent=from_atlas({1285,174}), falls_channel=from_atlas({1040,567});
+inline constexpr std::array<Point,site_count-harbor_view> sightlines{
+    from_atlas({609,886}),from_atlas({661,336}),from_atlas({574,242}),cinder_vent,from_atlas({1044,567})};
+enum Region : unsigned { harbor_sound, lower_vale, kings_wood, whitecap, mirror_lake, ember, kasumi, region_count };
+inline constexpr std::array<const wchar_t*,region_count> region_names{L"Harbor Sound",L"Lower Vale",L"King's Wood",L"Whitecap Range",L"Mirror Lake",L"Ember Uplands",L"Kasumi Bay"};
+enum class Find { coin, gem, ring };
+struct Pickup {
+    Point p;
+    Find kind;
+    int reward() const {return kind==Find::coin?25:kind==Find::gem?50:75;}
+    double range() const {return kind==Find::gem?6500.:38000.;}
+};
+// Stable save indices. Append new finds without reordering the existing bits.
+inline constexpr std::array<Pickup,14> pickups{{
+    {from_atlas({168.284,798.379}),Find::coin},{from_atlas({851.468,713.212}),Find::coin},
+    {from_atlas({223.112,557.129}),Find::coin},{from_atlas({575.824,189.193}),Find::coin},
+    {from_atlas({686.267,388.505}),Find::coin},{from_atlas({1284.69,218.079}),Find::coin},
+    {from_atlas({1333.41,776.351}),Find::coin},
+    {from_atlas({625.52,835.913}),Find::gem},{from_atlas({242.426,565.556}),Find::gem},
+    {from_atlas({1303.97,746.929}),Find::gem},{falls_channel+Point{0,5580},Find::gem},
+    {from_atlas({186.544,787.376}),Find::ring},{from_atlas({285.105,590.333}),Find::ring},
+    {from_atlas({847.266,763.548}),Find::ring}
+}};
+inline constexpr double jump_length=2400.,jump_gap=920.,jump_lift=600.,jump_width=620.;
+struct ArenaFace {std::array<Point,3> points; std::array<double,3> height; unsigned color;};
+struct Arena { Point entry,center; std::vector<ArenaFace> faces; };
+struct Junction {
+    struct Arm {
+        unsigned road;
+        std::vector<Point> corner; // from the previous road edge to this one
+    };
+    Point p;
+    std::vector<Arm> arms;
+    bool contains(Point) const;
+};
+struct Island {
+    explicit Island(const Rom&);
+    std::array<Point,site_count> sites;
+    std::vector<Segment> roads;
+    std::vector<Junction> junctions;
+    std::vector<Point> route(Point from,Point to,std::optional<double> from_y={}) const;
+    std::array<std::vector<Point>,event_count> gates;
+    std::array<Arena,4> arenas;
+    std::array<Circuit,circuit_count> circuits{};
+    std::array<double,region_count> biome_weights(Point p) const;
+    unsigned map_color(Point p) const;
+    std::optional<unsigned> arena_at(Point p) const;
+    std::vector<unsigned> nearby(Point p,double radius) const;
+    double ground(Point p) const;
+    double tunnel_cut(Point p) const;
+    double land_height(Point p) const;
+    double road_clearance(Point p) const;
+    double approach_ground(Point p,double native_y) const;
+    double shore_distance(Point p) const;
+    bool ocean(Point p) const;
+    bool water(Point p) const;
+    bool gap(Point p,double lowered) const;
+    double deck(Point p,Road road,double lowered) const;
+    double deck(Point p,const Segment&,double lowered) const;
+    TrackPose on_circuit(unsigned index,double along,double lateral=0) const;
+    std::optional<unsigned> parking_at(Point p) const;
+    WheelSurface surface(Point p,double y,double lowered,bool offroader) const;
+    unsigned district(Point p) const;
+    const Circuit* venue_at(Point p,double margin=0) const;
+    std::optional<Site> nearest_site(Point p,double radius) const;
+private:
+    friend class Traffic;
+    void add_venues(const Rom&);
+    void connect_roads();
+    double natural_height(Point) const;
+    std::vector<std::array<double,2>> road_grades_;
+    struct Node {Point p; double height; std::vector<unsigned> incident;};
+    std::vector<Node> nodes_;
+    std::vector<std::array<unsigned,2>> endpoints_;
+    std::map<std::pair<int,int>,std::vector<unsigned>> cells_;
+    std::map<std::pair<int,int>,std::vector<unsigned>> tunnel_cells_;
+    std::vector<std::pair<Point,Point>> tunnel_portals_;
+    std::map<std::pair<int,int>,std::vector<std::pair<unsigned,unsigned>>> arena_cells_;
+};
+struct Home {
+    const char* name;
+    Point exit;
+    double approach;
+    int price;
+    constexpr double facing() const {return approach>0?1.:-1.;}
+    constexpr Point bay() const {return exit-Point{0,approach};}
+    constexpr Point at(double x,double z) const {return bay()+Point{x,z}*facing();}
+};
+inline constexpr Point harbor_start=from_atlas({160,805});
+inline constexpr std::array<Home,6> homes{{
+    {"Quay Cottage",harbor_start,2100,0},
+    {"Coral House",harbor_start+Point{-3550,0},2200,300},
+    {"Pine Lodge",harbor_start+Point{-7500,0},3100,500},
+    {"Sunset Villa",harbor_start+Point{-7500,0},-3100,750},
+    {"Mirror Retreat",from_atlas({662,408}),2100,1000},
+    {"Orchard House",from_atlas({860,727}),2100,1200}
+}};
+std::optional<unsigned> home_at(Point p);
+enum class Dealer { motors, docks, airport };
+struct Vendor {
+    Dealer type;
+    const char* name;
+    Point bay;
+    unsigned level() const {return type==Dealer::motors?1:type==Dealer::docks?2:4;}
+    Point building() const {return bay+(type==Dealer::motors?Point{-3020,2200}:Point{620,1580});}
+    Point launch() const {return bay+Point{5500,0};}
+};
+inline constexpr std::array<Vendor,5> vendors{{
+    {Dealer::motors,site_names[garage],from_atlas({160,805})},
+    {Dealer::docks,"Sound Docks",from_atlas({162,854})},
+    {Dealer::airport,"Vale Airport",from_atlas({459,872})},
+    {Dealer::motors,"Kasumi Motors",from_atlas({1338,773})},
+    {Dealer::docks,"Bay Docks",from_atlas({1338,794})}
+}};
+const Vendor* vendor_at(Point p);
+enum Item : unsigned { coupe, four_wd, f_type, boost_kit, skimmer, switchback, tern, endurance, solar_tern, item_count };
+struct Offer { Dealer dealer; const char* name; int price; unsigned level; int speed=0; };
+inline constexpr std::array<Offer,item_count> offers{{
+    {Dealer::motors,car_names[0],0,1},{Dealer::motors,car_names[1],600,1},
+    {Dealer::motors,car_names[2],1200,1},{Dealer::motors,"Boost kit",600,1},
+    {Dealer::docks,"Skimmer",250,2,90},{Dealer::docks,"Switchback",550,2,112},
+    {Dealer::airport,"Tern-7",900,4,320},{Dealer::airport,"Flight tank",450,4},
+    {Dealer::airport,"Solar Tern",2400,8,360}
+}};
+inline constexpr std::array<unsigned,3> flight_seconds{45,90,180};
+struct Profile {
+    int credits{},owned=1,selected{},discovered=1;
+    bool boost{};
+    unsigned xp{};
+    std::array<unsigned,event_count> best{}; // Physics ticks. Zero means uncompleted.
+    std::array<unsigned,circuit_count> circuit_best{};
+    unsigned fleet{},tank{};
+    unsigned garages=1,home{},found{};
+    bool collected(unsigned i) const {return (found&(1u<<i))!=0;}
+    bool has_home(unsigned i) const {return i<homes.size() && (garages&(1u<<i));}
+    bool set_home(unsigned i);
+    bool owns(unsigned item) const;
+    bool available(unsigned item) const;
+    unsigned level() const;
+    unsigned next_level_xp() const;
+    void finish_circuit(unsigned id,unsigned ticks,unsigned place);
+    bool unlocked(Event event) const;
+    std::string requirement(Event event) const;
+    int reward(Event event,unsigned ticks);
+    bool purchase(unsigned item);
+    static Profile load(const std::filesystem::path&);
+    void save(const std::filesystem::path&) const;
+    bool operator==(const Profile&) const = default;
+};
+// Holding this handle prevents simultaneous desktop/VR sessions from spending the same credits.
+class ProfileLock {
+public:
+    explicit ProfileLock(const std::filesystem::path&);
+    ~ProfileLock();
+    ProfileLock(const ProfileLock&)=delete;
+    ProfileLock& operator=(const ProfileLock&)=delete;
+private:
+    void* handle_{};
+};
+struct TreeFall {Point direction;unsigned tick;};
+using TreeKey=std::pair<int,int>;
+inline TreeKey tree_key(Point p){return {int(std::round(p.x)),int(std::round(p.z))};}
+// Built alongside each scenery chunk, in island coordinates. Only the
+// nearby bucket is translated to the vehicle's signed 16-bit frame.
+struct Roadside {
+    struct Cell {std::vector<CourseWall> walls;std::vector<Trunk> trees;};
+    std::map<std::pair<int,int>,Cell> cells;
+    void wall(Point a,Point b,double bottom_a,double bottom_b,double height);
+    void tree(Trunk);
+    const Cell* near_car(Point p) const;
+};
+struct Craft {
+    Point p;
+    double yaw{},speed{},bank{},height{},pitch{};
+    unsigned item{},remaining{};
+    bool flying() const {return item==tern || item==solar_tern;}
+};
+struct Front {
+    float haze{},rain{},gust{},funnel{},flash{};
+    Point center{};
+    void advance(unsigned tick,Point player,double heading);
+    Point wind(Point p) const;
+};
+enum class RoadVehicle { compact, truck, bus };
+struct Motorist {
+    unsigned road{},paint{};
+    int direction=1;
+    RoadVehicle type{};
+    double along{},speed{};
+    Point p{},forward{},previous{};
+    double y{},slope{},previous_y{};
+    unsigned id{};
+    double length() const {return type==RoadVehicle::bus?390.:type==RoadVehicle::truck?272.:178.;}
+    double width() const {return type==RoadVehicle::compact?91.:114.;}
+};
+class Traffic {
+    std::vector<Motorist> cars_;
+    unsigned clock_{},seed_=17;
+    unsigned next_id_{};
+    std::array<Point,4> focus_{};
+    unsigned focus_count_{};
+    void place(Motorist&,const Island&);
+    void populate(const Island&,Point,bool,std::span<const Point> players);
+    friend struct Party;
+public:
+    void step(const Island&,Point player,unsigned bridge_clock,bool enabled);
+    void step_near(const Island&,std::span<const Point> players,unsigned bridge_clock);
+    std::span<const Motorist> cars() const {return cars_;}
+};
+struct SharedWorld {
+    Traffic traffic;
+    Front front;
+    unsigned tick{};
+};
+class Drive final : public WheelSurfaceProvider {
+public:
+    Drive(const Rom&,const Island&,Profile&);
+    void spawn(Point,std::uint16_t yaw,std::optional<int> safe_height={});
+    void recover();
+    void gust(Point wind);
+    const auto& craft() const {return craft_;}
+    double heading() const;
+    bool switch_to(unsigned item);
+    bool can_switch(unsigned item) const;
+    void step(std::uint16_t controls,std::optional<std::int16_t> steering={},const Circuit* event=nullptr,
+              const Roadside* scenery=nullptr,std::span<const Motorist> traffic={});
+    const auto& fallen() const {return fallen_;}
+    unsigned ticks() const {return ticks_;}
+    Point position() const;
+    Point origin() const {return origin_;}
+    double bridge_position() const;
+    unsigned bridge_clock() const {return (ticks_+bridge_offset_)%(21*hz);}
+    void sync_bridge(unsigned clock){bridge_offset_=(clock+21*hz-ticks_%(21*hz))%(21*hz);}
+    const Vehicle& vehicle() const {return vehicle_;}
+    Vehicle parked(unsigned car,Point p) const;
+    Vehicle rival(unsigned car,const TrackPose&) const;
+    bool stopped() const;
+    const Circuit* native_course() const {return native_;}
+    std::span<const SceneryPose> native_bridges() const {return bridges_.poses();}
+    bool recovered{};
+    WheelSurface at(std::int16_t x,std::int16_t y,std::int16_t z) const override;
+private:
+    const Rom& rom_;
+    const Island& island_;
+    Profile& profile_;
+    Vehicle vehicle_;
+    VehicleTuning tuning_;
+    WheelContactTuning wheels_;
+    OpponentTuning directions_;
+    VehicleDriveContext context_{};
+    RaceAudioState input_{};
+    Point origin_{},safe_{};
+    std::optional<Craft> craft_;
+    std::optional<Point> launch_point() const;
+    void move_craft(std::uint16_t,std::optional<std::int16_t>);
+    void return_to_road();
+    std::uint16_t safe_yaw_{};
+    int safe_height_{};
+    unsigned ticks_{},bridge_offset_{};
+    const Circuit* native_{};
+    StreamingCourse streaming_;
+    CollisionStreamState stream_;
+    std::vector<CollisionShape> shapes_,active_shapes_;
+    std::vector<CourseWall> nearby_walls_;
+    std::map<TreeKey,TreeFall> fallen_;
+    void strike_trees(Point previous,std::span<const Trunk>);
+    CourseBridges bridges_;
+    std::array<std::vector<std::uint32_t>,4> candidates_;
+    std::uint16_t course_flags_{};
+    void select_native(const Circuit*);
+    bool advance_native(const Circuit&,VehicleStepEnvironment&,bool event);
+
+};
+// The network carries only driver poses, progress and requests. Each machine
+// still simulates its own car and writes only its own career.
+struct DriverState {
+    int x{},y{},z{},yaw{},model{},progress{},event{},level{},challenges{},bridge{},finished{};
+    TrackPose pose() const {return {{double(x),double(z)},double(y),std::uint16_t(yaw)};}
+};
+struct Party {
+    static constexpr unsigned slots=4,port=48217;
+    static constexpr unsigned first_arena=site_count+circuit_count;
+    struct Command {unsigned destination,age_ms;};
+    Party();
+    ~Party();
+    bool open(bool host,bool loopback=false,unsigned service=port);
+    void leave();
+    bool online() const {return bool(link);}
+    bool leader() const;
+    unsigned seat() const;
+    unsigned size() const;
+    bool start(unsigned destination);
+    std::optional<Command> update(DriverState,SharedWorld* world=nullptr);
+    double traffic_alpha() const;
+    std::array<DriverState,slots> drivers{};
+private:
+    struct Link;
+    std::unique_ptr<Link> link;
+};
+struct CircuitRace {
+    unsigned id{},countdown=3*hz,ticks{},passed{},place=4;
+    double progress{};
+    std::array<double,3> rival_start{},rival_progress{};
+    std::array<double,3> rival_speed{};
+    unsigned seat{};
+    std::array<DriverState,3> guests{};
+    bool finished{};
+    static constexpr unsigned celebration=3*hz;
+    unsigned finish_ticks{};
+    unsigned lap(const Circuit& c) const {return passed<c.count?1:2;}
+    CircuitRace(const Island&,const Circuit&);
+    bool step(Drive&,const Island&,Point previous);
+    TrackPose opponent(const Island&,unsigned slot) const;
+};
+struct Session {
+    const Island& island;
+    Profile profile;
+    std::optional<Event> active;
+    unsigned elapsed{},gate{};
+    std::string notice;
+    std::optional<CircuitRace> race{};
+    std::string unlock_notice;
+    unsigned unlock_ticks{};
+    unsigned restart_ticks{};
+    unsigned finished_circuit{}; // Destination of the last completed group race, until the next grid.
+    unsigned countdown() const {return race?race->countdown:restart_ticks;}
+    void reset(Drive&);
+    void announce_unlocks(const Profile& before);
+    bool start(Event);
+    bool enter_circuit(unsigned,Drive&);
+    bool grid_party(unsigned,Drive&,unsigned seat);
+    DriverState snapshot(const Drive&) const;
+    void peers(const Party&);
+    // Returns true only for changes to durable career state.
+    bool tick(Point);
+    bool collect(const Drive&,Point previous);
+    bool advance_race(Drive&,Point previous);
+    void cancel();
+    Point target() const;
+};
+}

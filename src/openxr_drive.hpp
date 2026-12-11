@@ -18,6 +18,7 @@ struct Eye {
 struct Display {
     std::span<const std::uint32_t> race_hud; // Transparent 256 x 224 cartridge instrument layer.
     bool recenter=false;
+    bool navigation_inset=false;
 };
 // Accumulate integer nanoseconds at the playable game's existing phase rate.
 class RaceClock {

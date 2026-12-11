@@ -689,7 +689,7 @@ static void course_contact_forces(const VehicleState& body,VehicleStepResult& re
         const int touchdown=signed_word(forces[1])-descent/6;
         forces[1]=wrap(std::max(touchdown,-descent-descent/4));
     }
-    if(body.word(0x42)&0x40) {
+    if((body.word(0x42)&0x40) && signed_word(body.word(0x4a))>0) {
         // Supplement the wheel brakes along the chassis axis. Reduce braking
         // with fewer tires down and taper the impulse as the car approaches rest.
         const int speed=signed_word(body.word(0x4a))*8;
@@ -837,6 +837,13 @@ VehicleStepResult update_vehicle(Vehicle& vehicle,const VehicleTuning& tuning,
     if(run_physics) {
         const bool enhanced=environment.physics==DrivingPhysics::enhanced;
         const bool was_airborne=body.word(0x44)==4;
+        // The original input requests reverse below speed 50. With enhanced
+        // brakes, wait for rest (allow one unit of fixed-point creep).
+        const auto buttons=body.word(0x42);
+        const bool backing=enhanced && (buttons&0x40) && !(buttons&0x1410) &&
+            !(body.word(0x1c)&0x10) && signed_word(body.word(0x4a))<=1;
+        if(enhanced && (buttons&0x40))
+            body.word(0x42)=backing?Word(buttons|0x20):Word(buttons&~0x20);
         begin_vehicle_forces(body,tuning,result.forces,context.advance_timing);
         update_vehicle_controls(body,tuning,result.forces,context,environment.steering_q15);
         if(enhanced) {
@@ -844,7 +851,7 @@ VehicleStepResult update_vehicle(Vehicle& vehicle,const VehicleTuning& tuning,
             // Give low gears more pull and blend back into the stock power curve at speed.
             const int drive=signed_word(body.word(0x3c));
             const int gain=std::clamp(240-std::abs(signed_word(body.word(0x4a))),0,240);
-            body.word(0x3c)=(body.word(0x42)&0x40)?0:wrap(std::clamp(drive+drive*gain/720,-16383,16383));
+            body.word(0x3c)=((body.word(0x42)&0x40) && !backing)?0:wrap(std::clamp(drive+drive*gain/720,-16383,16383));
         }
         for(auto& wheel:vehicle.wheels)position_vehicle_attachment(body,wheel,result.orientation);
         body.word(0x44)=body.word(0x46)=body.word(0x56)=0;
@@ -858,7 +865,7 @@ VehicleStepResult update_vehicle(Vehicle& vehicle,const VehicleTuning& tuning,
             auto& wheel=vehicle.wheels[i];
             if(wheel.word(0x46)&0x0800)throw std::invalid_argument("Special wheel routine is not recovered");
             update_wheel_contact(body,wheel,result.forces,environment.wheel_candidates[i],
-                                 tuning,contact_tuning,result.orientation);
+                                 tuning,contact_tuning,result.orientation,{},{},environment.terrain);
             body.word(0x92)|=wheel.word(0x2c);
         }
         update_vehicle_contact_state(body,tuning,result.forces);

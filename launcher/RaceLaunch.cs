@@ -34,6 +34,22 @@ internal static class RaceLaunch
 
     internal static Process StartPractice(LauncherSettings s) => BuildPipeline.Start(Prepare(s, practice: true));
 
+    internal static LauncherSettings DesktopEvent(LauncherSettings s) => s with
+    {
+        QuickRace = true, NormalVr = false, EasyRideVr = false,
+        QuickRaceStyle = s.QuickRace ? s.QuickRaceStyle : s.NormalStyle, ClassicDisplayProfile = Profile(s)
+    };
+
+    internal static ProcessStartInfo PrepareAdventure(LauncherSettings s)
+    {
+        if (!s.CustomContent || BuildPipeline.LastSuccess(s.OutputPath)?.AdventureReady != true)
+            throw new InvalidOperationException("Enable Custom content and rebuild from Game files to launch Adventure Trax.");
+        var launch = Prepare(s with { QuickRace = false, NormalVr = Vr(s), EasyRideVr = false,
+            NormalStyle = s.QuickRace ? s.QuickRaceStyle : s.NormalStyle, ClassicDisplayProfile = Profile(s) });
+        launch.ArgumentList.Add("--adventure");
+        return launch;
+    }
+
     internal static ProcessStartInfo Prepare(LauncherSettings s, LanGrid? lan = null, RaceStyle? lanStyle = null, bool practice = false)
     {
         if (practice)

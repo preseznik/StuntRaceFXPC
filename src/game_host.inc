@@ -1,5 +1,7 @@
 namespace {
 WNDPROC screen_proc=nullptr;
+int pause_arrow=0;
+bool pause_classic=false;
 #ifdef SRF_NAVIGATION_TEST
 std::function<void(unsigned,unsigned)> battle_test_input;
 #endif
@@ -11,6 +13,9 @@ LRESULT CALLBACK game_window_proc(HWND window,UINT message,WPARAM key,LPARAM dat
     }
 #endif
     if(message==WM_CLOSE){game_closing=true;return 0;}
+    if(message==WM_KEYDOWN && !(data&(1L<<30)) && (key==VK_LEFT || key==VK_RIGHT))
+        pause_arrow=key==VK_RIGHT?1:-1;
+    if(message==WM_KEYDOWN && !(data&(1L<<30)) && key=='V')pause_classic=true;
     if(game_xr && message==WM_KEYDOWN && key==VK_F2){controls.recenter=true;return 0;}
     if(message==WM_KEYDOWN && key==VK_F11)return window_proc(window,message,key,data);
     if(screen_proc)return screen_proc(window,message,key,data);
@@ -23,8 +28,14 @@ LRESULT CALLBACK race_screen_proc(HWND window,UINT message,WPARAM key,LPARAM dat
 struct GameHost {
     HWND window{};
     std::optional<Renderer> presenter;
+    RaceGraphics launch_graphics{};
+    RaceLook look{};
+    std::array<bool,3> classic{};
+    bool can_toggle_classic() const {return !game_xr && look!=RaceLook::remastered;}
     ~GameHost(){presenter.reset();if(window)DestroyWindow(window);}
     void open(bool borderless,const RaceGraphics& graphics) {
+        launch_graphics=graphics;look=graphics.look;
+        classic[unsigned(look)]=graphics.low_raster;
         WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=game_window_proc;
         wc.lpszClassName=L"StuntRaceFXGame";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         if(!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)throw std::runtime_error("Game window registration failed");
@@ -38,6 +49,27 @@ struct GameHost {
         presenter.emplace(window,game_xr?game_xr->device():nullptr,desktop_fps,graphics);
         ShowWindow(window,SW_SHOW);
         if(controls.exclusive_fullscreen)presenter->open_exclusive();
+    }
+    void switch_style(RaceLook next,bool toggle=false){
+        // Each look has its own shaders, render targets and material textures.
+        // Recreate only the presenter, keeping the window, XR session and race.
+        const bool exclusive=presenter->is_exclusive();
+        presenter->detach_window();
+        const auto create=[&](RaceLook style,bool low){
+            RaceGraphics graphics=style==launch_graphics.look?launch_graphics:RaceGraphics{};
+            graphics.look=style;graphics.low_raster=low;
+            graphics.drift_effects=launch_graphics.drift_effects;
+            presenter.emplace(window,game_xr?game_xr->device():nullptr,desktop_fps,graphics);
+            if(exclusive)presenter->open_exclusive();
+            look=style;
+        };
+        const bool low=classic[unsigned(next)]!=toggle;
+        try{create(next,low);classic[unsigned(next)]=low;}
+        catch(const std::exception& e){
+            std::cerr<<"Visual style unavailable: "<<e.what()<<'\n';
+            create(look,classic[unsigned(look)]);
+        }
+        race_camera.enabled=game_xr || look==RaceLook::remastered;
     }
 };
 struct GameScreen {
@@ -96,6 +128,14 @@ struct ResultBitmap {
         text(str,rect,flags,color);
         SelectObject(dc,previous);
     }
+    void overlay(std::vector<uint32_t>& layer) const {
+        GdiFlush();
+        layer.resize(256*224);
+        for(unsigned i=0;i<layer.size();++i){
+            const auto c=pixels[i];
+            layer[i]=c?0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255):0;
+        }
+    }
     void draw(const srf::GameResultPage& page,unsigned choice,int& scroll){
         std::fill_n(pixels,256*224,0xff202020);
         text(page.heading,{10,7,246,26},DT_CENTER,RGB(255,255,255));
@@ -114,6 +154,75 @@ struct ResultBitmap {
             text(label,r,DT_CENTER|DT_SINGLELINE|DT_VCENTER,i==choice?RGB(12,12,12):RGB(255,255,255));
         }
         GdiFlush();
+    }
+};
+// Draw over the frozen driving view so the selected look can be compared in place.
+struct PauseMenu {
+    enum class Layout { full, style_row, adventure };
+    GameHost& host;
+    Layout layout;
+    unsigned held=0xffff;
+    bool visible=false;
+    explicit PauseMenu(GameHost& owner,Layout mode=Layout::full):host(owner),layout(mode){pause_arrow=0;}
+    ~PauseMenu(){if(host.presenter)host.presenter->pause_panel.clear();}
+    bool update(bool paused,bool focused,srf::Gamepad* pad){
+        const int arrow=std::exchange(pause_arrow,0);
+        const bool classic_key=std::exchange(pause_classic,false);
+        if(!paused){
+            if(visible)host.presenter->pause_panel.clear();
+            visible=false;held=0xffff;return false;
+        }
+        const unsigned buttons=pad?pad->poll_frontend(focused):0;
+        const auto press=buttons&~held;held=buttons;
+        const int direction=arrow?arrow:(press&0x0100)?1:(press&0x0200)?-1:0;
+        const bool toggle=host.can_toggle_classic() && !direction && (classic_key || (press&0x0040));
+        const bool change=visible && focused && (direction || toggle);
+        if(change)host.switch_style(RaceLook((int(host.look)+direction+3)%3),toggle);
+        if(!visible || change)draw();
+        visible=true;
+        return change;
+    }
+    void draw(){
+        ResultBitmap art;
+        std::fill_n(art.pixels,256*224,0u);
+        constexpr COLORREF cream=RGB(250,238,202),mint=RGB(112,211,182),gold=RGB(255,188,83);
+        const auto bar=[&](int x,int y,int w,int h,COLORREF color){
+            RECT area{x,y,x+w,y+h};SetDCBrushColor(art.dc,color);
+            FillRect(art.dc,&area,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        };
+        const auto ink=RGB(15,33,43);
+        // Flight and watercraft already draw their own pause and restart controls.
+        const bool full=layout!=Layout::style_row;
+        const int extra=host.can_toggle_classic()?19:0;
+        const int top=full?12:158-extra,height=(layout==Layout::adventure?89:full?50:25)+extra;
+        bar(31,top,194,height,ink);bar(28,top+3,200,height-6,ink);bar(32,top+1,192,2,mint);
+        if(full){
+            art.text(L"PAUSED",{37,17,110,31},DT_LEFT|DT_SINGLELINE,cream);
+            art.compact_text(L"P / Start   Resume",{110,20,219,31},DT_RIGHT|DT_SINGLELINE,mint);
+            bar(35,33,186,1,RGB(49,78,84));
+        }
+        const int y=top+(full?34:13);
+        art.text(L"Visual style",{37,y-7,111,y+10},DT_LEFT|DT_SINGLELINE,cream);
+        constexpr const wchar_t* names[]{L"SNES",L"N64 Mode",L"Remastered"};
+        art.text(names[unsigned(host.look)],{123,y-7,211,y+10},DT_CENTER|DT_SINGLELINE,gold);
+        for(int i=0;i<5;++i){
+            bar(117+i,y-i,1,2*i+1,mint);bar(217-i,y-i,1,2*i+1,mint);
+        }
+        if(extra){
+            bar(35,y+11,186,1,RGB(49,78,84));
+            art.text(L"Classic",{37,y+14,110,y+29},DT_LEFT|DT_SINGLELINE,cream);
+            art.text(host.classic[unsigned(host.look)]?L"On":L"Off",{111,y+14,162,y+29},DT_CENTER|DT_SINGLELINE,gold);
+            art.text(L"V / Y",{164,y+14,219,y+29},DT_RIGHT|DT_SINGLELINE,mint);
+        }
+        if(layout==Layout::adventure){
+            bar(35,58+extra,186,1,RGB(49,78,84));
+            art.text(L"Vehicle wheel",{37,62+extra,134,78+extra},DT_LEFT|DT_SINGLELINE,cream);
+            art.text(L"Enter / A",{138,62+extra,219,78+extra},DT_RIGHT|DT_SINGLELINE,mint);
+            bar(35,79+extra,186,1,RGB(49,78,84));
+            art.text(L"LAN party",{37,82+extra,134,98+extra},DT_LEFT|DT_SINGLELINE,cream);
+            art.text(L"Tab / Back",{138,82+extra,219,98+extra},DT_RIGHT|DT_SINGLELINE,mint);
+        }
+        art.overlay(host.presenter->pause_panel);
     }
 };
 bool game_result(GameHost& host,srf::GameResultPage page,

@@ -74,6 +74,7 @@ internal sealed record BuildRecord(string Directory, string RomManifest, string 
     public bool WatercraftReady { get; init; }
     public int WatercraftRevision { get; init; }
     public bool QuickRaceLapSetup { get; init; }
+    public bool AdventureReady { get; init; }
 }
 
 internal sealed record BuildProgress(string Step, int? Percent = null);
@@ -252,7 +253,7 @@ internal sealed partial class BuildPipeline(string source, Action<string> report
                 { RomPath = Path.GetFullPath(rom), ContentVersion = GameContent.CurrentVersion, RecipeVersion = CurrentRecipeVersion,
                     PreviewsSkipped = skipPreviews, FlightReady = true, FlightVisualStyles = true, FlightRaces = true,
                     FlightRevision = GameContent.FlightRulesRevision, WatercraftReady = true, WatercraftRevision = GameContent.WatercraftRulesRevision,
-                    QuickRaceLapSetup = true };
+                    QuickRaceLapSetup = true, AdventureReady = true };
             AtomicWrite(Path.Combine(stage, "build-record.json"), JsonSerializer.Serialize(record, JsonOptions));
             // Promotion is the final operation: no failed or cancelled build replaces the pointer.
             cancel.ThrowIfCancellationRequested();

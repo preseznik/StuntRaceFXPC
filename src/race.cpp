@@ -641,7 +641,7 @@ WheelContactWork update_wheel_contact(VehicleState& body, VehicleState& wheel,
                                       const WheelContactTuning& contact_tuning,
                                       const std::array<std::uint16_t, 9>& orientation,
                                       std::optional<RacePosition> braking_velocity,
-                                      std::optional<WallContactStep> wall_step) {
+                                      std::optional<WallContactStep> wall_step,const WheelSurfaceProvider* terrain) {
     WheelContactWork work;
     work.flags = wheel.word(0x46) & 0xfbffU;
     wheel.word(0x2c) = 0;
@@ -678,7 +678,11 @@ WheelContactWork update_wheel_contact(VehicleState& body, VehicleState& wheel,
     bool fallback = !candidate;
     std::optional<MesaSurface> mesa;
     const unsigned count=candidate?authored_road_sections(candidate->descriptor_address):0;
-    if (count) {
+    if (terrain) {
+        mesa=terrain->at(wrap(wheel.word(0x1e)),wrap(wheel.word(0x20)),wrap(wheel.word(0x22)));
+        fallback=mesa->dirt;
+        if(!fallback)body.word(0x2c)&=0xffbfU;
+    } else if (count) {
         const RacePosition p{wrap(wheel.word(0x1e)),wrap(wheel.word(0x20)),wrap(wheel.word(0x22))};
         const unsigned i=candidate->command_offset-1;
         mesa=custom_surface(candidate->descriptor_address,i,p);

@@ -185,7 +185,8 @@ WheelContactWork update_wheel_contact(VehicleState& body, VehicleState& wheel,
                                       const WheelContactTuning& contact_tuning,
                                       const std::array<std::uint16_t, 9>& orientation,
                                       std::optional<RacePosition> braking_velocity = std::nullopt,
-                                      std::optional<WallContactStep> wall_step = std::nullopt);
+                                      std::optional<WallContactStep> wall_step = std::nullopt,
+                                      const WheelSurfaceProvider* terrain = nullptr);
 // Add newly overlapping IDs at the front; retain existing order, remove stale.
 // Call in original active-object order, matching04:A345/A462.
 void update_contact_candidates(std::vector<std::uint32_t>& candidates,

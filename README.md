@@ -26,6 +26,12 @@ Choose **Lunar Outpost** under **Custom add-ons** in Quick Race to drive its low
 
 The portable launcher checks for stable GitHub releases at startup. Use **Settings → Game files → Check for updates** to check manually. Accept the download to install a verified copy under `.launcher-updates`. Your usual shortcut opens the new version. When an update changes the game, **Play → Rebuild game** uses your saved ROM and build folder. If you moved the ROM, choose its new location. You can keep playing the existing build and rebuild later.
 
+## Adventure Trax
+
+After installing Build 152, rebuild the game and enable **Custom content**. On Play, select **Adventure Trax** to start your island career on the selected Desktop or VR display. In Full Game you can also press **F3** or **right bumper** at Game Selection. Open the map with **M** or **left bumper** and select a destination to follow the GPS. Start an event while stopped in its checkered bay.
+
+For an Adventure Trax LAN party, open the pause menu and select **LAN party**. Host on one PC and join from the others. All players need the same rebuilt game on the same local network.
+
 ## Build from source
 
 From a source checkout on Windows x64 with PowerShell 7 and the .NET 10 SDK:

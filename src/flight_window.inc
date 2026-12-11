@@ -575,13 +575,14 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
     controls.world=true;
     GameHost host;
     host.open(borderless,graphics);
-    auto& renderer=*host.presenter;
-    renderer.set_flight_mesh(flight_art::island(course),race_banner_art::Theme::caldera);
+    PauseMenu pause_menu(host,PauseMenu::Layout::style_row);
+    const auto bind=[&]{host.presenter->set_flight_mesh(flight_art::island(course),race_banner_art::Theme::caldera);};
+    bind();
     BootWindowInput keys;
-    const auto title=options.coop?L"Stunt Race FX — Dogfight Co-op":options.kill_goal?L"Stunt Race FX — Caldera Dogfight":
-        graphics.look==RaceLook::remastered?L"Stunt Race FX — Caldera Run · Remastered":
-        graphics.look==RaceLook::n64?L"Stunt Race FX — Caldera Run · N64 Mode":L"Stunt Race FX — Caldera Run";
-    GameScreen screen(host,title,boot_window_proc,&keys);
+    const auto title=[&]{return options.coop?L"Stunt Race FX — Dogfight Co-op":options.kill_goal?L"Stunt Race FX — Caldera Dogfight":
+        host.look==RaceLook::remastered?L"Stunt Race FX — Caldera Run · Remastered":
+        host.look==RaceLook::n64?L"Stunt Race FX — Caldera Run · N64 Mode":L"Stunt Race FX — Caldera Run";};
+    GameScreen screen(host,title(),boot_window_proc,&keys);
     std::unique_ptr<srf::Gamepad> controller_input;
     try { controller_input=std::make_unique<srf::Gamepad>(controller); }
     catch(const std::exception& e){std::clog<<"Flight controller: "<<e.what()<<'\n';}
@@ -670,7 +671,10 @@ int play_flight(const FlightOptions& options,const std::filesystem::path& contro
                 });
             }
         }
-        draw_flight(renderer,course,coaster?*coaster:run,picture_time,&hud,paused,ready,recovery_notice,grid?&*grid:nullptr,0,false,finish_time);
+        if(pause_menu.update(paused,focused,controller_input.get())){
+            bind();SetWindowTextW(host.window,title());
+        }
+        draw_flight(*host.presenter,course,coaster?*coaster:run,picture_time,&hud,paused,ready,recovery_notice,grid?&*grid:nullptr,0,false,finish_time);
     }
     return 0;
 }

@@ -251,9 +251,12 @@ internal partial class GridWindow : Window
             var reason = installed.BlockReason(settings);
             Start.IsEnabled = reason == null && !starting && build == null;
             HeroWatercraft.Visibility = InlineWatercraft.Visibility = HeroFlight.Visibility = InlineFlight.Visibility =
-                Show(settings.QuickRace && settings.CustomContent && !vr);
+                Show(settings.CustomContent && !vr);
             HeroWatercraft.IsEnabled = InlineWatercraft.IsEnabled = HeroFlight.IsEnabled = InlineFlight.IsEnabled =
                 !starting && build == null && loadError == null;
+            HeroAdventure.Visibility = InlineAdventure.Visibility = Show(settings.CustomContent);
+            HeroAdventure.IsEnabled = InlineAdventure.IsEnabled = !starting && build == null && loadError == null;
+            HeroAdventure.ToolTip = InlineAdventure.ToolTip = installed.Record?.AdventureReady == true ? null : "Rebuild the game to launch Adventure Trax.";
             var rebuild = build == null ? RebuildOffer : null;
             Repair.Content = rebuild?.ActionText ?? "Open game files";
             Repair.Visibility = Show(build == null && (reason != null || rebuild != null));
@@ -426,6 +429,26 @@ internal partial class GridWindow : Window
         finally { starting = false; Start.IsEnabled = installed.BlockReason(settings) == null && build == null; }
     }
 
+    private async void StartAdventure(object sender, RoutedEventArgs e)
+    {
+        if (starting || build != null || loadError != null || !settings.CustomContent) return;
+        if (installed.Record?.AdventureReady != true) { RepairGame(sender, e); return; }
+        starting = true;
+        RefreshSetup();
+        string? failure = null;
+        try
+        {
+            Save(); var snapshot = settings;
+            using var game = await Task.Run(() => BuildPipeline.Start(RaceLaunch.PrepareAdventure(snapshot)));
+        }
+        catch (Exception error) { failure = error.Message; }
+        finally
+        {
+            starting = false;
+            if (!closed) { RefreshSetup(); Say(failure ?? "Adventure Trax launched."); }
+        }
+    }
+
     private void OpenFlight(object sender, RoutedEventArgs e) => OpenTimeTrial(GameContent.FlightTrack);
     private void OpenSoloCoopLeaderboard(object sender, RoutedEventArgs e) =>
         new CoopLeaderboardDialog(this, GameContent.AiDifficulty(settings.DogfightAi), GameContent.SpeedFor(settings, GameContent.FlightTrack)).ShowDialog();
@@ -440,7 +463,7 @@ internal partial class GridWindow : Window
             settings = dialog.Choice;
             RefreshSetup();
             Save();
-            var eventSettings = settings with { QuickRace = true, Course = course, NormalVr = false, EasyRideVr = false };
+            var eventSettings = RaceLaunch.DesktopEvent(settings) with { Course = course };
             using var game = course == GameContent.FlightTrack ? FlightLaunch.Start(eventSettings) : BuildPipeline.Start(WatercraftLaunch.Prepare(eventSettings));
             Say($"{GameContent.Course(course).Name} launched.");
         }

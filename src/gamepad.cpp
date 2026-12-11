@@ -6,6 +6,7 @@
 #include <array>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
@@ -269,6 +270,13 @@ std::uint16_t Gamepad::poll_frontend(bool focused) {
         if(SDL_GetGamepadButton(impl_->pad,keys[i]))held|=0x8000u>>i;
     impl_->frontend_released|=static_cast<std::uint16_t>(~held);
     return held&impl_->frontend_released;
+}
+std::optional<float> Gamepad::wheel_direction(bool focused) const {
+    if(!focused || !impl_->pad)return {};
+    const float x=SDL_GetGamepadAxis(impl_->pad,SDL_GAMEPAD_AXIS_LEFTX);
+    const float y=SDL_GetGamepadAxis(impl_->pad,SDL_GAMEPAD_AXIS_LEFTY);
+    if(x*x+y*y<16000.f*16000.f)return {};
+    return std::atan2(x,-y);
 }
 CourseMapButtons Gamepad::poll_course_map(bool focused) {
     impl_->refresh();

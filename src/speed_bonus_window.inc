@@ -122,13 +122,16 @@ static std::optional<BonusFinish> play_speed_bonus(GameHost& host,const Rom& rom
     controls.world=true;controls.race=true;
     GameScreen scope(host,L"Stunt Race FX — Bonus Trax",bonus_window_proc,&state);
     RECT rect{};
-    auto& renderer=*host.presenter;
-    renderer.select_course(std::nullopt);renderer.use_classic_frame(rom);
-    renderer.set_course_colors(generated::course_packages.front());
-    renderer.load_textures(extract_vehicle_sprites(rom,CourseId::easy_ride,false,true));
-    renderer.load_backdrop(extract_speed_bonus_backdrop(rom));
-    renderer.set_environment({});
-    renderer.load_world(world,0);
+    const auto bind=[&](Renderer& renderer){
+        renderer.select_course(std::nullopt);renderer.use_classic_frame(rom);
+        renderer.set_course_colors(generated::course_packages.front());
+        renderer.load_textures(extract_vehicle_sprites(rom,CourseId::easy_ride,false,true));
+        renderer.load_backdrop(extract_speed_bonus_backdrop(rom));
+        renderer.set_environment({});
+        renderer.load_world(world,0);
+    };
+    bind(*host.presenter);
+    PauseMenu pause_menu(host);
     std::unique_ptr<Gamepad> pad;
     std::unique_ptr<AudioDevice> audio;
     try {pad=std::make_unique<Gamepad>(controller_config);}catch(const std::exception& e){std::cerr<<"Bonus controller: "<<e.what()<<'\n';}
@@ -168,11 +171,11 @@ static std::optional<BonusFinish> play_speed_bonus(GameHost& host,const Rom& rom
         if(state.quit)break;
         const bool focused=game_focused(scope.window);
         auto input=combine_player_input(keyboard_control(scope.window),pad?pad->poll(focused):GamepadInput{});
-        if(input.pause) {
-            if(state.paused)state.paused=false;
-            else if(!tally)state.retire=true;
-        }
+        if(input.pause && !tally)state.paused=!state.paused;
         if(input.disconnected)state.paused=true;
+        if(pause_menu.update(state.paused,focused,pad.get()))bind(*host.presenter);
+        auto& renderer=*host.presenter;
+        if(state.paused && input.restart)state.retire=true;
         if(state.retire) {
             if(tally)return std::nullopt;
             pause_audio(true);

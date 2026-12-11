@@ -1,0 +1,16 @@
+Stunt Race FX PC — Build 152
+
+Adventure Trax
+
+- Explore Stunt Island in a new free-roam career for desktop and OpenXR. Seven connected regions link 23 public-road circuits, four stunt arenas, and challenges such as Beat the Ferry, Quarry Stars, and Timberline Sprint. Clear all three to unlock the Lighthouse Island Run.
+- Earn XP and Trax Bux from events and discoveries. Follow the GPS to your next stop, hunt for coins, gems, and jump rings, and spend your earnings on cars, watercraft, aircraft, upgrades, and garages. Your career autosaves, and you can choose an owned garage as your home.
+- Share the roads with traffic and time your crossing at the harbor drawbridge. Remastered adds shifting island weather, including rain and a moving tornado.
+- Explore with up to four drivers over LAN. The host can start shared events, and each driver keeps their own results and rewards.
+- Switch visual styles from the pause menu. On desktop, press V / Y while paused to toggle the original resolution in SNES and N64 modes.
+
+Launcher
+
+- Start Adventure Trax directly from Play, just below Start Game or Start Race. The F3 / right bumper shortcut at the in-game Game Selection screen still works.
+- Caldera Run and Coral Wake are available from the launcher in both Full Game and Quick Race with Custom content enabled.
+
+After updating, choose Rebuild game and enable Custom content. For Adventure Trax LAN parties, update and rebuild on each PC.

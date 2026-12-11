@@ -1,0 +1,110 @@
+// The briefing, grid lights and free-drive prompt share the pause overlay.
+void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsigned> ready,
+               double briefing,unsigned tick,unsigned go_ticks){
+    auto& layer=renderer.pause_panel;
+    const unsigned remaining=session.countdown();
+    if(!session.race && !ready && !remaining && !go_ticks){layer.clear();return;}
+    constexpr auto ink=RGB(15,33,43),dark=RGB(27,54,62),red=RGB(255,88,73);
+    constexpr UINT center=DT_CENTER|DT_SINGLELINE;
+    std::fill_n(bitmap.pixels,256*224,0u);
+    if(session.race){
+        const auto& race=*session.race;
+        const auto lap=race.lap(session.island.circuits[race.id]);
+        const auto counter=[&](int x,const wchar_t* label,unsigned value,unsigned total,COLORREF color){
+            bar(x,9,66,20,ink);bar(x,9,3,20,color);
+            small(label,x+7,14,x+32,color);
+            bitmap.text(std::to_wstring(value)+L"/"+std::to_wstring(total),{x+29,12,x+63,28},center,cream);
+        };
+        counter(8,L"POS",race.place,4,gold);
+        counter(182,L"LAP",lap,2,mint);
+        if(race.finished){
+            const double t=double(race.finish_ticks)/adv::CircuitRace::celebration;
+            const double edge=std::clamp(std::min(t,1.-t)*7.,0.,1.);
+            const int x=32+int((t<.5?-226.:226.)*(1.-edge)*(1.-edge));
+            bar(x,49,192,55,ink);bar(x,49,192,2,gold);bar(x,102,192,2,mint);
+            for(int side:{0,1})for(int j=0;j<3;++j)for(int i=0;i<6;++i)
+                if((i+j+race.finish_ticks/3)%2)bar(x+8+146*side+5*i,57+5*j,5,5,cream);
+            bitmap.text(L"FINISH!",{x+39,56,x+153,74},center,gold);
+            small(island_time(race.ticks),x,74,x+192,mint,DT_CENTER);
+            small(island_text(session.notice),x,87,x+192,cream,DT_CENTER);
+        }
+        if(!remaining && !go_ticks){bitmap.overlay(layer);return;}
+    }
+    if(remaining || go_ticks){
+        const int seconds=int((remaining+adv::hz-1)/adv::hz);
+        const auto color=seconds?red:mint;
+        bar(95,12,66,34,ink);bar(99,10,58,38,ink);
+        for(int i=0;i<3;++i){
+            const int x=105+18*i;
+            const auto lamp=i<4-seconds?color:dark;
+            bar(x,16,10,6,lamp);bar(x+2,14,6,10,lamp);
+        }
+        if(seconds){
+            // Seven-segment numerals sized for a chase camera and low resolutions.
+            constexpr int masks[]{0,0x06,0x5b,0x4f};
+            constexpr int segments[][4]{{0,0,10,2},{8,0,2,8},{8,7,2,8},{0,13,10,2},
+                                        {0,7,2,8},{0,0,2,8},{0,6,10,2}};
+            for(int k=0;k<7;++k)if(masks[seconds]&(1<<k)){
+                auto [x,y,w,h]=segments[k];bar(123+x,28+y,w,h,cream);
+            }
+        }else bitmap.text(L"GO!",{95,28,161,45},center,mint);
+    }else if(briefing>0){
+        const auto id=*ready;
+        const auto& island=session.island;
+        const bool arena=id>=arena_destination,circuit=!arena && id>=adv::site_count;
+        bar(19,63,218,98,ink);bar(23,60,210,3,gold);
+        bar(26,71,79,80,dark);
+        for(int i=0;i<8;++i){
+            bar(112+i*4,73+4*(i%2),4,4,cream);
+            bar(112+i*4,77-4*(i%2),4,4,dark);
+        }
+        small(arena?L"STUNT TRAX":circuit?L"CIRCUIT":L"CHALLENGE",147,72,229,mint);
+        bitmap.text(destination_title(session,id),{112,86,232,103},DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS,cream);
+        bar(112,104,116,1,RGB(52,86,91));
+        if(circuit){
+            const auto& c=island.circuits[id-adv::site_count];
+            const auto mid=(c.minimum+c.maximum)*.5;
+            const auto span=c.maximum-c.minimum;
+            const double scale=62./std::max({span.x,span.z,1.});
+            const auto project=[&](adv::Point p){
+                return POINT{65+LONG(std::round((p.x-mid.x)*scale)),111-LONG(std::round((p.z-mid.z)*scale))};
+            };
+            for(int width:{5,2}){
+                auto pen=CreatePen(PS_SOLID,width,width==5?ink:gold);
+                auto old=SelectObject(bitmap.dc,pen);
+                for(unsigned i=0;i<c.count;++i){
+                    const auto& road=island.roads[c.first+i];
+                    const auto a=project(road.a),b=project(road.b);
+                    MoveToEx(bitmap.dc,a.x,a.y,nullptr);LineTo(bitmap.dc,b.x,b.y);
+                }
+                SelectObject(bitmap.dc,old);DeleteObject(pen);
+            }
+            const auto start=project(c.grid.front().p);
+            bar(start.x-4,start.y-4,9,9,ink);bar(start.x-2,start.y-2,5,5,mint);
+            small(L"2 laps    /    3 rivals",112,110,230,cream);
+            const auto best=session.profile.circuit_best[c.index];
+            small(best?L"Best   "+island_time(best):L"First finish   +200 XP",112,125,230,gold);
+        }else{
+            POINT star[10];
+            for(int i=0;i<10;++i){
+                const double a=i*.62831853,r=i%2?14.:31.;
+                star[i]={65+LONG(std::round(r*std::sin(a))),111-LONG(std::round(r*std::cos(a)))};
+            }
+            SelectObject(bitmap.dc,GetStockObject(DC_BRUSH));SetDCBrushColor(bitmap.dc,gold);
+            SelectObject(bitmap.dc,GetStockObject(DC_PEN));SetDCPenColor(bitmap.dc,cream);
+            Polygon(bitmap.dc,star,10);
+            constexpr const wchar_t* goals[]{L"Reach the terminal",L"Collect all 4 stars",L"Pass all 4 gates",L"Reach Harbor Motors"};
+            small(arena?L"Collect the stars":goals[id-adv::ferry],112,110,231,cream);
+            small(arena?L"Beat your best score":id==adv::ferry?L"Time limit   0:15":L"Race the clock",112,125,231,gold);
+        }
+        bar(26,154,204,2,dark);bar(26,154,int(204*std::clamp(1.-briefing/2.,0.,1.)),2,mint);
+    }else{
+        const bool flash=tick%adv::hz<adv::hz/2;
+        const auto color=flash?gold:mint;
+        bar(24,12,208,22,ink);bar(24,12,3,22,color);
+        bitmap.text(destination_title(session,*ready),{32,16,146,31},DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS,cream);
+        bar(147,15,81,16,flash?color:dark);
+        bitmap.compact_text(L"ENTER / A    START",{147,18,228,30},center,flash?ink:color);
+    }
+    bitmap.overlay(layer);
+}

@@ -399,7 +399,20 @@ float3 scene_material(float3 uv,float3 original,float seconds,float across=0) {
     return uv.z < -10.5 ? building_material(uv.xy,round(uv.z),original) : track_material(uv,original);
 }
 #ifdef REMASTERED_LIGHT
-cbuffer Atmosphere : register(b2) { float cloud_cover, extinction, rain_strength, weather_seconds; };
+cbuffer Atmosphere : register(b2) {
+    float cloud_cover, extinction, rain_strength, weather_seconds;
+    float island_shafts, island_wind, island_flash, island_storm;
+};
+// Directions along a shaft share an azimuth around the sun. Sampling cloud
+// gaps in this basis keeps the shafts aligned across both eyes.
+float3 sunbeams(float3 dir,float3 sun){
+    float3 normal=cross(sun,dir);
+    normal*=rsqrt(max(1.e-6,dot(normal,normal)));
+    float2 fan=float2(normal.x,dot(normal.yz,float2(-sun.z,sun.y)));
+    float gaps=grain(fan*8+weather_seconds*.033)*.7+grain(fan*25)*.3;
+    return float3(.27,.21,.11)*island_shafts*smoothstep(.47,.76,gaps)*
+           smoothstep(.02,.26,sun.y)*smoothstep(-.7,.8,dot(dir,sun));
+}
 float golden_hour(float height) {
     return smoothstep(-.20,.02,height)*(1-smoothstep(.10,.56,height));
 }
@@ -412,11 +425,13 @@ float3 ambient_color(float3 sun) {
     float3 sky_fill=lerp(float3(.20,.26,.43),float3(.55,.60,.67),day);
     float3 bounce=lerp(float3(.74,.44,.39),float3(.76,.59,.38),smoothstep(-.4,.4,sun.x));
     sky_fill=lerp(sky_fill,bounce,.80*golden_hour(sun.y));
-    return lerp(sky_fill,lerp(float3(.20,.24,.34),float3(.68,.72,.76),day),.85*cloud_cover);
+    return lerp(sky_fill,lerp(float3(.20,.24,.34),float3(.68,.72,.76),day),.85*cloud_cover)
+        *(1-.18*island_storm)+island_flash*.32;
 }
 float3 mist_color(float3 sun) {
     float3 mist=lerp(float3(.13,.18,.28),float3(.67,.74,.77),smoothstep(-.18,.32,sun.y));
-    return lerp(mist,float3(.92,.66,.49),golden_hour(sun.y)*(.78-.58*cloud_cover));
+    return lerp(mist,float3(.92,.66,.49),golden_hour(sun.y)*(.78-.58*cloud_cover))
+        *(1-.40*island_storm)+island_flash*.25;
 }
 float3 air_perspective(float3 rgb,float meters,float3 sun) {
     return lerp(mist_color(sun),rgb,exp2(-extinction*max(0,meters-4)));
@@ -451,6 +466,8 @@ float3 coastal_sky(float3 d,float3 sun) {
     cloud_color=lerp(cloud_color,underside,ceiling);
     cloud_color*=lerp(float3(1,1,1),float3(1.13,.82,.62),golden_hour(sun.y));
     sky=lerp(sky,cloud_color*(1-.19*rain_strength),deck);
+    sky=sky*(1-.21*island_storm)+island_flash*.38;
+    if(island_shafts>0)sky+=sunbeams(d,sun)*(1-.65*deck);
     sky=lerp(sky,saturate(sun_color(sun)+.20),smoothstep(.99940,.99975,glow)*(1-deck)*smoothstep(-.04,.012,sun.y));
 #else
     sky=lerp(sky,float3(.95,.93,.84),smoothstep(.47,.74,clouds)*smoothstep(.01,.16,d.y)*.62);

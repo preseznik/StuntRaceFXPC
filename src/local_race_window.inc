@@ -88,25 +88,31 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
     auto world=extract_world(rom,race.scene());
     if(regular && custom_course(*regular))add_custom_models(world,*regular);
     auto road=presentation_surfaces(world,regular,race.bridge_poses());
-    auto& renderer=*host.presenter;
-    renderer.select_course(regular);
     std::optional<CourseEnvironment> environment;
     std::optional<CourseScenery> scenery;
     if(regular) {
-        const auto& colors=generated::course_packages[unsigned(asset_course(*regular))];
-        renderer.set_course_colors(colors);
-        const auto dusk=*colors.dusk_sprite_sha256?extract_vehicle_sprites(rom,*regular,true):std::vector<WorldSprite>{};
-        renderer.load_textures(extract_vehicle_sprites(rom,*regular),dusk);
-        renderer.load_backdrop(extract_course_backdrop(rom,*regular));
         environment.emplace(rom,*regular);
         scenery.emplace(rom,*regular);
-    }else{
-        generated::CoursePackage colors{};
-        colors.day_palette=colors.dusk_palette=extract_local_palette(rom,course.index);
-        renderer.set_course_colors(colors);renderer.load_textures(extract_local_sprites(rom,course.index));
-        renderer.load_backdrop(extract_local_backdrop(rom,course.index));renderer.set_environment({});
     }
-    controls.race=controls.world=true;renderer.load_world(world,0);
+    const auto bind=[&](Renderer& renderer){
+        renderer.select_course(regular);
+        if(regular) {
+            const auto& colors=generated::course_packages[unsigned(asset_course(*regular))];
+            renderer.set_course_colors(colors);
+            const auto dusk=*colors.dusk_sprite_sha256?extract_vehicle_sprites(rom,*regular,true):std::vector<WorldSprite>{};
+            renderer.load_textures(extract_vehicle_sprites(rom,*regular),dusk);
+            renderer.load_backdrop(extract_course_backdrop(rom,*regular));
+        }else{
+            generated::CoursePackage colors{};
+            colors.day_palette=colors.dusk_palette=extract_local_palette(rom,course.index);
+            renderer.set_course_colors(colors);renderer.load_textures(extract_local_sprites(rom,course.index));
+            renderer.load_backdrop(extract_local_backdrop(rom,course.index));renderer.set_environment({});
+        }
+        renderer.load_world(world,0);
+    };
+    controls.race=controls.world=true;
+    bind(*host.presenter);
+    PauseMenu pause_menu(host);
     BootWindowInput keys;
     const std::wstring title=L"Stunt Race FX — "+std::wstring(course.name)+L" — ";
     GameScreen screen(host,(title+L"Grid").c_str(),stunt_window_proc,&keys);
@@ -140,7 +146,6 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
     std::optional<DriftTrails> drift_trails;
     if(physics==DrivingPhysics::enhanced)drift_trails.emplace(world,regular,race.bridge_poses());
     WetTireSpray spray;
-    const bool wet=renderer.rain_spray_enabled();
     std::array<Vehicle,max_lan_drivers> previous{};
     std::array<DriftInput,max_lan_drivers> drifts{};
     const auto reset=[&]{
@@ -172,6 +177,9 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
         if((keys.key('R') && !last_r) || restart)reset();
         if((keys.key('P') && !last_p) || std::ranges::any_of(input,&GamepadInput::pause))paused=!paused;
         if(std::ranges::any_of(input,&GamepadInput::disconnected))paused=true;
+        if(pause_menu.update(paused,focused,pads.front().get()))bind(*host.presenter);
+        auto& renderer=*host.presenter;
+        const bool wet=renderer.rain_spray_enabled();
         if(keys.key('H') && !last_h)race_hud_visible=!race_hud_visible;
         last_h=keys.key('H');last_r=keys.key('R');last_p=keys.key('P');
         const auto now=Clock::now();
@@ -263,7 +271,6 @@ void play_local_race(GameHost& host,const srf::Rom& rom,srf::LocalCourse course,
                 draw_race_stopwatch(overlay,148,race.phase()*100/14,clock_tiles,palette);
                 panel=dashboards[i].draw(static_cast<std::int16_t>(body.word(0x4a)),body.word(0x82),0,ranks[i]);
             }
-            if(paused)notices.draw(overlay,"PAUSED",60);
             if(countdown)draw_start_signal(overlay,72,1+(42-countdown)/14,signal,palette);
             renderer.set_bonus_overlay(overlay,15,1,40,panel,0,224,countdown!=0);
         };

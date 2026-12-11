@@ -25,6 +25,7 @@ internal sealed partial class MainForm : Form
     private readonly CheckBox skipPreviews = new() { Name = "SkipPreviews", Text = "Skip course previews", AutoSize = true };
     private readonly Button flightEvent = new() { Name = "CalderaRun", Text = "Caldera Run · Custom add-on…", AutoSize = true };
     private readonly Button watercraftEvent = new() { Name = "CoralWake", Text = "Coral Wake · Custom add-on…", AutoSize = true };
+    private readonly Button adventure = new() { Name = "AdventureTrax", Text = "Adventure Trax", AutoSize = true };
     private bool flightRightStick, invertFlightPitch;
     private readonly Button launch = new() { Name = "LaunchGame", Text = "Launch Game", AutoSize = true, Padding = new Padding(18, 5, 18, 5) };
     private readonly LaunchModePicker launchMode = new();
@@ -43,7 +44,7 @@ internal sealed partial class MainForm : Form
     private readonly ComboBox vrCar = new ContentComboBox { Name = "VrCar", Dock = DockStyle.Top, AccessibleName = "VR player car" };
     private readonly ComboBox vrCourse = new ContentComboBox { Name = "VrCourse", Dock = DockStyle.Top, AccessibleName = "VR course" };
     private readonly ComboBox resolution = new() { Name = "Resolution", DropDownStyle = ComboBoxStyle.DropDownList, Width = 210, AccessibleName = "Window resolution" };
-    private readonly CheckBox customContent = new() { Name = "CustomContent", Text = "Custom content (Quick Race and multiplayer)", AutoSize = true };
+    private readonly CheckBox customContent = new() { Name = "CustomContent", Text = "Custom content (Adventure Trax, Quick Race and multiplayer)", AutoSize = true };
     private readonly CheckBox enhancedPhysics = new() { Name = "EnhancedPhysics", Text = "Enhanced physics", AutoSize = true };
     private readonly Button practice = new() { Name = "StartPractice", Text = "Start practice (4WD Test Run)", AutoSize = true };
     private readonly CheckBox hideRaceHud = new() { Name = "HideRaceHud", Text = "Hide HUD during races (all styles and VR)", AutoSize = true };
@@ -830,8 +831,9 @@ internal sealed partial class MainForm : Form
         }
         preview.Text = quick ? (VrSelected ? SelectedVrCourse.Name : course.Text) : "Full game";
         preview.Mode = quick ? "QUICK RACE" : "FULL GAME";
-        watercraftEvent.Visible = flightEvent.Visible = quick && customContent.Checked && !VrSelected;
-        watercraftEvent.Enabled = flightEvent.Enabled = active == null;
+        watercraftEvent.Visible = flightEvent.Visible = customContent.Checked && !VrSelected;
+        adventure.Visible = customContent.Checked;
+        watercraftEvent.Enabled = flightEvent.Enabled = adventure.Enabled = active == null;
         preview.Subtitle = quick ? $"{(VrSelected ? vrCar.Text : car.Text)} · {visualStyle.Text} · {displayTarget.Text}" : session.Text;
         preview.Invalidate();
         networkPanel?.SetPreviewSource(stage,record?.ContentVersion ?? 0,CourseId,record?.PreviewsSkipped == true,flightBuilt,watercraftBuilt);
@@ -844,11 +846,31 @@ internal sealed partial class MainForm : Form
         if (disposing) { gridNavigation?.Dispose(); var image = preview.CourseImage; preview.CourseImage = null; image?.Dispose(); }
         base.Dispose(disposing);
     }
+
+    private void StartAdventure()
+    {
+        if (active != null || !customContent.Checked) return;
+        try
+        {
+            var settings = CurrentSettings();
+            if (BuildPipeline.LastSuccess(settings.OutputPath)?.AdventureReady != true)
+            {
+                OpenSettings(filesPage);
+                if (rebuildOffer != null) build.PerformClick();
+                return;
+            }
+            SaveSettings();
+            using var game = BuildPipeline.Start(RaceLaunch.PrepareAdventure(settings));
+            status.Text = "Adventure Trax launched.";
+        }
+        catch (Exception error) { ShowError(error); }
+    }
+
     private void OpenFlight(bool race = false)
     {
         try
         {
-            if (FlightLaunch.Choose(CurrentSettings(), look, this, race) is not { } choice) return;
+            if (FlightLaunch.Choose(RaceLaunch.DesktopEvent(CurrentSettings()), look, this, race) is not { } choice) return;
             flightRightStick = choice.RightStick;
             invertFlightPitch = choice.InvertPitch;
             flightSpeed = choice.Speed;
@@ -859,7 +881,7 @@ internal sealed partial class MainForm : Form
             dogfightAi = choice.Ai;
             RefreshLaunch();
             SaveSettings();
-            using var game = BuildPipeline.Start(FlightLaunch.Prepare(CurrentSettings(), race));
+            using var game = BuildPipeline.Start(FlightLaunch.Prepare(RaceLaunch.DesktopEvent(CurrentSettings()), race));
             status.Text = flightDogfightCoop ? "Dogfight Co-op launched." : flightDogfight ? "Dogfight launched." : "Caldera Run launched.";
         }
         catch (Exception error) { ShowError(error); }
@@ -869,14 +891,14 @@ internal sealed partial class MainForm : Form
     {
         try
         {
-            if (WatercraftLaunch.Choose(CurrentSettings(), look, this) is not { } choice) return;
+            if (WatercraftLaunch.Choose(RaceLaunch.DesktopEvent(CurrentSettings()), look, this) is not { } choice) return;
             watercraftSpeed = choice.WatercraftSpeed;
             watercraftVehicle = choice.Watercraft;
-            if (CourseId == GameContent.WatercraftEvent)
+            if (QuickRaceSelected && CourseId == GameContent.WatercraftEvent)
                 car.SelectedItem = car.Items.Cast<CarChoice>().First(c => c.Id == watercraftVehicle);
             RefreshLaunch();
             SaveSettings();
-            using var game = BuildPipeline.Start(WatercraftLaunch.Prepare(CurrentSettings()));
+            using var game = BuildPipeline.Start(WatercraftLaunch.Prepare(RaceLaunch.DesktopEvent(CurrentSettings())));
             status.Text = "Coral Wake launched.";
         }
         catch (Exception error) { ShowError(error); }

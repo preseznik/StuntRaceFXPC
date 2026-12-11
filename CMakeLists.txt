@@ -23,9 +23,16 @@ add_library(srf_core STATIC src/rom.cpp src/random.cpp src/mesh.cpp src/scene.cp
     src/environment.cpp src/scenery.cpp src/backdrop.cpp src/sunset_rocks.cpp src/night_owl_cones.cpp
     src/water_spray.cpp src/white_land_breakables.cpp src/night_cruise_bonus.cpp src/rain.cpp
     src/sky_ramp_aircraft.cpp src/speed_bonus.cpp src/trailer_loading.cpp
-    src/local_race.cpp src/rock_field.cpp src/rock_field_rules.cpp src/stunt_scores.cpp src/flight.cpp src/watercraft.cpp)
-target_include_directories(srf_core PUBLIC include)
-target_link_libraries(srf_core PRIVATE bcrypt)
+    src/local_race.cpp src/rock_field.cpp src/rock_field_rules.cpp src/stunt_scores.cpp src/flight.cpp src/watercraft.cpp
+    src/adventure.cpp src/adventure_island.cpp src/adventure_course.cpp src/adventure_party.cpp)
+# Embed the regional atlas in every native launcher build, including offline installs.
+set(relief_file "${CMAKE_CURRENT_SOURCE_DIR}/src/adventure_relief.bin")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${relief_file}")
+file(READ "${relief_file}" relief_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1," relief_bytes "${relief_hex}")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/adventure_relief.inc" CONTENT "${relief_bytes}")
+target_include_directories(srf_core PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(srf_core PRIVATE bcrypt ws2_32)
 target_compile_definitions(srf_core PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 if(MSVC)
     target_compile_options(srf_core PRIVATE /W4 /WX /permissive-)
@@ -120,7 +127,7 @@ if(BUILD_TESTING)
             night_cruise_av night_cruise_bonus night_cruise_props lake_side_av lake_side_environment
             big_ravine_av big_ravine_environment sky_ramp_environment sky_ramp_av sky_ramp_aircraft
             harbor_city_environment harbor_city_av speed_bonus trailer_loading boot_frontend rock_field_rules rock_field_drive
-            up_down_av up_down_rules stunt_flow local_race)
+            up_down_av up_down_rules stunt_flow local_race adventure)
         add_executable(srf_${feature}_tests tests/${feature}_tests.cpp)
         target_link_libraries(srf_${feature}_tests PRIVATE srf_core)
         target_compile_definitions(srf_${feature}_tests PRIVATE SRF_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
@@ -201,6 +208,23 @@ if(SRF_GENERATED_DATA)
         set(SRF_XRSIM_DLL "" CACHE FILEPATH "64-bit xr-sim runtime DLL for the 4WD replay tests")
         if(SRF_XRSIM_DLL)
             find_package(Python3 REQUIRED COMPONENTS Interpreter)
+            add_test(NAME adventure_navigation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/adventure-runs"
+                --xrsim "${SRF_XRSIM_DLL}")
+            set_tests_properties(adventure_navigation PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 210)
+            add_test(NAME adventure_party COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --party --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/party-runs")
+            set_tests_properties(adventure_party PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 120)
+            add_test(NAME adventure_dealers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --fleet --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/fleet-runs")
+            set_tests_properties(adventure_dealers PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 120)
+            add_test(NAME adventure_garages COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --homes --style n64 --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/garage-runs")
+            set_tests_properties(adventure_garages PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 120)
             add_dependencies(srf_openxr_tests srf_private_desktop)
             add_test(NAME xrsim_hud COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/xrsim_hud.py"
                 --preview "$<TARGET_FILE:srf_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
@@ -230,7 +254,7 @@ if(SRF_GENERATED_DATA)
                 "${SRF_GENERATED_DATA}/aqua-tunnel/world.srfworld" "${SRF_XRSIM_DLL}" --course aqua-tunnel)
             set_tests_properties(xrsim_easy_ride_replay xrsim_aqua_tunnel_replay PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 480)
         endif()
-        foreach(check IN ITEMS stunt_occlusion bonus_navigation sunset_vr speed_finish wet_spray_modes tire_contact)
+        foreach(check IN ITEMS stunt_occlusion bonus_navigation sunset_vr speed_finish wet_spray_modes tire_contact adventure_scenery)
             set(target srf_${check}_tests)
             add_executable(${target} tests/${check}_tests.cpp src/audio_device.cpp src/gamepad.cpp src/game_frontend.cpp src/dlss_driver.cpp)
             target_include_directories(${target} PRIVATE "${SRF_GENERATED_DATA}")

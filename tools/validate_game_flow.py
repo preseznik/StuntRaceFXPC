@@ -184,9 +184,14 @@ class GameFlow:
             path = self.directory / "navigation-frame.png"
             path.unlink(missing_ok=True)
             assert user.PostMessageW(hwnd, 0x8001, 0, 0)
-            wait_for("navigation renderer readback (use srf_navigation_preview)", path.is_file, 5)
-            with Image.open(path) as image:
-                return image.convert("RGB")
+            def read_frame():
+                try:
+                    with Image.open(path) as image:
+                        return image.convert("RGB")
+                except (FileNotFoundError, PermissionError):
+                    # The renamed frame can be visible before Windows releases the file handle.
+                    return None
+            return wait_for("navigation renderer readback (use srf_navigation_preview)", read_frame, 5)
         # ImageGrab returns the window (including chrome). Sample only its client area.
         frame = ImageGrab.grab(window=hwnd)
         client, window, origin = w.RECT(), w.RECT(), w.POINT()

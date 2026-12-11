@@ -94,6 +94,17 @@ struct CollisionShape;
 struct CourseWall;
 struct BodyContactCandidate;
 struct RoutePoint;
+struct WheelSurface {
+    int y{};
+    std::array<std::int16_t,3> normal{0,-32512,0};
+    bool dirt{};
+};
+// A free-roaming world can sample terrain at the actual half-step wheel position.
+struct WheelSurfaceProvider {
+    virtual WheelSurface at(std::int16_t x,std::int16_t y,std::int16_t z) const = 0;
+protected:
+    ~WheelSurfaceProvider() = default;
+};
 struct WheelContactTuning;
 struct OpponentTuning;
 struct VehicleStepEnvironment {
@@ -118,6 +129,7 @@ struct VehicleStepEnvironment {
     std::span<const CourseWall> walls{};
     std::span<const CollisionShape> course_shapes{};
     bool lunar_gravity{};
+    const WheelSurfaceProvider* terrain{};
 };
 struct VehicleStepResult {
     VehicleForces forces;

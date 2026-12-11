@@ -115,19 +115,26 @@
         </Grid.ColumnDefinitions>
         <Border x:Name="WedgeBounds" Grid.Column="1"/>
       </Grid>
-      <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,8,30,8">
-        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left">
-          <TextBlock x:Name="ModeTitle" Text="QUICK RACE" FontSize="62" FontStyle="Italic" FontFamily="/StuntRaceFX.Launcher;component/Modern/Fonts/#Barlow Condensed" FontWeight="Bold"/>
-        </Viewbox>
-        <TextBlock x:Name="RaceName" FontFamily="Bahnschrift SemiCondensed, Segoe UI" FontStyle="Italic" FontWeight="Bold" FontSize="22" TextWrapping="Wrap" Margin="0,7,0,0"/>
-        <TextBlock x:Name="DisplaySummary" Foreground="{DynamicResource Muted}" FontFamily="Bahnschrift SemiCondensed, Segoe UI" FontStyle="Italic" FontSize="19" Margin="0,3,0,23"/>
-        <Button x:Name="Start" AutomationProperties.AutomationId="StartRace" Style="{StaticResource HeroButton}" Background="{DynamicResource Orange}" Foreground="{DynamicResource OnAccent}" BorderThickness="0" Click="StartGame" Content="START RACE"/>
-        <Button x:Name="SetupButton" AutomationProperties.AutomationId="ChangeSetup" Style="{StaticResource HeroButton}" Click="OpenSetup" Content="CHANGE SETUP" Margin="0,9,0,0"/>
-        <Button x:Name="HeroGraphics" Content="Graphics" Click="OpenGraphics" Margin="0,8,0,0"/>
-        <Button x:Name="HeroFlight" Content="Caldera Run · Custom add-on…" Click="OpenFlight" Margin="0,8,0,0" Visibility="Collapsed"/>
-        <Button x:Name="HeroWatercraft" Content="Coral Wake · Custom add-on…" Click="OpenWatercraft" Margin="0,8,0,0" Visibility="Collapsed"/>
-        <Button x:Name="Repair" Content="Open game files" Click="RepairGame" Margin="0,8,0,0" Visibility="Collapsed"/>
-      </StackPanel>
+      <DockPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,8,20,8">
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,10,0">
+          <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left">
+            <TextBlock x:Name="ModeTitle" Text="QUICK RACE" FontSize="62" FontStyle="Italic" FontFamily="/StuntRaceFX.Launcher;component/Modern/Fonts/#Barlow Condensed" FontWeight="Bold"/>
+          </Viewbox>
+          <TextBlock x:Name="RaceName" FontFamily="Bahnschrift SemiCondensed, Segoe UI" FontStyle="Italic" FontWeight="Bold" FontSize="22" TextWrapping="Wrap" Margin="0,7,0,0"/>
+          <TextBlock x:Name="DisplaySummary" Foreground="{DynamicResource Muted}" FontFamily="Bahnschrift SemiCondensed, Segoe UI" FontStyle="Italic" FontSize="19" Margin="0,3,0,23"/>
+        </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="0,0,10,0">
+            <Button x:Name="Start" AutomationProperties.AutomationId="StartRace" Style="{StaticResource HeroButton}" Background="{DynamicResource Orange}" Foreground="{DynamicResource OnAccent}" BorderThickness="0" Click="StartGame" Content="START RACE"/>
+            <Button x:Name="HeroAdventure" Style="{StaticResource HeroButton}" Click="StartAdventure" Content="ADVENTURE TRAX" Margin="0,9,0,0" Visibility="Collapsed"/>
+            <Button x:Name="SetupButton" AutomationProperties.AutomationId="ChangeSetup" Style="{StaticResource HeroButton}" Click="OpenSetup" Content="CHANGE SETUP" Margin="0,9,0,0"/>
+            <Button x:Name="HeroGraphics" Content="Graphics" Click="OpenGraphics" Margin="0,8,0,0"/>
+            <Button x:Name="HeroFlight" Content="Caldera Run · Custom add-on…" Click="OpenFlight" Margin="0,8,0,0" Visibility="Collapsed"/>
+            <Button x:Name="HeroWatercraft" Content="Coral Wake · Custom add-on…" Click="OpenWatercraft" Margin="0,8,0,0" Visibility="Collapsed"/>
+            <Button x:Name="Repair" Content="Open game files" Click="RepairGame" Margin="0,8,0,0" Visibility="Collapsed"/>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
     </Grid>
     <Grid x:Name="Setup" Visibility="Collapsed" Grid.Row="2" Grid.Column="1" Margin="22,18,22,10">
       <Grid.ColumnDefinitions>
@@ -193,6 +200,7 @@
           <Button x:Name="InlineGraphics" DockPanel.Dock="Right" Content="Graphics" Click="OpenGraphics" Margin="8,0,0,0"/>
           <Button x:Name="InlineStart" Content="{Binding Content,ElementName=Start}" IsEnabled="{Binding IsEnabled,ElementName=Start}" Click="StartGame" Style="{StaticResource Primary}"/>
         </DockPanel>
+        <Button x:Name="InlineAdventure" Click="StartAdventure" Content="Adventure Trax" Margin="0,5,0,0" Visibility="Collapsed"/>
       </StackPanel>
       <DockPanel x:Name="FieldPane" Grid.Column="1">
         <Button x:Name="ApplySetup" DockPanel.Dock="Bottom" Content="Use setup" Margin="0,10,8,0" Click="OpenHome" Style="{StaticResource Primary}"/>

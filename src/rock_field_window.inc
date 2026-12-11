@@ -24,7 +24,7 @@ std::filesystem::path stunt_scores_path(const std::filesystem::path& directory,s
 
 StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selection,srf::StuntAttempt attempt,
     const std::filesystem::path& scores_path,std::vector<srf::StuntRecord>& scores,HWND window,
-    BootWindowInput& keys,Renderer& renderer,srf::Gamepad* pad,std::optional<srf::World>& world,
+    BootWindowInput& keys,GameHost& host,srf::Gamepad* pad,std::optional<srf::World>& world,
     std::span<const RecordedInput> replay) {
     using namespace srf;
     const auto course=selection.stunt_course;
@@ -32,15 +32,14 @@ StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selecti
     const auto& drive=session.drive;
     const auto& rules=session.rules;
     WetTireSpray spray;
-    const bool wet=renderer.rain_spray_enabled();
+    PauseMenu pause_menu(host);
     StuntHud hud(rom,selection.car,course,attempt);
     StuntResultsArt results(rom,course);
     controls.race=controls.world=true;
     const auto name=stunt_course_name(course);
     const std::wstring window_title=L"Stunt Race FX — "+std::wstring(name.begin(),name.end())+L" — ";
-    if(!world) {
+    const auto bind=[&](Renderer& renderer){
         renderer.select_course(std::nullopt,course);renderer.use_classic_frame(rom);
-        world=extract_world(rom,drive.scene());
         generated::CoursePackage colors{};
         colors.day_palette=colors.dusk_palette=extract_rock_field_palette(rom,course);
         renderer.set_course_colors(colors);
@@ -48,9 +47,13 @@ StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selecti
         renderer.load_backdrop(extract_rock_field_backdrop(rom,course));
         renderer.set_environment({});
         renderer.load_world(*world,0);
+    };
+    if(!world) {
+        world=extract_world(rom,drive.scene());
+        bind(*host.presenter);
     }
     auto road=presentation_surfaces(*world,std::nullopt,drive.bridge_poses());
-    renderer.clear_bonus_overlay();
+    host.presenter->clear_bonus_overlay();
     std::unique_ptr<AudioDevice> audio;
     try {
         audio=std::make_unique<AudioDevice>(extract_stunt_audio(rom,course));
@@ -91,6 +94,11 @@ StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selecti
             if(keys.key('R') || input.restart)return StuntExit::restart;
         }
         previous_h=keys.key('H');previous_pause=keys.key('P');
+        if(pause_menu.update(racing && paused,focused,pad)){
+            bind(*host.presenter);rendered_phase.reset();
+        }
+        auto& renderer=*host.presenter;
+        const bool wet=renderer.rain_spray_enabled();
         const bool hold=!focused || paused;
         if(audio && silent!=hold){audio->pause(hold);silent=hold;}
         const auto now=Clock::now();
@@ -192,7 +200,7 @@ StuntExit play_stunt_attempt(const srf::Rom& rom,srf::GameSessionChoice& selecti
     return StuntExit::quit;
 }
 StuntExit play_stunt_course(const srf::Rom& rom,srf::GameSessionChoice& selection,const std::filesystem::path& directory,
-    std::vector<srf::StuntRecord>& scores,HWND window,BootWindowInput& keys,Renderer& renderer,srf::Gamepad* pad,
+    std::vector<srf::StuntRecord>& scores,HWND window,BootWindowInput& keys,GameHost& host,srf::Gamepad* pad,
     const StuntReplay& replay) {
     const auto path=stunt_scores_path(directory,selection.stunt_course);
     std::optional<srf::World> world;
@@ -202,7 +210,7 @@ StuntExit play_stunt_course(const srf::Rom& rom,srf::GameSessionChoice& selectio
         if(pad)pad->poll(false); // Require neutral controls before the new attempt.
         std::span<const RecordedInput> inputs;
         if(replay.course==selection.stunt_course && replay.car==selection.car)inputs=replay.inputs;
-        const auto exit=play_stunt_attempt(rom,selection,attempt,path,scores,window,keys,renderer,pad,world,inputs);
+        const auto exit=play_stunt_attempt(rom,selection,attempt,path,scores,window,keys,host,pad,world,inputs);
         if(GetCapture()==window)ReleaseCapture();
         if(exit==StuntExit::retry_finish)attempt=srf::StuntAttempt::after_finish;
         else if(exit==StuntExit::retry_timeout)attempt=srf::StuntAttempt::after_timeout;

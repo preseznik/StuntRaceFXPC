@@ -93,7 +93,7 @@ internal partial class EventSetupDialog : Window
         VehicleChoice.SelectionChanged += (_, _) => RefreshLeaderboard();
         SpeedChoice.SelectionChanged += (_, _) => RefreshLeaderboard();
 
-        var reason = installed.BlockReason(settings with { Course = course, QuickRace = true });
+        var reason = installed.BlockReason(RaceLaunch.DesktopEvent(settings) with { Course = course });
         LaunchEvent.IsEnabled = reason == null;
         if (reason != null) { Blocked.Text = reason; Blocked.Visibility = Visibility.Visible; }
 

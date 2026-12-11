@@ -48,6 +48,8 @@ foreach ($directory in @('src', 'include')) {
         Copy-Item -LiteralPath $file.FullName -Destination $target -Force
     }
 }
+# CMake embeds Adventure Trax's terrain relief when it builds the game.
+Copy-Item -LiteralPath (Join-Path $root 'src/adventure_relief.bin') -Destination (Join-Path $source 'src/adventure_relief.bin')
 # Ship only the driving inputs BuildPipeline uses for previews and build validation.
 $replays = New-Item -ItemType Directory -Path (Join-Path $source 'replays') -Force
 $replayNames = foreach ($course in @('easy_ride', 'aqua_tunnel', 'sunset_valley', 'night_owl', 'kings_forest', 'sea_breeze',
@@ -113,9 +115,9 @@ if ($UpscalerRuntimeDirectory) {
         }
     }
 }
-Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $output
+Copy-Item -LiteralPath (Join-Path $root 'launcher/package/README.md') -Destination $output
 $buildNumber = (Get-Item -LiteralPath (Join-Path $output 'StuntRaceFX.Launcher.exe')).VersionInfo.FileBuildPart
-Copy-Item -LiteralPath (Join-Path $root "StuntRaceFXPC-Build-$buildNumber-Release-Notes.txt") -Destination $output
-Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $output
+Copy-Item -LiteralPath (Join-Path $root "launcher/package/StuntRaceFXPC-Build-$buildNumber-Release-Notes.txt") -Destination $output
+Copy-Item -LiteralPath (Join-Path $root 'launcher/package/THIRD_PARTY_NOTICES.md') -Destination $output
 Write-Host "Launcher package: $output"
 Write-Host 'The package contains the native course sources and tools for local ROM extraction.'

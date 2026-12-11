@@ -312,15 +312,15 @@ void dive_wake(Mesh& out,const srf::watercraft::Ski& ski,const WaveField& water,
     }
 }
 
-void ski_model(Mesh& out,const srf::watercraft::Run& run,unsigned seat) {
-    const auto& ski=run.ski();
-    const auto stunt=run.trick_pose();
-    const bool stand=run.model()==srf::watercraft::Model::switchback;
+void ski_model(Mesh& out,const srf::watercraft::Ski& ski,srf::watercraft::Model model,unsigned seat,
+               const srf::watercraft::Run* run=nullptr) {
+    const auto stunt=run?run->trick_pose():srf::watercraft::TrickPose{};
+    const bool stand=model==srf::watercraft::Model::switchback;
     constexpr std::array hull_colors{0x1aaba9u,0xe68c37u,0xd66a81u,0x697fdbu};
     constexpr std::array vest_colors{0xf58848u,0x8fe6d0u,0xffd669u,0xc0e56fu};
     const auto paint=hull_colors[seat%hull_colors.size()];
     const auto vest=vest_colors[seat%vest_colors.size()];
-    const bool mounted=!run.swim_ticks();
+    const bool mounted=!run || !run->swim_ticks();
     const auto nose=srf::flight::forward(ski.yaw,ski.pitch+stunt.pitch);
     const Vec side{std::cos(ski.yaw),0,-std::sin(ski.yaw)};
     const auto roll=ski.roll+stunt.roll;
@@ -329,8 +329,8 @@ void ski_model(Mesh& out,const srf::watercraft::Run& run,unsigned seat) {
     const auto body=[&](Vec p){return ski.position+right*p.x+up*(p.y+.13f)+nose*p.z;};
     const auto face=[&](Vec a,Vec b,Vec c,unsigned color){triangle(out,body(a),body(b),body(c),rgb(color));};
     const auto panel=[&](Vec a,Vec b,Vec c,Vec d,unsigned color){quad(out,body(a),body(b),body(c),body(d),rgb(color));};
-    const auto pose=run.handstand_pose();
-    const auto punch=run.punch_pose();
+    const auto pose=run?run->handstand_pose():0.f;
+    const auto punch=run?run->punch_pose():0.f;
     const auto punching_hand=[&](Vec hand,Vec shoulder,float side) {
         const auto reach=std::max(0.f,punch*side);
         const auto extended=shoulder+Vec{side*.75f,-.04f,.04f};
@@ -339,10 +339,10 @@ void ski_model(Mesh& out,const srf::watercraft::Run& run,unsigned seat) {
     const auto angle=2.54f*pose*pose*(3-2*pose);
     const auto c=std::cos(angle),s=std::sin(angle);
     const auto balance=[&](Vec joint,Vec grip) {
-        if(!pose)return joint;
+        if(!run || !pose)return joint;
         const auto p=joint-grip;
         const auto raised=c*p.y-s*p.z;
-        return grip+Vec{p.x-.32f*run.handstand_lean()*raised,raised,s*p.y+c*p.z};
+        return grip+Vec{p.x-.32f*run->handstand_lean()*raised,raised,s*p.y+c*p.z};
     };
     const auto solid=[&](Vec lower,Vec upper,float lower_width,float upper_width,float depth,unsigned color) {
         const auto axis=unit(upper-lower);
@@ -361,8 +361,9 @@ void ski_model(Mesh& out,const srf::watercraft::Run& run,unsigned seat) {
         panel(top[0],top[1],top[2],top[3],color);
     };
     const auto kick=[&](float sign) {
-        const auto strength=std::sqrt(run.handstand_wobble()*.9f);
-        const auto phase=run.seconds()*29.f+sign*1.35f;
+        if(!run)return Vec{};
+        const auto strength=std::sqrt(run->handstand_wobble()*.9f);
+        const auto phase=run->seconds()*29.f+sign*1.35f;
         return Vec{sign*(.09f+.23f*std::sin(phase)),.07f*std::cos(phase),.34f*std::cos(phase)}*strength;
     };
     const auto boot=[&](Vec foot) {
@@ -514,6 +515,9 @@ void ski_model(Mesh& out,const srf::watercraft::Run& run,unsigned seat) {
     }
 }
 
+void ski_model(Mesh& out,const srf::watercraft::Run& run,unsigned seat) {
+    ski_model(out,run.ski(),run.model(),seat,&run);
+}
 void swimmer(Mesh& out,const srf::watercraft::Run& run,unsigned seat) {
     constexpr std::array vests{0xf58848u,0x8fe6d0u,0xffd669u,0xc0e56fu};
     const auto nose=srf::flight::forward(run.swim_yaw(),0);

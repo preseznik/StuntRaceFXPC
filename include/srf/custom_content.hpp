@@ -31,7 +31,7 @@ inline constexpr unsigned lunar_tunnel_entry=142,lunar_tunnel_exit=153;
 std::span<const Vertex> lunar_tunnel_lamps();
 std::vector<CollisionShape> custom_collision(const Scene&);
 void add_custom_course_walls(std::vector<CourseWall>&,const Scene&);
-struct MesaSurface { int y; RacePosition normal; bool dirt; };
+using MesaSurface = WheelSurface;
 std::optional<MesaSurface> custom_surface(unsigned descriptor,unsigned section,RacePosition wheel);
 void add_custom_models(World&, CourseId);
 }

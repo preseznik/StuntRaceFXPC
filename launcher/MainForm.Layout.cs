@@ -94,7 +94,11 @@ internal sealed partial class MainForm
         status.Anchor = AnchorStyles.Left;
         footer.ColumnStyles.Add(new(SizeType.AutoSize));
         launch.Tag = SurfaceRole.Primary; footer.Controls.Add(status,0,0); footer.Controls.Add(remedy,1,0);
-        footer.Controls.Add(changeSetup,2,0); footer.Controls.Add(launch,3,0);
+        var playActions = GroupBody();
+        launch.Dock = adventure.Dock = DockStyle.Top;
+        adventure.Click += (_, _) => StartAdventure();
+        playActions.Controls.AddRange([launch, adventure]);
+        footer.Controls.Add(changeSetup,2,0); footer.Controls.Add(playActions,3,0);
         layout.Controls.Add(footer, 0, 2); layout.SetColumnSpan(footer, 2);
         play.Controls.Add(layout);
     }

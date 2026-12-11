@@ -67,31 +67,17 @@ constexpr bool road_curb(unsigned descriptor,unsigned face,unsigned material,boo
     return descriptor==0xf7dc && (face==4 || face==5 || face==0xc || face==0xd);
 }
 
-constexpr bool is_crest(unsigned descriptor) {
-    return descriptor==0xed94 || descriptor==0xede8;
-}
+using srf::is_crest;
 
-constexpr bool asphalt_material(unsigned descriptor,unsigned material) {
-    if(is_crest(descriptor))return material>=0x2a && material<=0x2e;
-    return material==0x2c || material==0x2d;
-}
+using srf::asphalt_material;
 
-constexpr bool graded_road(unsigned opcode,unsigned material) {
-    return opcode==2 && material>=0x2a && material<=0x2f;
-}
+using srf::graded_road;
 
-constexpr bool forest_bridge_surface(unsigned descriptor,unsigned material) {
-    if(descriptor==0xfa0c)return material==0xc9; // moving plank tops
-    return (descriptor==0xc1b8 || descriptor==0xc1d4) && (material==0x62 || material==0x63);
-}
+using srf::forest_bridge_surface;
 
-constexpr bool sea_breeze_road(unsigned opcode,unsigned material) {
-    return graded_road(opcode,material) || (opcode==2 && material==0x29);
-}
+using srf::sea_breeze_road;
 
-constexpr bool aqua_tunnel_rib(unsigned descriptor) {
-    return descriptor==0xd46c || descriptor==0xd450 || descriptor==0xeffc;
-}
+using srf::aqua_tunnel_rib;
 
 // The outer approach quad runs from the right wall to the left at both portals.
 void aqua_approach(std::vector<GpuVertex>& mesh,std::array<GpuVertex,4> q) {
@@ -113,13 +99,7 @@ void aqua_approach(std::vector<GpuVertex>& mesh,std::array<GpuVertex,4> q) {
     quad(b,q[1],q[2],c,true);
 }
 
-constexpr bool aqua_driving_surface(unsigned descriptor,unsigned opcode,unsigned material) {
-    if(opcode!=2)return false;
-    // The submerged arches use the regular road palette on their ceilings.
-    // Narrow deck ribs and the two solid floor sections carry different indices.
-    if(aqua_tunnel_rib(descriptor))return material==0x73 || material==0xde;
-    return material>=0x29 && material<=0x2f;
-}
+using srf::aqua_driving_surface;
 
 // The transparent deck is defined by edge lines and opaque cross ribs. Tie
 // the glass panel seams to their endpoints, including around the curved bays.
@@ -189,10 +169,10 @@ void level_terrain(std::vector<GpuVertex>& mesh,float ground_y,float material,co
     }
 }
 
-template<class Normalize>
+template<class Normalize,class Ground>
 void coastal_terrain(std::vector<GpuVertex>& mesh,const srf::World& world,
-                    const std::map<unsigned,const srf::WorldModel*>& models,const Normalize& normalize,
-                    std::span<const forest_roadside::Edge> verges,unsigned foliage_layer) {
+                    const std::map<unsigned,const srf::WorldModel*>& models,const Normalize& normalize,const Ground& ground_normalize,
+                    std::span<const forest_roadside::Edge> verges,unsigned foliage_layer,bool island=false) {
     std::vector<RoadGrade> roads;
     float xmin=1e9f,xmax=-1e9f,zmin=1e9f,zmax=-1e9f,lowest=-1e9f;
     for(const auto& instance:world.instances) {
@@ -235,7 +215,7 @@ void coastal_terrain(std::vector<GpuVertex>& mesh,const srf::World& world,
     const float sea_level=lowest+630;
     auto smooth=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
     auto vertex=[&](float x,float y,float z,float shade,float sand,float material) {
-        const auto p=normalize(Vec{x,y,z});
+        const auto p=material==-9?ground_normalize(Vec{x,y,z}):normalize(Vec{x,y,z});
         return GpuVertex{p[0],p[1],p[2],shade,sand,0,x/90,z/90,material};
     };
     const unsigned cols=unsigned(std::ceil((xmax-xmin+margin*2)/step))+1;
@@ -285,6 +265,12 @@ void coastal_terrain(std::vector<GpuVertex>& mesh,const srf::World& world,
         });
     }
     // A level water surface intersects the beach and has parallax as the car turns.
+    if(island){
+        for(const auto uv:{Vec{0,0,0},Vec{1,0,0},Vec{1,0,1},Vec{0,0,0},Vec{1,0,1},Vec{0,0,1}})
+            mesh.push_back(vertex(std::lerp(xmin-margin,xmax+margin,uv[0]),sea_level,
+                                  std::lerp(zmin-margin,zmax+margin,uv[2]),1,0,-10));
+        return;
+    }
     constexpr float horizon=480000;
     for(auto xz:{Vec{-1,0,-1},Vec{1,0,-1},Vec{1,0,1},Vec{-1,0,-1},Vec{1,0,1},Vec{-1,0,1}})
         mesh.push_back(vertex(xz[0]*horizon,sea_level,xz[2]*horizon,1,0,-10));
