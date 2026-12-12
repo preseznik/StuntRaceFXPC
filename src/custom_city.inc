@@ -169,7 +169,7 @@ void city_turnpike(WorldModel& land,const Scene& scene,unsigned i) {
         for(unsigned j=1;j<spans.size();++j) {
             const int x=spans[j-1],xx=spans[j];
             quad(land,at(x,r,base),at(xx,r,base),at(xx,l,base),at(x,l,base),15);
-            quad(land,at(x,l,top),at(xx,l,top),at(xx,r,top),at(x,r,top),16);
+            terrain_quad(land,at(x,l,top),at(xx,l,top),at(xx,r,top),at(x,r,top),16);
             for(int z:{l,r})
                 quad(land,at(x,z,top-105),at(xx,z,top-105),at(xx,z,base),at(x,z,base),14);
             if(j+1<spans.size()) {
@@ -191,7 +191,7 @@ void city_intersection(WorldModel& land,const Scene& scene,unsigned i) {
         auto arm=[&](unsigned row,int dist){return city_side(scene,row,side*(city_width(row)+100+dist),street_y+12);};
         auto a=arm(i,0),b=arm(i+1,0),c=arm(i+1,4300),d=arm(i,4300);
         auto strip=[&](int l,int r,std::uint8_t col) {
-            quad(land,between(a,b,l,100),between(a,b,r,100),between(d,c,r,100),between(d,c,l,100),col);
+            terrain_quad(land,between(a,b,l,100),between(a,b,r,100),between(d,c,r,100),between(d,c,l,100),col);
         };
         strip(0,7,15);strip(7,49,16);strip(49,51,9);strip(51,93,16);strip(93,100,15);
         const auto pole=city_side(scene,i,side*(city_width(i)+150),street_y);
@@ -221,6 +221,7 @@ void city_world(World& world) {
                     return between(between(a[n],a[n+1],x,divisions),between(b[n],b[n+1],x,divisions),z,divisions);
                 };
                 quad(mesh,v(x0,z0),v(x1,z0),v(x1,z1),v(x0,z1),color);
+                mesh.primitives.back().terrain=(&mesh==&land);
             };
             if(crossing && (n==0 || n==1 || n==7 || n==8)) {
                 for(int j=0;j<10;++j)tile(0,10,j,j+1,10,j%2?2:9);
@@ -238,7 +239,10 @@ void city_world(World& world) {
             }
             if(i==0 && n>=3 && n<=5) {
                 if(n==3)finish_asphalt(road,a,b);
-            } else quad(mesh,a[n],a[n+1],b[n+1],b[n],std::uint8_t(materials[n]));
+            } else {
+                quad(mesh,a[n],a[n+1],b[n+1],b[n],std::uint8_t(materials[n]));
+                mesh.primitives.back().terrain=(&mesh==&land);
+            }
         }
         // The soffit follows both ends of each road section, including ramps.
         // Flat, wide pier caps would emerge through the uphill side of a span.
@@ -303,7 +307,7 @@ void city_world(World& world) {
         const int x0=x*3800-1900,z0=z*3800-1900;
         for(int dx:{0,420})for(int dz:{0,420}) {
             const int x1=x0+(dx?3800:420),z1=z0+(dz?3800:420);
-            quad(land,{x0+dx,0,z0+dz},{x1,0,z0+dz},{x1,0,z1},{x0+dx,0,z1},dx && dz?14:16);
+            terrain_quad(land,{x0+dx,0,z0+dz},{x1,0,z0+dz},{x1,0,z1},{x0+dx,0,z1},dx && dz?14:16);
         }
     }
     world.models.push_back(std::move(road));world.models.push_back(std::move(land));

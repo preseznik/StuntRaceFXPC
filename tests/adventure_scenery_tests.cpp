@@ -2,12 +2,60 @@
 #define wmain preview_application_entry
 #include "../src/preview.cpp"
 #undef wmain
+#include "adventure_bank_drives.hpp"
+#include "adventure_ramp_drives.hpp"
 
 int wmain(int argc,wchar_t** argv) try {
     const auto path=_wgetenv(L"SRF_ROM");
     if(!path)return 77;
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     const auto rom=srf::Rom::load(path);
+    if(argc>1 && std::wstring_view(argv[1])==L"--ramps")return ramp_drives::survey(rom,std::cout);
+    {
+        // Same edges as Gamepad::poll_frontend. No keyboard shortcuts.
+        GameHost host;
+        host.look=RaceLook::remastered;
+        IslandPause menu;
+        constexpr unsigned up=0x0800,down=0x0400,right=0x0100,a=0x8000;
+        const auto press=[&](unsigned edge,bool roaming=true){
+            return menu.update(host,edge,roaming,false,rom,nullptr);
+        };
+        press(down);
+        if(menu.row!=IslandPause::music)throw std::runtime_error("D-pad selected hidden Classic option");
+        press(a);
+        if(menu.music_on)throw std::runtime_error("A did not mute the music");
+        press(a);press(right);press(a);
+        if(!menu.music_on || menu.song!=1)throw std::runtime_error("D-pad music skip");
+        for(auto action:{IslandPause::wheel,IslandPause::party,IslandPause::atlas,IslandPause::reset,
+                         IslandPause::leave,IslandPause::resume}){
+            press(down);
+            if(menu.row!=action || press(a)!=action)throw std::runtime_error("unreachable pause action");
+        }
+        press(up);
+        if(menu.row!=IslandPause::leave)throw std::runtime_error("D-pad wrap");
+        menu.row=IslandPause::music;
+        press(down,false);
+        if(menu.row!=IslandPause::atlas)throw std::runtime_error("race allowed free-drive actions");
+    }
+    {
+        const auto bank=srf::extract_easy_ride_audio(rom);
+        srf::MusicRenderer radio(bank);
+        std::vector<std::int16_t> pcm(64000),previous;
+        for(auto course:IslandPause::songs){
+            auto next=srf::extract_course_audio(rom,course);
+            radio.play_music({next.music_base,std::move(next.music)});
+            radio.render(pcm);
+            if(pcm==previous || std::ranges::all_of(pcm,[](auto sample){return !sample;}))
+                throw std::runtime_error("silent or repeated radio song");
+            previous=pcm;
+        }
+        radio.set_music_enabled(false);
+        const auto stopped=radio.ticks();
+        radio.render(pcm);
+        if(radio.ticks()!=stopped)throw std::runtime_error("music did not stop");
+        radio.set_music_enabled(true);radio.render(pcm);
+        if(radio.ticks()==stopped)throw std::runtime_error("music did not resume");
+    }
     const std::filesystem::path output=argc>1?argv[1]:L"";
     if(!output.empty())std::filesystem::create_directories(output);
     adv::Island island(rom);
@@ -64,23 +112,69 @@ int wmain(int argc,wchar_t** argv) try {
         scenery.install(renderer,venue!=nullptr,&drive);
         scenery.localize(pose,drive.origin());
         std::vector<RenderVehicle> poses{pose};
-        if(session.race)for(unsigned i=0;i<3;++i){
-            const auto at=session.race->opponent(island,i);
+        if(session.race || session.sprint)for(unsigned i=0;i<3;++i){
+            const auto at=session.race?session.race->opponent(island,i):session.sprint_opponent(i);
             const auto v=drive.rival(i,at);
             auto rival=vehicle_pose(rom,v,v,false,1,std::uint8_t(car.body.word(0x24)>>8));
             scenery.localize(rival,at.p);poses.push_back(std::move(rival));
         }
-        auto actors=scenery.actors(session,lowered,scenery_tick,&drive,&front);
+        auto actors=scenery.actors(session,lowered,scenery_tick,&drive,&front,true);
         renderer.island_weather(front,float(scenery_tick));
         actors=scenery.with_traffic(actors.size(),traffic.cars(),1.,drive.position());
-        scenery.seat(poses);
+        if(drive.rescue())actors=scenery.with_rescue(actors.size(),*drive.rescue(),0,poses.front());
+        else scenery.seat(poses);
         view.draw(renderer,scenery_only?std::span<RenderVehicle>{}:std::span(poses),drive,actors,bool(session.race));
         chase_camera(renderer,poses.front(),pose.heading,view.camera_surface(),view.camera_course());
-        scenery.clear_chase(renderer,poses.front(),lowered);
+        if(drive.rescue())scenery.rescue_camera(renderer,poses.front());
+        else scenery.clear_chase(renderer,poses.front(),lowered);
         renderer.render();
         if(!output.empty())renderer.screenshot(output/(std::string(label)+".png"));
         return renderer.readback_bgra();
     };
+    {
+        drive.spawn({0,-4900},0);
+        race_camera.view=RaceCamera::chase;
+        for(const auto look:{RaceLook::classic,RaceLook::n64,RaceLook::remastered}){
+            RaceGraphics style{};style.look=look;
+            Renderer screen(nullptr,nullptr,0,style);
+            IslandCourseView scene(rom,drive);scene.select(screen,nullptr);
+            IslandScenery terrain(island,drive.origin(),false,0.);
+            terrain.install(screen,false,&drive);
+            const auto frame=[&](adv::Front sky,unsigned tick,const char* name){
+                const auto& car=drive.vehicle();
+                auto pose=vehicle_pose(rom,car,car,true,1,0);
+                terrain.localize(pose,drive.origin());
+                screen.island_weather(sky,float(tick),false,island.biome_weights(drive.position()));
+                const auto actors=terrain.actors(session,1.,tick,&drive,&sky,look==RaceLook::remastered);
+                scene.draw(screen,std::span(&pose,1),drive,actors);
+                chase_camera(screen,pose,pose.heading,scene.camera_surface(),scene.camera_course());
+                screen.render();
+                if(!output.empty())screen.screenshot(output/(std::string(name)+std::to_string(int(look))+".png"));
+                return screen.readback_bgra();
+            };
+            adv::Front storm;storm.advance(147*adv::hz,drive.position(),0.);
+            const auto clear=frame({},0,"clear-");
+            const auto rain=frame(storm,147*adv::hz,"tornado-");
+            if(clear==rain)throw std::runtime_error("storm missing from island");
+            const auto before=frame({},150*adv::hz,"before-");
+            screen.fade_island_sky();
+            screen.select_course(srf::CourseId::night_owl);
+            screen.load_backdrop(srf::extract_course_backdrop(rom,srf::CourseId::night_owl));
+            screen.set_environment({});
+            const auto start=frame({},150*adv::hz,"start-");
+            const auto mid=frame({},150*adv::hz+17,"blend-");
+            const auto end=frame({},153*adv::hz,"end-");
+            // Ignore moving actors and the road. The first frame should keep
+            // the previous sky and the midpoint should differ from both skies.
+            const auto changed=[](const auto& a,const auto& b){
+                unsigned n=0;
+                for(std::size_t i=0;i<a.size()/8;++i)if(std::abs(int(a[i])-int(b[i]))>5)++n;
+                return n;
+            };
+            if(changed(before,start)>100 || changed(start,mid)<1000 || changed(mid,end)<1000)
+                throw std::runtime_error("biome panorama snapped in style "+std::to_string(unsigned(look)));
+        }
+    }
     const auto position=[&](adv::Road road,double chainage){
         const auto it=std::ranges::find_if(island.roads,[&](const auto& s){return s.road==road && s.chainage>=chainage;});
         if(it==island.roads.end())throw std::runtime_error("missing test road");
@@ -229,6 +323,38 @@ int wmain(int argc,wchar_t** argv) try {
         for(unsigned t=adv::hz;t<adv::CircuitRace::celebration;++t)session.advance_race(drive,after.p);
         if(session.race)throw std::runtime_error("finish did not release to free drive");
         finish("easy-ride-released");
+        for(const auto& f:c.deck_faces){
+            const auto& v=f.vertices;
+            if(!f.bank || std::ranges::min(v,{},&srf::Vertex::y).y>-2250)continue;
+            drive.spawn(c.origin+adv::Point{(v[0].x+v[1].x+v[2].x)/3.,(v[0].z+v[1].z+v[2].z)/3.},0);
+            for(unsigned t=0;t<14;++t)drive.step(0);
+            draw(drive.origin(),"easy-ride-hill");
+            break;
+        }
+        const auto& ridge=island.circuits[unsigned(srf::CourseId::sunset_valley)];
+        drive.spawn(ridge.origin+adv::Point{26224,25504}+adv::Point{.152057,.988372}*650.,31176);
+        for(unsigned t=0;t<18;++t)drive.step(0x10);
+        draw(drive.origin(),"sunset-ridge-approach");
+        for(unsigned i:{2u,6u,12u,14u,16u}){
+            const auto& venue=island.circuits[i];
+            const auto [x,z,y,yaw]=adventure_test::bank_drives[i];
+            drive.spawn(venue.origin+adv::Point{double(x),double(z)},yaw,int(venue.datum)+y);
+            for(unsigned t=0;t<(i==16?1u:8u);++t)drive.step(0x10);
+            draw(drive.origin(),("imported-bank-"+std::to_string(i)).c_str());
+        }
+        drive.spawn({3200,6300},0);
+        for(int i=0;i<42 && !drive.rescue();++i)drive.step(0x10);
+        if(!drive.rescue())throw std::runtime_error("missing helicopter rescue");
+        for(auto [t,name]:{std::pair{22u,"winch"},std::pair{49u,"airlift"},std::pair{71u,"set-down"}}){
+            while(drive.rescue()->tick<t)drive.step(0);
+            draw(drive.origin(),name);
+        }
+        while(drive.rescue())drive.step(0);
+        if(!session.start(adv::sound_sprint))throw std::runtime_error("sprint start");
+        session.reset(drive);
+        board.event_hud(renderer,session,{},0,0,0);
+        draw(drive.origin(),"sprint-start");
+        session.cancel();renderer.pause_panel.clear();
         drive.spawn({0,-4800},0);
         for(unsigned i=0;i<16*adv::hz;++i)traffic.step(island,drive.position(),i,true);
         drive.spawn({0,3850},0);
@@ -428,6 +554,7 @@ int wmain(int argc,wchar_t** argv) try {
     if(!output.empty()){
         drive.spawn(island.sites[adv::garage],adv::garage_heading);
         IslandBoard board;
+        board.quality(renderer.modern_ui());
         race_camera.view=RaceCamera::chase;
         draw(drive.origin(),"gps-start");
         renderer.set_bonus_overlay(board.gps(session,drive,adv::site_count,L"Enter / RB  Garage"),15,1,0,{});

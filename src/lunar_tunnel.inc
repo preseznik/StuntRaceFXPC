@@ -62,7 +62,7 @@ void add_lunar_tunnel(WorldModel& land,const Scene& scene) {
             quad(land,beam[k],end_rib,end_rib_j,beam[j],15);
             quad(land,end_rib,end_lining,end_lining_j,end_rib_j,14);
             quad(land,end_lining,b[k],b[j],end_lining_j,(k==0 || k==6)?14:16);
-            quad(land,overburden[k],overburden[j],next_overburden[j],next_overburden[k],
+            terrain_quad(land,overburden[k],overburden[j],next_overburden[j],next_overburden[k],
                  k==2 || k==5?lunar_bright_rim:lunar_regolith);
             // Portal faces fill the rock around the bore, leaving the entire
             // driving opening clear, even when seen from the adjoining cut.

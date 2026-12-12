@@ -122,6 +122,12 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME tunnel_audio COMMAND srf_tunnel_audio_tests)
     set_tests_properties(tunnel_audio PROPERTIES SKIP_RETURN_CODE 77)
+    # Manual full-island drive survey. Takes a ROM and writes course-local repro coordinates.
+    add_executable(srf_adventure_bank_survey EXCLUDE_FROM_ALL tests/adventure_bank_survey.cpp)
+    target_link_libraries(srf_adventure_bank_survey PRIVATE srf_core)
+    if(MINGW)
+        target_link_options(srf_adventure_bank_survey PRIVATE -static)
+    endif()
     foreach(feature IN ITEMS environment scenery backdrop sunset_av sunset_scenery sunset_rocks night_owl_av night_owl_cones
             kings_forest_bridge kings_forest_av sea_breeze_av sea_breeze_props white_land_av white_land_breakables
             night_cruise_av night_cruise_bonus night_cruise_props lake_side_av lake_side_environment
@@ -272,6 +278,8 @@ if(SRF_GENERATED_DATA)
             endif()
             set_tests_properties(${check} PROPERTIES SKIP_RETURN_CODE 77)
         endforeach()
+        add_test(NAME adventure_ramps COMMAND srf_adventure_scenery_tests --ramps)
+        set_tests_properties(adventure_ramps PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME night_owl_vr COMMAND srf_sunset_vr_tests --night-owl)
         add_test(NAME remastered_shadow_distance COMMAND srf_sunset_vr_tests --remastered-shadows)
         set_tests_properties(night_owl_vr remastered_shadow_distance PROPERTIES SKIP_RETURN_CODE 77)

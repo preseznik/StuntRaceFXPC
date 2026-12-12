@@ -220,20 +220,14 @@ void lake_hinge_plates(std::vector<GpuVertex>& mesh,const std::vector<srf::Verte
 // into the road before the joint with the moving deck.
 template<class Place>
 void lake_approach_gravel(std::vector<GpuVertex>& mesh,const Place& place) {
-    for(int side:{-1,1}) {
-        std::array<GpuVertex,2> prev;
-        for(int z:{-950,-700,-180,320,720,950}) {
-            const int width=std::abs(z)==950?8:125+int(24*std::sin(z*.009f));
-            auto vertex=[&](int inset,int height,float wetness) {
-                const int x=side*(960-inset);
-                const auto p=place(srf::Vertex{x,-height,z});
-                return GpuVertex{p[0],p[1],p[2],wetness,0,0,x/90.f,z/90.f,-47};
-            };
-            const std::array row{vertex(0,10,.85f),vertex(width,3,.45f)};
-            if(z!=-950)mesh.insert(mesh.end(),{prev[0],prev[1],row[1],prev[0],row[1],row[0]});
-            prev=row;
-        }
-    }
+    const auto vertex=[&](srf::Vertex v,float wetness){
+        const auto p=place(v);
+        return GpuVertex{p[0],p[1],p[2],wetness,0,0,v.x/90.f,v.z/90.f,-47};
+    };
+    srf::lake_gravel_quads([&](auto a,auto b,auto c,auto d){
+        const auto p=vertex(a,.85f),q=vertex(b,.45f),r=vertex(c,.45f),s=vertex(d,.85f);
+        mesh.insert(mesh.end(),{p,q,r,p,r,s});
+    });
 }
 
 // The four leaves spread out from a square hub as the sign collapses.
@@ -276,43 +270,17 @@ void sea_barrier_hinges(std::vector<GpuVertex>& mesh,const Place& place) {
 // Sweep a low drift outside an authored pavement edge. The long windward
 // slope, short lee lip and buried ends share vertices between sections.
 template<class Normalize>
-void snowbank(std::vector<GpuVertex>& mesh,const std::vector<srf::Vertex>& pose,
-              std::initializer_list<unsigned> edge,int side,const srf::WorldInstance& instance,const Normalize& normalize) {
-    constexpr unsigned steps=4;
-    const unsigned last=unsigned(edge.size()-1)*steps;
-    std::array<GpuVertex,5> previous;
-    for(unsigned i=0;i<=last;++i) {
-        const unsigned segment=std::min(i/steps,unsigned(edge.size()-2));
-        const float t=float(i-segment*steps)/steps;
-        const auto& a=pose.at(edge.begin()[segment]);
-        const auto& b=pose.at(edge.begin()[segment+1]);
-        // Interpolate the two vertex normals to round off polygon joints.
-        auto outward=[&](unsigned k) {
-            const auto& p=pose.at(edge.begin()[k?k-1:k]);
-            const auto& q=pose.at(edge.begin()[std::min(k+1,unsigned(edge.size()-1))]);
-            const float length=std::hypot(float(q.z-p.z),float(q.x-p.x));
-            return std::array{side*(q.z-p.z)/length,side*(p.x-q.x)/length};
-        };
-        const auto n=outward(segment),m=outward(segment+1);
-        const float dx=std::lerp(n[0],m[0],t),dz=std::lerp(n[1],m[1],t);
-        const float x=std::lerp(float(a.x),float(b.x),t),z=std::lerp(float(a.z),float(b.z),t);
-        const float taper=std::min({1.f,i/4.f,(last-i)/4.f});
-        const float drift=.5f+.5f*std::sin(x*.0017f+z*.0011f);
-        const float width=285+210*drift,height=taper*(68+45*drift);
-        constexpr float across[]{0,.32f,.62f,.77f,1},rise[]{0,.53f,1,.88f,0};
-        std::array<GpuVertex,5> row;
-        for(unsigned k=0;k<row.size();++k) {
-            const float offset=96+width*across[k];
-            const srf::Vertex local{int(x+dx*offset),int(std::lerp(float(a.y),float(b.y),t)+14-height*rise[k]),int(z+dz*offset)};
-            const auto w=srf::world_position(local,instance);
-            const auto p=normalize(Vec{float(w[0]),float(w[1]),float(w[2])});
-            // The hard lip catches the light above the blue, compacted lee face.
-            constexpr float shade[]{.95f,.84f,1.f,.69f,.94f};
-            row[k]={p[0],p[1],p[2],.79f*shade[k],.87f*shade[k],.94f*shade[k],float(w[0])/90,float(w[2])/90,-49};
-        }
-        if(i)for(unsigned k=1;k<row.size();++k)
-            mesh.insert(mesh.end(),{previous[k-1],previous[k],row[k],previous[k-1],row[k],row[k-1]});
-        previous=row;
-    }
+void snowbanks(std::vector<GpuVertex>& mesh,const std::vector<srf::Vertex>& pose,
+               const srf::WorldInstance& instance,const Normalize& normalize) {
+    const auto vertex=[&](srf::Vertex local,unsigned k){
+        const auto w=srf::world_position(local,instance);
+        const auto p=normalize(Vec{float(w[0]),float(w[1]),float(w[2])});
+        constexpr float shade[]{.95f,.84f,1.f,.69f,.94f};
+        return GpuVertex{p[0],p[1],p[2],.79f*shade[k],.87f*shade[k],.94f*shade[k],float(w[0])/90,float(w[2])/90,-49};
+    };
+    srf::snowbank_quads(instance.visual_descriptor,pose,[&](auto a,auto b,auto c,auto d,unsigned k){
+        const auto p=vertex(a,k-1),q=vertex(b,k),r=vertex(c,k),s=vertex(d,k-1);
+        mesh.insert(mesh.end(),{p,q,r,p,r,s});
+    });
 }
 } // namespace n64

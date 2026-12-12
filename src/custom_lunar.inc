@@ -88,8 +88,8 @@ void lunar_impact_ring(WorldModel& land,int x,int z,int radius,int height) {
     for(unsigned i=0;i<rim_points.size();++i) {
         const auto j=(i+1)%rim_points.size();
         const int a=height*(10+int(i%3))/10,b=height*(10+int(j%3))/10;
-        quad(land,vertex(i,100,0),vertex(j,100,0),vertex(j,75,b),vertex(i,75,a),lunar_bright_rim);
-        quad(land,vertex(i,75,a),vertex(j,75,b),vertex(j,51,0),vertex(i,51,0),lunar_basin);
+        terrain_quad(land,vertex(i,100,0),vertex(j,100,0),vertex(j,75,b),vertex(i,75,a),lunar_bright_rim);
+        terrain_quad(land,vertex(i,75,a),vertex(j,75,b),vertex(j,51,0),vertex(i,51,0),lunar_basin);
     }
 }
 

@@ -2,13 +2,15 @@
 // projection so the route and the car use the same world-space steering angle.
 private:
     std::array<uint32_t,208*128> inset{};
+    std::vector<uint32_t> hd_inset;
     unsigned gps_tick=~0u,gps_dest=~0u;
     std::wstring gps_action;
     adv::Point gps_position{};
 public:
     std::span<const uint32_t> gps(const adv::Session& s,const adv::Drive& d,unsigned dest,const std::wstring& action){
+        const bool modern=bitmap.scale>1;
         const auto p=d.position();
-        if(gps_tick==d.ticks() && gps_dest==dest && action==gps_action && adv::distance(p,gps_position)<.1)return inset;
+        if(gps_tick==d.ticks() && gps_dest==dest && action==gps_action && adv::distance(p,gps_position)<.1)return modern?std::span<const uint32_t>(hd_inset):std::span<const uint32_t>(inset);
         gps_tick=d.ticks();gps_dest=dest;gps_action=action;gps_position=p;
         const auto& island=s.island;
         const auto& path=guidance.route(s,d,dest);
@@ -24,7 +26,10 @@ public:
             return POINT{cx+LONG(std::round((q.x*right.x+q.z*right.z)/unit)),
                          cy-LONG(std::round((q.x*forward.x+q.z*forward.z)/unit))};
         };
-        constexpr auto ink=RGB(15,33,43),edge=RGB(19,44,42);
+        const auto ink=modern?RGB(9,23,37):RGB(15,33,43),edge=modern?RGB(21,44,60):RGB(19,44,42);
+        const auto mint=modern?RGB(84,239,212):IslandBoard::mint;
+        const auto gold=modern?RGB(255,192,87):IslandBoard::gold;
+        const auto cream=modern?RGB(245,250,255):IslandBoard::cream;
         bar(0,0,160,120,ink);
         const int saved=SaveDC(bitmap.dc);
         IntersectClipRect(bitmap.dc,2,4,158,87);
@@ -36,7 +41,8 @@ public:
                 const auto c=island.map_color(at);
                 const bool river=at.x>adv::river_west && at.x<adv::river_east &&
                     std::abs(at.z-(adv::river_south+adv::river_north)*.5)<std::max(540.,unit*1.6);
-                bitmap.pixels[y*256+x]=river?0x56acb7:c==0x223f51?0x39889a:c==0x30586a?0x519fa8:c+0x041300;
+                const auto ground=river?0x56acb7:c==0x223f51?0x39889a:c==0x30586a?0x519fa8:c+0x041300;
+                bitmap.tile(x,y,modern?(river || c==0x223f51 || c==0x30586a?0x21607d:0x132533+((ground&0xfcfcfc)>>2)):ground);
             }
         }
         // Anchor small conifer groups to the land as the camera pans and turns.
@@ -74,16 +80,8 @@ public:
             segment(s.race && int(s.race->id)==road.venue?route:roads,road.a,road.b);
         }
         for(std::size_t i=1;i<path.size();++i)segment(route,path[i-1],path[i]);
-        const auto stroke=[&](const std::vector<POINT>& points,int size,COLORREF color){
-            if(points.empty())return;
-            auto pen=CreatePen(PS_SOLID,size,color);
-            const auto old=SelectObject(bitmap.dc,pen);
-            const std::vector<DWORD> pairs(points.size()/2,2);
-            PolyPolyline(bitmap.dc,points.data(),pairs.data(),DWORD(pairs.size()));
-            SelectObject(bitmap.dc,old);DeleteObject(pen);
-        };
-        stroke(roads,4,edge);stroke(roads,2,RGB(220,219,189));
-        stroke(route,7,ink);stroke(route,4,gold);
+        stroke(roads,4,edge);stroke(roads,2,modern?RGB(161,186,197):RGB(220,219,189));
+        stroke(route,7,ink);stroke(route,4,modern?mint:gold);
         const auto symbol=[&](adv::Point at,const char* art,COLORREF color){
             auto [x,y]=xy(at);
             if(std::abs(x-cx)<12 && std::abs(y-cy)<12)return;
@@ -94,13 +92,13 @@ public:
                 ++col;
             }
         };
-        if(s.race){
+        if(s.race || s.sprint){
             // Follow the same poses as the 3D rivals. Keep the field visible at
             // the edge and separate tightly bunched cars on the starting grid.
             constexpr COLORREF colors[]{RGB(255,94,96),RGB(89,201,255),RGB(215,138,255)};
             std::array<POINT,3> pins{};
             for(unsigned i=0;i<pins.size();++i){
-                const auto q=xy(s.race->opponent(island,i).p);
+                const auto q=xy(s.race?s.race->opponent(island,i).p:s.sprint_opponent(i).p);
                 const int top=q.x<size.cx+21?21:9;
                 const auto pin=[&](int x,int y){return POINT{std::clamp(x,7,152),std::clamp(y,top,82)};};
                 const auto clear=[&](POINT a){
@@ -139,6 +137,9 @@ public:
             symbol({0,(adv::river_south+adv::river_north)*.5}," ###########/ #.........#/ ###########/  #.#.#.#.#/  #.#.#.#.#/  #.#.#.#.#/  #.#.#.#.#/ ###########/ #.........#/ ###########",cream);
             for(const auto& c:island.circuits)if(s.profile.level()>=c.required_level())
                 symbol(c.parking(),"    #####/   #..#..#/   #..#..#/   ###.##/   #..#..#/   #..#..#/    #####",cream);
+            if(!s.active)for(unsigned i=adv::sound_start;i<=adv::last_event_site;++i)
+                symbol(island.sites[i],"  ##  ##/  #.# #.#/  #..##..#/  #.# #.#/  ##  ##",
+                       s.profile.unlocked(adv::Event(i-adv::ferry))?gold:RGB(158,161,153));
             if(!s.active)for(unsigned i=0;i<adv::pickups.size();++i){
                 const auto& item=adv::pickups[i];
                 if(s.profile.collected(i) || adv::distance(item.p,p)>item.range())continue;
@@ -159,22 +160,52 @@ public:
                 for(int j=0;j<3;++j)for(int i=0;i<4;++i)if(!((i+j)%2))bar(x+1+i*3,y-13+j*3,3,3,cream);
             }
         }
-        if(!s.race)party_pins(xy);
-        for(int outline:{2,0})for(int y=-7;y<=6;++y){
+        if(!s.race && !s.sprint)party_pins(xy);
+        if(modern){
+            bitmap.panel(cx-10,cy-10,20,20,10,ink);
+            POINT pointer[]{{cx,cy-8},{cx+7,cy+6},{cx,cy+3},{cx-7,cy+6}};
+            SelectObject(bitmap.dc,GetStockObject(NULL_PEN));
+            SelectObject(bitmap.dc,GetStockObject(DC_BRUSH));SetDCBrushColor(bitmap.dc,cream);
+            Polygon(bitmap.dc,pointer,4);
+        }else for(int outline:{2,0})for(int y=-7;y<=6;++y){
             const int w=(y+7)/2;
             bar(cx-w-outline,cy+y-outline,1+2*(w+outline),1+2*outline,outline?ink:mint);
         }
-        for(int i=0;i<3;++i)bar(cx-i*2,cy+4+i,1+i*4,1,ink);
+        if(!modern)for(int i=0;i<3;++i)bar(cx-i*2,cy+4+i,1+i*4,1,ink);
         RestoreDC(bitmap.dc,saved);
-        bar(4,1,152,2,mint);bar(4,88,152,1,mint);
+        if(modern){
+            bar(0,0,160,18,ink);bar(0,87,160,1,RGB(76,114,133));
+            bitmap.panel(6,7,4,4,2,mint);
+            bitmap.text(region,{14,0,95,18},DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,cream);
+        }else{bar(4,1,152,2,mint);bar(4,88,152,1,mint);}
         if(d.craft() && d.craft()->item==adv::tern){
             const auto left=d.craft()->remaining;
             bar(4,86,152,3,ink);
             bar(4,86,int(152*left/(adv::hz*adv::flight_seconds[s.profile.tank])),3,left<=10*adv::hz?gold:accent(adv::Dealer::airport));
         }
-        for(int i=0;i<13;++i)bar(1,3+i,size.cx+16-std::max(0,i-6),1,ink);
-        bar(3,15,size.cx+7,1,mint);line(size.cx+10,15,size.cx+17,8,mint);
-        label(region,6,2,cream);
+        if(!modern){
+            for(int i=0;i<13;++i)bar(1,3+i,size.cx+16-std::max(0,i-6),1,ink);
+            bar(3,15,size.cx+7,1,mint);line(size.cx+10,15,size.cx+17,8,mint);
+            label(region,6,2,cream);
+        }
+        if(!d.craft()){
+            const auto fuel=std::min(384u,d.boost_left());
+            const auto color=fuel<=76?RGB(255,101,79):gold;
+            bar(91,3,67,13,ink);
+            if(modern){
+                POINT bolt[]{{98,4},{93,10},{96,10},{95,15},{101,8},{98,8}};
+                SelectObject(bitmap.dc,GetStockObject(NULL_PEN));SelectObject(bitmap.dc,GetStockObject(DC_BRUSH));
+                SetDCBrushColor(bitmap.dc,color);Polygon(bitmap.dc,bolt,6);
+            }else{
+                for(int i=0;i<4;++i){
+                    bar(98-i,5+i,4,1,color);bar(97-i,9+i,3,1,color);
+                }
+                bar(93,9,7,1,color);
+            }
+            bar(104,7,50,5,RGB(54,80,86));
+            bar(104,7,int((fuel*50+383)/384),5,color);
+            for(int i=1;i<5;++i)bar(104+10*i-1,7,1,5,ink);
+        }
         const auto delta=guidance.ahead(goal)-p;
         const auto turn=std::round((std::atan2(delta.x,delta.z)+yaw)/.7853981634)*.7853981634;
         const auto tip=[&](int x,int y){
@@ -198,6 +229,24 @@ public:
             if(size.cx>end-26)bitmap.compact_text(str,box,flags,color);
             else bitmap.text(str,box,flags,color);
         };
+        if(modern){
+            bitmap.heading(title,{26,89,112,105},cream,11);
+            bitmap.text(distance,{110,89,154,105},DT_RIGHT|DT_VCENTER|DT_SINGLELINE,gold);
+            const auto hint=action.empty()?std::wstring(street):action;
+            bitmap.compact_text(hint,{26,104,action.empty()?110:156,117},DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS,mint);
+            if(action.empty())small(L"M / LB   Map",110,106,154,RGB(174,199,212),DT_RIGHT);
+            GdiFlush();
+            hd_inset.resize(640*480);
+            for(int y=0;y<480;++y){
+                const int dy=std::max(0,21-std::min(y,479-y));
+                const int trim=22-int(std::sqrt(484-dy*dy));
+                for(int x=0;x<640;++x){
+                    const auto c=bitmap.pixels[y*1024+x];
+                    hd_inset[y*640+x]=(x<trim || x>=640-trim)?0:0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);
+                }
+            }
+            return hd_inset;
+        }
         fit(title,90,113,cream);
         bitmap.text(distance,{108,90,155,104},DT_RIGHT|DT_SINGLELINE|DT_VCENTER,gold);
         const bool keys=action.empty() || action==L"Enter / RB  Cars";

@@ -31,6 +31,7 @@ struct GameHost {
     RaceGraphics launch_graphics{};
     RaceLook look{};
     std::array<bool,3> classic{};
+    bool island_ui=false;
     bool can_toggle_classic() const {return !game_xr && look!=RaceLook::remastered;}
     ~GameHost(){presenter.reset();if(window)DestroyWindow(window);}
     void open(bool borderless,const RaceGraphics& graphics) {
@@ -111,13 +112,42 @@ struct ResultBitmap {
     HBITMAP bitmap{};HGDIOBJ old_bitmap{},old_font{};
     HFONT font{},compact_font{};
     uint32_t* pixels{};
-    ResultBitmap(){
-        BITMAPINFO info{};auto& h=info.bmiHeader;h.biSize=sizeof(h);h.biWidth=256;h.biHeight=-224;h.biPlanes=1;h.biBitCount=32;
+    int scale{};
+    int count(int rows=224) const {return 256*rows*scale*scale;}
+    explicit ResultBitmap(bool hd=false){quality(hd);}
+    void quality(bool hd){
+        if(scale==(hd?4:1))return;
+        if(bitmap){
+            SelectObject(dc,old_font);SelectObject(dc,old_bitmap);
+            DeleteObject(compact_font);DeleteObject(font);DeleteObject(bitmap);
+        }
+        scale=hd?4:1;
+        BITMAPINFO info{};auto& h=info.bmiHeader;h.biSize=sizeof(h);h.biWidth=256*scale;h.biHeight=-224*scale;h.biPlanes=1;h.biBitCount=32;
         bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,reinterpret_cast<void**>(&pixels),nullptr,0);
-        font=CreateFontW(-11,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
-        compact_font=CreateFontW(-8,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+        font=CreateFontW(hd?-10:-11,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+        compact_font=CreateFontW(hd?-7:-8,0,0,0,hd?FW_SEMIBOLD:FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
         if(!dc || !bitmap || !font)throw std::runtime_error("Cannot create game result surface");
-        old_bitmap=SelectObject(dc,bitmap);old_font=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
+        old_bitmap=SelectObject(dc,bitmap);
+        SetMapMode(dc,MM_ANISOTROPIC);SetWindowExtEx(dc,256,224,nullptr);SetViewportExtEx(dc,256*scale,224*scale,nullptr);
+        old_font=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
+    }
+    void clear(){GdiFlush();std::fill_n(pixels,count(),0u);}
+    void tile(int x,int y,uint32_t rgb){
+        auto p=pixels+scale*(y*256*scale+x);
+        if(scale==1){*p=rgb;return;}
+        for(int j=0;j<scale;++j)std::fill_n(p+j*256*scale,scale,rgb);
+    }
+    void panel(int x,int y,int w,int h,int radius,COLORREF fill){
+        auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
+        auto brush=SelectObject(dc,GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc,fill);RoundRect(dc,x,y,x+w,y+h,radius*2,radius*2);
+        SelectObject(dc,brush);SelectObject(dc,pen);
+    }
+    void heading(const std::wstring& value,RECT bounds,COLORREF color,int height=14,UINT align=DT_LEFT){
+        auto face=CreateFontW(-height,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+        auto old=SelectObject(dc,face);
+        text(value,bounds,align|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,color);
+        SelectObject(dc,old);DeleteObject(face);
     }
     ~ResultBitmap(){SelectObject(dc,old_font);SelectObject(dc,old_bitmap);DeleteObject(compact_font);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);}
     void text(const std::wstring& str,RECT rect,UINT flags,COLORREF color){
@@ -130,13 +160,28 @@ struct ResultBitmap {
     }
     void overlay(std::vector<uint32_t>& layer) const {
         GdiFlush();
-        layer.resize(256*224);
+        layer.resize(count());
         for(unsigned i=0;i<layer.size();++i){
             const auto c=pixels[i];
             layer[i]=c?0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255):0;
         }
     }
     void draw(const srf::GameResultPage& page,unsigned choice,int& scroll){
+        if(scale>1){
+            clear();
+            panel(0,0,256,224,0,RGB(10,23,35));
+            panel(10,12,236,200,6,RGB(21,41,57));
+            compact_text(page.heading,{24,29,230,44},DT_SINGLELINE,RGB(87,227,198));
+            heading(page.subtitle,{24,46,234,70},RGB(242,247,253));
+            text(page.details,{24,80,231,172},DT_WORDBREAK,RGB(185,206,219));
+            for(unsigned i=0;i<2;++i){
+                const auto& label=i?page.secondary:page.action;if(label.empty())continue;
+                const int x=19+i*111;
+                panel(x,181,105,22,4,i==choice?RGB(87,227,198):RGB(36,63,78));
+                text(label,{x,181,x+105,203},DT_CENTER|DT_VCENTER|DT_SINGLELINE,i==choice?RGB(10,23,35):RGB(238,247,251));
+            }
+            GdiFlush();return;
+        }
         std::fill_n(pixels,256*224,0xff202020);
         text(page.heading,{10,7,246,26},DT_CENTER,RGB(255,255,255));
         text(page.subtitle,{7,26,249,53},DT_CENTER|DT_WORDBREAK,RGB(211,211,211));
@@ -158,7 +203,7 @@ struct ResultBitmap {
 };
 // Draw over the frozen driving view so the selected look can be compared in place.
 struct PauseMenu {
-    enum class Layout { full, style_row, adventure };
+    enum class Layout { full, style_row };
     GameHost& host;
     Layout layout;
     unsigned held=0xffff;
@@ -194,7 +239,7 @@ struct PauseMenu {
         // Flight and watercraft already draw their own pause and restart controls.
         const bool full=layout!=Layout::style_row;
         const int extra=host.can_toggle_classic()?19:0;
-        const int top=full?12:158-extra,height=(layout==Layout::adventure?89:full?50:25)+extra;
+        const int top=full?12:158-extra,height=(full?50:25)+extra;
         bar(31,top,194,height,ink);bar(28,top+3,200,height-6,ink);bar(32,top+1,192,2,mint);
         if(full){
             art.text(L"PAUSED",{37,17,110,31},DT_LEFT|DT_SINGLELINE,cream);
@@ -214,14 +259,6 @@ struct PauseMenu {
             art.text(host.classic[unsigned(host.look)]?L"On":L"Off",{111,y+14,162,y+29},DT_CENTER|DT_SINGLELINE,gold);
             art.text(L"V / Y",{164,y+14,219,y+29},DT_RIGHT|DT_SINGLELINE,mint);
         }
-        if(layout==Layout::adventure){
-            bar(35,58+extra,186,1,RGB(49,78,84));
-            art.text(L"Vehicle wheel",{37,62+extra,134,78+extra},DT_LEFT|DT_SINGLELINE,cream);
-            art.text(L"Enter / A",{138,62+extra,219,78+extra},DT_RIGHT|DT_SINGLELINE,mint);
-            bar(35,79+extra,186,1,RGB(49,78,84));
-            art.text(L"LAN party",{37,82+extra,134,98+extra},DT_LEFT|DT_SINGLELINE,cream);
-            art.text(L"Tab / Back",{138,82+extra,219,98+extra},DT_RIGHT|DT_SINGLELINE,mint);
-        }
         art.overlay(host.presenter->pause_panel);
     }
 };
@@ -232,7 +269,7 @@ bool game_result(GameHost& host,srf::GameResultPage page,
     if(!navigate)caption+=L" — "+page.action;
     wchar_t previous[256]{};GetWindowTextW(host.window,previous,256);
     GameScreen screen(host,caption.c_str(),choice_proc,&input);
-    ResultBitmap bitmap;std::unique_ptr<srf::Gamepad> pad;
+    ResultBitmap bitmap(host.island_ui && host.presenter->modern_ui());std::unique_ptr<srf::Gamepad> pad;
     try{pad=std::make_unique<srf::Gamepad>();}catch(const std::exception&){}
     unsigned choice=0,held_before=input.keys.held()|(pad?pad->poll_frontend(game_focused(host.window)):0);
     const auto show_selection=[&]{
@@ -254,7 +291,9 @@ bool game_result(GameHost& host,srf::GameResultPage page,
             if(edges&0x9080){accept=choice==0;break;}
         }
         bitmap.draw(page,choice,input.scroll);
-        host.presenter->render_course_map({bitmap.pixels,256*224});
+        if(bitmap.scale>1){
+            std::vector<uint32_t> layer;bitmap.overlay(layer);host.presenter->render_course_map(layer);
+        }else host.presenter->render_course_map({bitmap.pixels,256*224});
     }
     SetWindowTextW(host.window,previous);
     return accept && !game_closing;

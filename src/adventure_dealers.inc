@@ -63,7 +63,8 @@ private:
         const auto color=accent(shop.type);
         const auto& offer=adv::offers[item];
         const bool owned=profile.owns(item);
-        bar(15,34,226,156,ink);bar(18,32,220,3,color);
+        if(bitmap.scale>1)bitmap.panel(15,34,226,156,7,ink);
+        else {bar(15,34,226,156,ink);bar(18,32,220,3,color);}
         glyph(shop.type,24,43,1,color);
         bitmap.text(island_text(shop.name),{38,39,156,55},DT_SINGLELINE,cream);
         small(std::to_wstring(profile.credits)+L" Trax Bux",150,41,232,color,DT_RIGHT);
@@ -71,8 +72,10 @@ private:
         constexpr const wchar_t* dealers[]{L"MAX",L"CAPTAIN JO",L"SKYE"};
         bar(24,132,69,14,color);
         small(dealers[unsigned(shop.type)],24,134,93,ink,DT_CENTER);
-        bar(100,60,132,25,slate);
-        centered(island_text(offer.name),109,65,114,cream);
+        if(bitmap.scale>1){
+            bitmap.panel(100,60,132,25,5,slate);
+            bitmap.heading(island_text(offer.name),{110,60,222,85},RGB(243,248,251),12,DT_CENTER);
+        }else {bar(100,60,132,25,slate);centered(island_text(offer.name),109,65,114,cream);}
         for(int i=0;i<4;++i){
             bar(104+i,72-i,1,2*i+1,color);
             bar(227-i,72-i,1,2*i+1,color);
@@ -89,7 +92,8 @@ private:
         std::wstring action;
         if(profile.level()<offer.level)action=L"Unlocks at level "+std::to_wstring(offer.level);
         else if(!profile.available(item))action=L"Buy a Tern-7 first";
-        else if(owned && (item==adv::boost_kit || item==adv::endurance))action=L"Fully upgraded";
+        else if(owned && item==adv::boost_kit)action=L"Visit Works for more";
+        else if(owned && item==adv::endurance)action=L"Fully upgraded";
         else if(owned)action=L"Enter / A   Drive";
         else if(profile.credits<offer.price)action=L"Need "+std::to_wstring(offer.price-profile.credits)+L" more Bux";
         else action=L"Enter / A   Buy";
@@ -97,9 +101,41 @@ private:
         centered(action,20,155,216,color);
         small(L"Left / Right   Browse             Esc / X   Back",20,174,236,cream,DT_CENTER);
     }
+    void workshop(const adv::Vendor& shop,const adv::Profile& profile,unsigned selected,bool installed){
+        const auto coral=accent(shop.type);
+        if(bitmap.scale>1)bitmap.panel(16,20,224,184,7,ink);
+        else {bar(16,20,224,184,ink);bar(16,20,224,3,coral);}
+        glyph(shop.type,25,32,1,coral);
+        bitmap.text(island_text(shop.name),{39,28,155,44},DT_SINGLELINE,cream);
+        small(std::to_wstring(profile.credits)+L" Bux",150,31,230,gold,DT_RIGHT);
+        small(L"MECHANIC    /    ALL ROAD CARS",25,47,231,mint);
+        for(unsigned i=0;i<adv::upgrade_count;++i){
+            const auto& line=adv::upgrades[i];
+            const auto tier=profile.tiers[i];
+            const int y=63+19*i;
+            if(i==selected){
+                if(bitmap.scale>1)bitmap.panel(23,y,210,17,4,slate);
+                else {bar(23,y,210,17,slate);bar(23,y,3,17,coral);}
+            }
+            bitmap.text(line.name,{30,y+1,135,y+17},DT_SINGLELINE,i==selected?gold:cream);
+            for(unsigned j=0;j<3;++j)bar(139+j*12,y+6,10,6,j<tier?mint:RGB(66,93,103));
+            small(tier==3?L"MAX":std::to_wstring(line.cost[tier])+L" Bux",174,y+4,228,cream,DT_RIGHT);
+        }
+        const auto& line=adv::upgrades[selected];
+        const unsigned tier=profile.tiers[selected];
+        const auto gain=[&](unsigned n){return L"+"+std::to_wstring(line.percent[n])+L"%";};
+        constexpr const wchar_t* stats[]{L"Boost time",L"Boost thrust",L"Steering lock",L"Drive power"};
+        centered(std::wstring(stats[selected])+L"   "+gain(tier)+(tier<3?L"  >  "+gain(tier+1):L""),24,143,208,mint);
+        const auto prompt=installed?L"Upgrade fitted!":tier==3?L"Fully upgraded":
+            profile.credits<line.cost[tier]?L"Need "+std::to_wstring(line.cost[tier]-profile.credits)+L" more Bux":
+            L"Enter / A   Buy tier "+std::to_wstring(tier+1);
+        centered(prompt,20,161,216,gold);
+        small(L"Up / Down   Choose       Esc / B   Back",20,186,236,cream,DT_CENTER);
+    }
     static constexpr std::array<unsigned,7> rides{adv::coupe,adv::four_wd,adv::f_type,adv::skimmer,adv::switchback,adv::tern,adv::solar_tern};
     void wheel(const adv::Profile& profile,const adv::Drive& drive,unsigned item){
-        bar(21,8,214,208,ink);bar(24,8,208,2,mint);
+        if(bitmap.scale>1)bitmap.panel(21,8,214,208,7,ink);
+        else {bar(21,8,214,208,ink);bar(24,8,208,2,mint);}
         centered(L"VEHICLE WHEEL",24,12,208,cream);
         constexpr double step=6.28318530718/rides.size();
         for(unsigned i=0;i<rides.size();++i){
@@ -135,18 +171,23 @@ private:
         small(L"Stick or arrows   Select       Esc / X   Back",23,201,233,mint,DT_CENTER);
     }
 public:
-    std::optional<unsigned> choose(GameHost& host,const adv::Profile& profile,const adv::Drive& drive,
-                                   srf::Gamepad* pad,const adv::Vendor* shop){
+    std::optional<unsigned> choose(GameHost& host,adv::Profile& profile,adv::Drive& drive,
+                                   srf::Gamepad* pad,const adv::Vendor* shop,const std::filesystem::path& path){
         std::vector<unsigned> items;
-        if(shop){
+        const bool mechanic=shop && shop->type==adv::Dealer::mechanic;
+        ULONGLONG fitted_until=0;
+        if(mechanic){
+            for(unsigned i=0;i<adv::upgrade_count;++i)items.push_back(i);
+        }else if(shop){
             for(unsigned i=0;i<adv::item_count;++i)if(adv::offers[i].dealer==shop->type)items.push_back(i);
         }else items.assign(rides.begin(),rides.end());
         const auto active=drive.craft()?drive.craft()->item:unsigned(profile.selected);
         const auto pick=std::ranges::find(items,active);
-        unsigned index=pick==items.end()?0:unsigned(pick-items.begin());
+        unsigned index=mechanic || pick==items.end()?0:unsigned(pick-items.begin());
         BootWindowInput keys;
         const auto title=L"Stunt Race FX - Adventure Trax - "+(shop?island_text(shop->name):std::wstring(L"Vehicle wheel"));
         GameScreen screen(host,title.c_str(),boot_window_proc,&keys);
+        host.presenter->clear_bonus_overlay();
         auto& layer=host.presenter->pause_panel;
         unsigned previous=0xffff;
         std::optional<unsigned> result;
@@ -165,13 +206,19 @@ public:
             if(edge&0x0500)index=(index+1)%unsigned(items.size());
             if(edge&0x0a00)index=(index+unsigned(items.size())-1)%unsigned(items.size());
             const auto item=items[index];
-            if(edge&0x9000){
+            if(mechanic){
+                if(edge&0x0f00)fitted_until=0;
+                if((edge&0x9000) && profile.upgrade(adv::Upgrade(item))){
+                    profile.save(path);drive.apply_upgrades();fitted_until=GetTickCount64()+1100;
+                }
+            }else if(edge&0x9000){
                 const bool ready=profile.owns(item)?drive.can_switch(item):
                     shop && profile.available(item) && profile.credits>=adv::offers[item].price;
                 if(ready){result=item;break;}
             }
-            std::fill_n(bitmap.pixels,256*224,0u);
-            if(shop)showroom(*shop,profile,item,int((GetTickCount64()/90)%380));
+            bitmap.clear();
+            if(mechanic)workshop(*shop,profile,item,GetTickCount64()<fitted_until);
+            else if(shop)showroom(*shop,profile,item,int((GetTickCount64()/90)%380));
             else wheel(profile,drive,item);
             bitmap.overlay(layer);
             host.presenter->render();

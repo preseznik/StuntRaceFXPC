@@ -76,7 +76,7 @@ public:
                 std::optional(srf::CourseId(course_->index)):std::nullopt,bridges);
             bridge_surfaces_ready_=true;
         }
-        if(course_)road_.seat_vehicles(cars,road_.sample(bridges));
+        if(course_)road_.seat_vehicles(cars,road_.sample(bridges),course_);
         if(environment_)renderer.set_environment(environment_->presentation());
         auto sprites=props_?props_->sprites():std::span<const srf::ScenerySprite>{};
         if(course_ && !course_->trees.empty() && !drive.fallen().empty()){
@@ -95,7 +95,7 @@ public:
         renderer.load_world(course_?course_world_:empty_world_,0,cars,&rom_,
             props_?props_->poses():std::span<const srf::SceneryPose>{},{},{},bridges,
             sprites,nullptr,{},{},{},0,actors,
-            course_ && !racing && course_->index==unsigned(srf::CourseId::easy_ride)?course_:nullptr);
+            racing?nullptr:course_);
     }
 };
 }

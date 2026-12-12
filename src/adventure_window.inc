@@ -59,7 +59,7 @@ std::wstring destination_title(const adv::Session& s,unsigned dest){
     if(!s.race && !s.active)if(const auto* shop=dealer_goal(dest))return island_text(shop->name);
     return s.race?adv::circuit_title(s.race->id):s.active?island_text(adv::event_names[*s.active]):
             dest>=arena_destination?arena_name(dest-arena_destination):dest>=adv::site_count?adv::circuit_title(dest-adv::site_count):
-            dest>=adv::ferry && dest<=adv::lighthouse?island_text(adv::event_names[dest-adv::ferry]):island_text(adv::site_names[dest]);
+            dest>=adv::ferry && dest<=adv::last_event_site?island_text(adv::event_names[dest-adv::ferry]):island_text(adv::site_names[dest]);
 }
 class IslandBoard {
     ResultBitmap bitmap;
@@ -81,6 +81,14 @@ class IslandBoard {
     }
     void line(int x,int y,int x2,int y2,COLORREF color){
         SelectObject(bitmap.dc,GetStockObject(DC_PEN));SetDCPenColor(bitmap.dc,color);MoveToEx(bitmap.dc,x,y,nullptr);LineTo(bitmap.dc,x2,y2);
+    }
+    void stroke(const std::vector<POINT>& points,int width,COLORREF color){
+        if(points.empty())return;
+        auto pen=CreatePen(PS_SOLID,width,color);
+        auto old=SelectObject(bitmap.dc,pen);
+        const std::vector<DWORD> pairs(points.size()/2,2);
+        PolyPolyline(bitmap.dc,points.data(),pairs.data(),DWORD(pairs.size()));
+        SelectObject(bitmap.dc,old);DeleteObject(pen);
     }
     static COLORREF accent(adv::Dealer type){
         const auto c=dealer_paint[unsigned(type)];
@@ -111,10 +119,14 @@ class IslandBoard {
     }
     void finish(int rows){
         GdiFlush();
-        for(auto& c:std::span(bitmap.pixels,256*rows))
+        for(auto& c:std::span(bitmap.pixels,bitmap.count(rows)))
             c=0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);
     }
 public:
+    void quality(bool hd){
+        if((bitmap.scale>1)==hd)return;
+        bitmap.quality(hd);atlas.clear();gps_tick=~0u;
+    }
     const adv::Party* party=nullptr;
     void party_pins(const auto& xy){
         if(!party || !party->online())return;
@@ -139,13 +151,29 @@ public:
         const auto road_line=[&](adv::Point a,adv::Point b,COLORREF color){
             const auto l=xy(a),r=xy(b);line(l.x,l.y,r.x,r.y,color);
         };
+        // Project the road network in device pixels. Rounding each bend to a
+        // retro map cell first makes the route look like stairs in Remastered.
+        const auto append=[&](std::vector<POINT>& points,adv::Point a,adv::Point b){
+            for(auto p:{a,b}){
+                const auto uv=adv::to_atlas(p)-center;
+                points.push_back({LONG(std::lround((128+uv.x*scale)*bitmap.scale)),
+                                  LONG(std::lround((98+uv.z*scale)*bitmap.scale))});
+            }
+        };
         const int saved=SaveDC(bitmap.dc);
         IntersectClipRect(bitmap.dc,0,21,256,173);
         GdiFlush();
         if(atlas.empty() || scale!=atlas_scale || adv::distance(center,atlas_center)>.01){
             for(int y=21;y<173;++y)for(int x=0;x<256;++x)
-                bitmap.pixels[y*256+x]=island.map_color(adv::from_atlas(center+adv::Point{(x-128)/scale,(y-98)/scale}));
-            for(const auto& road:island.roads){
+                bitmap.tile(x,y,island.map_color(adv::from_atlas(center+adv::Point{(x-128)/scale,(y-98)/scale})));
+            if(bitmap.scale>1){
+                std::vector<POINT> roads,trails,venues;
+                for(const auto& road:island.roads)
+                    append(road.venue>=0?venues:road.road==adv::logging?trails:roads,road.a,road.b);
+                const int mode=SaveDC(bitmap.dc);SetMapMode(bitmap.dc,MM_TEXT);
+                stroke(trails,2,RGB(162,156,129));stroke(roads,3,RGB(190,210,214));stroke(venues,3,RGB(230,195,140));
+                RestoreDC(bitmap.dc,mode);
+            }else for(const auto& road:island.roads){
                 const auto color=road.venue>=0?RGB(209,171,122):road.road==adv::logging?RGB(162,156,129):RGB(178,192,183);
                 road_line(road.a,road.b,color);
             }
@@ -153,24 +181,35 @@ public:
                 struct Caption{const wchar_t* name;int x,y;};
                 for(const auto& c:std::array<Caption,7>{{
                     {L"WHITECAP",43,29},{L"MIRROR LAKE",88,44},{L"KING'S WOOD",12,65},
-                    {L"EMBER",162,65},{L"LOWER VALE",84,119},{L"KASUMI",201,136},{L"HARBOR SOUND",34,158}}}){
+                    {L"EMBER",162,65},{L"LOWER VALE",84,119},{L"KASUMI",201,136},{L"HARBOR SOUND",bitmap.scale>1?45:34,158}}}){
                     small(c.name,c.x+1,c.y+1,255,RGB(40,61,62));
                     small(c.name,c.x,c.y,255,RGB(196,207,191));
                 }
             }
-            GdiFlush();atlas.assign(bitmap.pixels+21*256,bitmap.pixels+173*256);
+            GdiFlush();atlas.assign(bitmap.pixels+bitmap.count(21),bitmap.pixels+bitmap.count(173));
             atlas_scale=scale;atlas_center=center;
-        }else std::copy(atlas.begin(),atlas.end(),bitmap.pixels+21*256);
+        }else std::copy(atlas.begin(),atlas.end(),bitmap.pixels+bitmap.count(21));
         const auto& path=guidance.route(s,d,dest);
         // Dark casing keeps the route visible across both water and pale highways.
-        for(std::size_t i=1;i<path.size();++i){
-            const auto a=xy(path[i-1]),b=xy(path[i]);
-            const int dx=std::abs(a.x-b.x)<std::abs(a.y-b.y)?1:0,dy=1-dx;
-            for(int side:{-1,1})line(a.x+dx*side,a.y+dy*side,b.x+dx*side,b.y+dy*side,RGB(50,53,43));
-        }
-        for(std::size_t i=1;i<path.size();++i)road_line(path[i-1],path[i],gold);
-        if(s.race)for(unsigned j=0;j<island.circuits[s.race->id].count;++j){
-            const auto& leg=island.roads[island.circuits[s.race->id].first+j];road_line(leg.a,leg.b,gold);
+        if(bitmap.scale>1){
+            std::vector<POINT> route;
+            for(std::size_t i=1;i<path.size();++i)append(route,path[i-1],path[i]);
+            if(s.race)for(unsigned j=0;j<island.circuits[s.race->id].count;++j){
+                const auto& leg=island.roads[island.circuits[s.race->id].first+j];append(route,leg.a,leg.b);
+            }
+            const int mode=SaveDC(bitmap.dc);SetMapMode(bitmap.dc,MM_TEXT);
+            stroke(route,12,RGB(9,23,37));stroke(route,7,gold);
+            RestoreDC(bitmap.dc,mode);
+        }else{
+            for(std::size_t i=1;i<path.size();++i){
+                const auto a=xy(path[i-1]),b=xy(path[i]);
+                const int dx=std::abs(a.x-b.x)<std::abs(a.y-b.y)?1:0,dy=1-dx;
+                for(int side:{-1,1})line(a.x+dx*side,a.y+dy*side,b.x+dx*side,b.y+dy*side,RGB(50,53,43));
+            }
+            for(std::size_t i=1;i<path.size();++i)road_line(path[i-1],path[i],gold);
+            if(s.race)for(unsigned j=0;j<island.circuits[s.race->id].count;++j){
+                const auto& leg=island.roads[island.circuits[s.race->id].first+j];road_line(leg.a,leg.b,gold);
+            }
         }
         constexpr auto dim=RGB(158,161,153),done=RGB(116,187,224),frame=RGB(32,47,50);
         const auto marker=[&](adv::Point at,bool open,bool complete){
@@ -186,10 +225,10 @@ public:
             const auto p=xy(arena.entry);
             line(p.x-2,p.y,p.x,p.y-2,cream);line(p.x,p.y-2,p.x+2,p.y,cream);
         }
-        for(unsigned i=adv::ferry;i<=adv::lighthouse;++i){
+        for(unsigned i=adv::ferry;i<=adv::last_event_site;++i){
             const auto e=adv::Event(i-adv::ferry);marker(island.sites[i],s.profile.unlocked(e),s.profile.best[e]!=0);
         }
-        for(unsigned i=0;i<adv::site_count;++i)if(i<adv::ferry || i>adv::lighthouse){
+        for(unsigned i=0;i<adv::site_count;++i)if(i<adv::ferry || i>adv::last_event_site){
             if(i<adv::harbor_view && !(s.profile.discovered&(1<<i)))continue;
             const auto p=xy(island.sites[i]);const auto ink=(s.profile.discovered&(1<<i))?cream:RGB(216,185,132);
             if(i>=adv::harbor_view){
@@ -233,7 +272,8 @@ public:
         const auto next=s.profile.next_level_xp();
         small(L"Lv "+std::to_wstring(s.profile.level())+L"   "+std::to_wstring(s.profile.xp)+
             (next?L"/"+std::to_wstring(next):L"")+L" XP    "+std::to_wstring(s.profile.credits)+L" Bux",89,5,249,mint,DT_RIGHT);
-        line(6,180,13,180,gold);small(L"Route",16,174,50,gold);
+        if(bitmap.scale>1)bar(6,179,7,2,gold);else line(6,180,13,180,gold);
+        small(L"Route",16,174,50,gold);
         bar(51,178,3,3,mint);small(L"Open",57,174,88,mint);
         bar(93,177,5,5,dim);bar(94,178,3,3,frame);small(L"Locked",101,174,144,dim);
         line(145,179,147,181,done);line(147,181,151,177,done);small(L"Cleared",154,174,199,done);
@@ -245,7 +285,7 @@ public:
             const auto i=dest-adv::site_count;
             if(s.profile.level()<island.circuits[i].required_level())detail=L"Opens at level "+std::to_wstring(island.circuits[i].required_level());
             else if(s.profile.circuit_best[i])detail=L"Best "+island_time(s.profile.circuit_best[i]);
-        }else if(!s.race && !s.active && dest>=adv::ferry && dest<=adv::lighthouse){
+        }else if(!s.race && !s.active && dest>=adv::ferry && dest<=adv::last_event_site){
             const auto e=adv::Event(dest-adv::ferry);
             if(!s.profile.unlocked(e))detail=island_text(s.profile.requirement(e));
             else if(s.profile.best[e])detail=L"Best "+island_time(s.profile.best[e]);
@@ -253,7 +293,7 @@ public:
         if(!s.race && !s.active && dest>=adv::harbor_view && dest<adv::site_count)
             detail+=(s.profile.discovered&(1<<dest))?L"   /   Visited":L"   /   Discover +75 XP";
         if(!s.race && !s.active)if(const auto* shop=dealer_goal(dest)){
-            detail=shop->type==adv::Dealer::docks?L"Watercraft":shop->type==adv::Dealer::airport?L"Aircraft + flight tanks":L"Cars + boost";
+            detail=shop->type==adv::Dealer::mechanic?L"Mechanic":shop->type==adv::Dealer::docks?L"Watercraft":shop->type==adv::Dealer::airport?L"Aircraft + flight tanks":L"Cars + boost";
             detail+=s.profile.level()<shop->level()?L"   /   Opens at level "+std::to_wstring(shop->level()):L"   /   Open";
         }
         if(!s.race && !s.active && dest>=home_destination){
@@ -271,13 +311,14 @@ public:
             small(L"Gems "+std::to_wstring(counts[1])+L"/4",90,212,165,mint);
             small(L"Air rings "+std::to_wstring(counts[2])+L"/3",167,212,253,RGB(255,125,194));
         }else small(L"Left/right: select    Up/down: zoom    M/LB: close",7,212,254,mint);
-        finish(224);return {bitmap.pixels,256*224};
+        finish(224);return {bitmap.pixels,std::size_t(bitmap.count())};
     }
 #include "adventure_gps.inc"
 #include "adventure_event_hud.inc"
 #include "adventure_dealers.inc"
 };
 #include "adventure_garage.inc"
+#include "adventure_pause.inc"
 void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::path& directory,
                     const std::filesystem::path& bindings){
     const auto path=directory/"adventure-trax.sav";
@@ -306,7 +347,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
 #endif
     BootWindowInput keys;
     GameScreen screen(host,intro?L"Stunt Race FX - Adventure Trax":L"Stunt Race FX - Adventure Trax - Stunt Island",stunt_window_proc,&keys);
-    PauseMenu pause_menu(host,PauseMenu::Layout::adventure);
+    IslandPause pause_menu;
     IslandCourseView view(rom,drive);
     view.select(*host.presenter,nullptr);
     controls.race=controls.world=true;
@@ -357,6 +398,8 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
     unsigned notice_until=0;
     while(!game_closing && !keys.quit) {
         const bool previous_map=map;
+        const bool was_paused=paused;
+        unsigned arrow_taps=0;
         bool map_pressed=false,pause_pressed=false,enter_pressed=false;
         MSG msg{};
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
@@ -366,6 +409,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             if(msg.hwnd==host.window && msg.message==WM_KEYDOWN && !(msg.lParam&(1L<<30))){
                 if(msg.wParam=='M' && keys.key('M'))map_pressed=true;
                 if(msg.wParam=='P' && keys.key('P'))pause_pressed=true;
+                if(paused && msg.wParam>=VK_LEFT && msg.wParam<=VK_DOWN)arrow_taps|=keys.held()&0x0f00;
                 if(msg.wParam==VK_RETURN && keys.key(VK_RETURN) && !(held_before&0x1000))enter_pressed=true;
             }
         }
@@ -394,13 +438,15 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             }
             s.peers(party);
         }
-        const bool finishing=s.race && s.race->finished;
+        const bool finishing=(s.race && s.race->finished) || (s.sprint && s.sprint->finished);
+        const bool recovering=drive.rescue().has_value();
         if(focused && !finishing && !briefing && (map_pressed || (edges&0x0020)))map=!map;
         // West is the default driving boost. It acts as Back only on a modal page.
-        if(keys.escape || ((map || paused) && (edges&0x4000))){
+        if(keys.escape || ((map || paused) && (edges&0x4080))){
             keys.escape=false;
             if(finishing){paused=false;continue;}
             if(map)map=false;
+            else if(paused){paused=false;host.presenter->pause_panel.clear();held_before=0xffff;continue;}
             else if(briefing>0){
                 if(party.leader())party.start(0);
                 booking.reset();briefing=0;
@@ -424,18 +470,31 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
         if(map && edges&0x0300){
             constexpr unsigned destinations=destination_count;
             const unsigned delta=edges&0x0100?1:destinations-1;
-            do{dest=(dest+delta)%destinations;}while(dest>adv::lighthouse && dest<adv::harbor_view && !(s.profile.discovered&(1<<dest)));
+            do{dest=(dest+delta)%destinations;}while(dest>adv::last_event_site && dest<adv::harbor_view && !(s.profile.discovered&(1<<dest)));
         }
-        if(!briefing && !map && focused && (input.pause || pause_pressed))paused=!paused;
+        if(!briefing && !finishing && !map && focused && (input.pause || pause_pressed))paused=!paused;
         if(input.disconnected){
             if(briefing && party.leader())party.start(0);
             paused=true;briefing=0;booking.reset();
         }
         drift.sample(input.requested,focused && !map && !paused && !s.countdown());
-        if(audio && silent!=(map || paused || !focused)){silent=map || paused || !focused;audio->pause(silent);}
+        if(audio && paused && !was_paused)audio->update({},false,false,false,pause_menu.music_on);
+        if(audio && silent!=(map || !focused)){silent=map || !focused;audio->pause(silent);}
         const bool free_drive=!s.race && !s.active;
-        pause_menu.layout=free_drive?PauseMenu::Layout::adventure:PauseMenu::Layout::full;
-        if(paused && free_drive && !map && (edges&0x2000)){
+        if(!was_paused && paused){pause_menu.row=IslandPause::style;pause_menu.skip=false;}
+        const unsigned menu_edge=edges|arrow_taps|(enter_pressed?0x1000u:0u)|(pause_classic?0x40u:0u);
+        pause_classic=false;pause_arrow=0;
+        const auto menu=focused && paused && was_paused && !map && !previous_map?
+            pause_menu.update(host,menu_edge,free_drive,recovering,rom,audio.get()):IslandPause::none;
+        if(menu==IslandPause::atlas)map=true;
+        if(menu==IslandPause::resume || menu==IslandPause::leave || menu==IslandPause::reset){
+            if(menu==IslandPause::reset){
+                s.reset(drive);before=drive.vehicle();prior_craft.reset();pending=0;scenery_tick=~0u;
+            }
+            paused=false;keys.escape=menu==IslandPause::leave;
+            host.presenter->pause_panel.clear();held_before=0xffff;continue;
+        }
+        if(menu==IslandPause::party){
             if(party.online()){
                 const auto label=party.leader()?L"End party":L"Leave party";
                 if(game_result(host,{L"LAN party",label,L"Return to solo free drive.",label,L"Stay"})){
@@ -461,12 +520,16 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             paused=false;keys.reset_keyboard();held_before=0xffff;last=Clock::now();pending=0;
             continue;
         }
-        if(pause_menu.update(paused && !map,focused,pad.get())){
+        if(menu==IslandPause::style){
             // A pending chunk may contain shadows or foliage for the old look.
             incoming={};ready.reset();scenery.reset();actors={};
             view.bind(*host.presenter);
         }
         auto& renderer=*host.presenter;
+        board.quality(renderer.modern_ui());
+        if(paused && !map && (!was_paused || previous_map || menu_edge || menu==IslandPause::style))
+            pause_menu.draw(host,free_drive,recovering,party.online());
+        if((was_paused && !paused) || map)renderer.pause_panel.clear();
         const auto now=Clock::now();
         const double dt=std::min(.2,std::chrono::duration<double>(now-last).count());last=now;
         if(map){
@@ -484,10 +547,10 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
         const bool event_button=interact || (edges&menu_pad&0x8000);
         std::optional<unsigned> event_ready;
         const bool can_start=!party.online() || party.leader();
-        if(free_drive && can_start && !drive.craft() && drive.stopped()){
+        if(free_drive && can_start && !drive.craft() && !recovering && drive.stopped()){
             if(bay && s.profile.level()>=island.circuits[*bay].required_level())event_ready=adv::site_count+*bay;
             else if(arena)event_ready=arena_destination+*arena;
-            else if(site && *site>=adv::ferry && *site<=adv::lighthouse &&
+            else if(site && *site>=adv::ferry && *site<=adv::last_event_site &&
                     s.profile.unlocked(adv::Event(*site-adv::ferry)))event_ready=*site;
         }
         if(event_ready && !paused && event_button && !briefing){
@@ -506,7 +569,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
         }
         const auto house=free_drive && !drive.craft()?adv::home_at(drive.position()):std::nullopt;
         if(!house)in_garage=false;
-        if(!launching && !paused && focused && house && (!in_garage || interact)){
+        if(!launching && !paused && !recovering && focused && house && (!in_garage || interact)){
             in_garage=true;
             if(audio)audio->pause(true);
             if(visit_home(host,s.profile,*house,path))s.notice=std::string("Saved at ")+adv::homes[*house].name;
@@ -514,11 +577,11 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             keys.reset_keyboard();held_before=0xffff;last=Clock::now();pending=0;scenery_tick=~0u;
             continue;
         }
-        const bool wheel=paused && free_drive && (enter || (edges&0x8000));
-        if(!launching && (wheel || (!paused && shop && interact && s.profile.level()>=shop->level()))){
+        const bool wheel=menu==IslandPause::wheel;
+        if(!launching && !recovering && (wheel || (!paused && shop && interact && s.profile.level()>=shop->level()))){
             if(audio)audio->pause(true);
-            const auto choice=board.choose(host,s.profile,drive,pad.get(),wheel?nullptr:shop);
-            pause_menu.visible=false;
+            const auto choice=board.choose(host,s.profile,drive,pad.get(),wheel?nullptr:shop,path);
+            if(wheel && !choice)pause_menu.draw(host,free_drive,recovering,party.online());
             if(choice){
                 const auto item=*choice;
                 const auto previous=s.profile;
@@ -532,9 +595,9 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                 paused=false;before=drive.vehicle();prior_craft.reset();scenery_tick=~0u;
                 motor={};motor_tuning=srf::extract_race_audio_tuning(rom.bytes(),before.body.word(0x66));
                 if(scenery && adv::distance(drive.position(),scenery->center())>32000)scenery.reset();
-                if(audio && drive.craft())audio->update({},false,false,false,true);
+                if(audio && drive.craft())audio->update({},false,false,false,pause_menu.music_on);
             }
-            silent=paused;
+            silent=false;
             if(audio)audio->pause(silent);
             keys.reset_keyboard();held_before=0xffff;last=Clock::now();pending=0;
             continue;
@@ -547,12 +610,12 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
         booking.reset();
         if(launching && destination>=adv::site_count && destination<arena_destination){
             const auto id=destination-adv::site_count;
-            if(s.grid_party(id,drive,party.seat())){
+            if(party.online()?s.grid_party(id,drive,party.seat()):s.enter_circuit(id,drive)){
                 s.peers(party);
                 before=drive.vehicle();prior_craft.reset();pending=0;scenery_tick=~0u;
                 if(view.course()!=&island.circuits[id])scenery.reset();
             }
-        }else if(!paused && bay && free_drive && can_start && interact && !event_ready){
+        }else if(!paused && !recovering && bay && free_drive && can_start && interact && !event_ready){
             s.enter_circuit(*bay,drive);
         }else if(launching && destination>=arena_destination){
             const auto id=destination-arena_destination;
@@ -572,14 +635,14 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             keys.escape=false;keys.suppress_held();held_before=0xffff;last=Clock::now();
             if(audio)audio->pause(false);
             continue;
-        }else if(launching && destination>=adv::ferry && destination<=adv::lighthouse){
-            if(s.start(adv::Event(destination-adv::ferry))){
-                if(party.online()){
+        }else if(launching && destination>=adv::ferry && destination<=adv::last_event_site){
+            if(s.start(adv::Event(destination-adv::ferry),party.seat())){
+                if(party.online() || s.sprint){
                     s.reset(drive);before=drive.vehicle();prior_craft.reset();scenery.reset();
                 }else s.restart_ticks=3*adv::hz;
             }
         }
-        if(focused && !paused && !finishing && (input.restart || keys.key('R'))){
+        if(focused && !paused && !finishing && !recovering && (input.restart || keys.key('R'))){
             s.reset(drive);before=drive.vehicle();prior_craft.reset();pending=0;
             scenery_tick=~0u;keys.blocked['R']=true;
         }
@@ -605,17 +668,29 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                     traffic.step_near(island,std::span(drivers).first(count),drive.bridge_clock());
                     front.advance(++world.tick,previous,drive.heading());
                 }
-                if(!s.active && !s.race && front.rain>0 && (party.online() || host.look==RaceLook::remastered))
+                if(!s.active && !s.race && front.rain>0)
                     drive.gust(front.wind(previous));
                 const auto left=s.countdown();
                 if(go_ticks)--go_ticks;
                 // Roll through the flag, easing off the brakes before reverse engages.
                 const bool rollout=s.race && s.race->finished;
+                const bool towing=drive.rescue().has_value();
                 const auto requested=rollout?(std::int16_t(before.body.word(0x4a))>32?0x40:0):
                     left?input.requested:drift.consume(input.requested);
                 if(!left)drive.step(requested,rollout?std::nullopt:input.steering_q15,s.race?&island.circuits[s.race->id]:nullptr,
                     scenery?&scenery->contacts():nullptr,s.race || s.active?std::span<const adv::Motorist>{}:traffic.cars());
                 if(prior_craft && !drive.craft())scenery.reset();
+                if(towing || drive.rescue()){
+                    before=drive.vehicle();scenery_tick=~0u;
+                    if(audio && !towing)audio->update({},false,false,false,pause_menu.music_on);
+                    if(!drive.rescue()){
+                        drive.recovered=false;
+                        if(s.race)s.race->countdown=3*adv::hz;
+                        else if(s.active)s.restart_ticks=3*adv::hz;
+                        else s.notice="Back on the road";
+                    }
+                    continue;
+                }
                 if(!drive.craft())view.advance(drive,tick,s.race?s.race->lap(island.circuits[s.race->id]):0);
                 if(drive.recovered && !rollout){
                     s.reset(drive);before=drive.vehicle();scenery_tick=~0u;
@@ -624,7 +699,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                 const bool collected=s.collect(drive,previous);
                 const bool changed_profile=s.tick(drive.position()) || collected;
                 if(s.advance_race(drive,previous) || changed_profile)s.profile.save(path);
-                if(rollout && !s.race){scenery_tick=~0u;notice_until=tick+3*adv::hz;}
+                if(rollout && !s.race){before=drive.vehicle();scenery_tick=~0u;notice_until=tick+3*adv::hz;}
                 if(left && !s.countdown())go_ticks=adv::hz*2/3;
                 if(adv::distance(origin,drive.origin())>0)before=drive.vehicle();
                 if(audio && !drive.craft()){
@@ -634,7 +709,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                         if(left%adv::hz==0)srf::append_countdown_audio(stage-1,stage,cues);
                         if(!s.countdown())srf::append_countdown_audio(5,6,cues);
                     }
-                    audio->update(cues,requested&0x10,requested&0x400,true,true);
+                    audio->update(cues,requested&0x10,requested&0x400,true,pause_menu.music_on);
                 }
             }
         }
@@ -668,7 +743,10 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
         if(incoming.valid() && incoming.wait_for(std::chrono::seconds(0))==std::future_status::ready)
             ready.emplace(incoming.get());
         const auto install=[&](Chunk chunk){
-            if(view.course()!=chunk.venue)view.select(renderer,chunk.venue,std::move(chunk.world));
+            if(view.course()!=chunk.venue){
+                if(scenery)renderer.fade_island_sky();
+                view.select(renderer,chunk.venue,std::move(chunk.world));
+            }
             scenery.emplace(std::move(chunk.mesh));
             scenery->install(renderer,chunk.venue!=nullptr,&drive);changed=true;
         };
@@ -690,24 +768,30 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                 incoming=std::async(std::launch::async,prepare,ahead,ahead->origin,false,renderer.coastal_trees());
         }
         for(auto& vehicle:poses)scenery->localize(vehicle,drive.origin());
-        if(s.race)for(unsigned i=0;i<3;++i){
-            const auto at=s.race->opponent(island,i);
-            const auto& guest=s.race->guests[i];
+        const auto back_in_free_roam=[&](const adv::DriverState& peer){
+            return s.race && !peer.event && peer.finished==int(adv::site_count+s.race->id);
+        };
+        if(s.race || s.sprint)for(unsigned i=0;i<3;++i){
+            const auto at=s.race?s.race->opponent(island,i):s.sprint_opponent(i);
+            if(adv::distance(at.p,position)>48000.)continue;
+            const auto& guest=s.race?s.race->guests[i]:s.sprint->guests[i];
+            if(back_in_free_roam(guest))continue;
             const auto v=drive.rival(guest.level?unsigned(guest.model):i,at);
             auto rival=vehicle_pose(rom,v,v,false,1,facing);
             scenery->localize(rival,at.p);poses.push_back(std::move(rival));
         }
         if(scenery->trees_changed(drive))scenery->install(renderer,view.course()!=nullptr,&drive);
         if(changed || tick!=scenery_tick){
-            actors=scenery->actors(s,drive.bridge_position(),world.tick,&drive,host.look==RaceLook::remastered?&front:nullptr);
+            actors=scenery->actors(s,drive.bridge_position(),world.tick,&drive,&front,host.look==RaceLook::remastered);
             actor_count=actors.size();scenery_tick=tick;
         }
-        renderer.island_weather(host.look==RaceLook::remastered?front:adv::Front{},float(world.tick+pending),party.online());
+        renderer.island_weather(front,float(world.tick+pending),party.online(),island.biome_weights(position));
         if(craft)actors=scenery->with_craft(actor_count,*craft,tick);
         else actors=scenery->with_traffic(actor_count,s.race || s.active?std::span<const adv::Motorist>{}:traffic.cars(),
                                           party.seat()?party.traffic_alpha():pending,position);
-        if(!s.race && party.online())for(unsigned i=0;i<adv::Party::slots;++i){
+        if(!s.sprint && party.online())for(unsigned i=0;i<adv::Party::slots;++i){
             const auto& d=party.drivers[i];
+            if(s.race && !back_in_free_roam(d))continue;
             const auto at=d.pose();
             if(i==party.seat() || !d.level || adv::distance(at.p,position)>48000.)continue;
             if(d.model<3){
@@ -722,7 +806,8 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             }
         }
         auto cars=std::span(poses).subspan(craft?1:0);
-        scenery->seat(cars);
+        if(drive.rescue())actors=scenery->with_rescue(actors.size(),*drive.rescue(),pending,cars.front());
+        scenery->seat(cars.subspan(drive.rescue()?1:0));
         view.draw(renderer,cars,drive,actors,bool(s.race));
         if(craft){
             const auto target=renderer.normalize_world(poses.front().position);
@@ -738,11 +823,13 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                 controls.yaw+=.48f*arc*arc;
                 controls.distance*=1.f+.27f*arc*arc;
             }
-            scenery->clear_chase(renderer,poses.front(),drive.bridge_position());
+            if(drive.rescue() && !game_xr)scenery->rescue_camera(renderer,poses.front());
+            else scenery->clear_chase(renderer,poses.front(),drive.bridge_position());
         }
         if(s.notice!=last_notice){last_notice=s.notice;notice_until=tick+4*adv::hz;}
         std::wstring action;
-        if(paused)action=L"Paused    Start resumes / West leaves";
+        if(paused)action=L"Paused";
+        else if(drive.rescue())action=L"Helicopter rescue";
         else if(s.countdown())action=L"Start in "+std::to_wstring((s.countdown()+adv::hz-1)/adv::hz);
         else if(craft){
             action=island_text(adv::offers[craft->item].name)+L"  ";
@@ -760,7 +847,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
         else if(house)action=L"Enter / RB  Garage";
         else if(shop){
             action=s.profile.level()<shop->level()?island_text(shop->name)+L"   Lv "+std::to_wstring(shop->level()):
-                shop->type==adv::Dealer::motors?L"Enter / RB  Cars":shop->type==adv::Dealer::docks?L"Enter / RB  Watercraft":L"Enter / RB  Aircraft";
+                shop->type==adv::Dealer::mechanic?L"Enter / RB  Mechanic":shop->type==adv::Dealer::motors?L"Enter / RB  Cars":shop->type==adv::Dealer::docks?L"Enter / RB  Watercraft":L"Enter / RB  Aircraft";
         }
         else if(!can_start)action=party.seat()?L"LAN   Host starts events":L"Searching LAN...";
         else if(bay){
@@ -769,12 +856,13 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                 drive.stopped()?L"Enter / A  Race":L"Stop in race bay";
         }
         else if(arena)action=arena_name(*arena)+(drive.stopped()?L"   Enter / A  Stunt Trax":L"   Stop at the arch");
-        else if(site && *site>=adv::ferry && *site<=adv::lighthouse && !s.profile.unlocked(adv::Event(*site-adv::ferry)))action=island_text(s.profile.requirement(adv::Event(*site-adv::ferry)));
-        else if(site && *site>=adv::ferry && *site<=adv::lighthouse)
+        else if(site && *site>=adv::ferry && *site<=adv::last_event_site && !s.profile.unlocked(adv::Event(*site-adv::ferry)))action=island_text(s.profile.requirement(adv::Event(*site-adv::ferry)));
+        else if(site && *site>=adv::ferry && *site<=adv::last_event_site)
             action=drive.stopped()?L"Enter / A  "+island_text(adv::event_names[*site-1]):L"Stop in event bay";
         else if(party.leader())action=L"LAN host   "+std::to_wstring(party.size())+L"/4";
         if(!paused)board.event_hud(renderer,s,s.race || s.active?std::nullopt:event_ready,0,tick,go_ticks);
-        renderer.set_bonus_overlay(board.gps(s,drive,dest,action),15,1,0,{});
+        if(paused)renderer.clear_bonus_overlay();
+        else renderer.set_bonus_overlay(board.gps(s,drive,dest,action),15,1,0,{});
         renderer.render();
     }
     host.presenter->pause_panel.clear();

@@ -6,6 +6,7 @@
 #include "srf/presentation.hpp"
 #include "srf/scene.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <stdexcept>
 
@@ -682,6 +683,18 @@ static void course_contact_forces(const VehicleState& body,VehicleStepResult& re
     // Preserve the wheel solver's tuned spring load and available steering
     // grip while supported. Free flight uses the course's ballistic gravity.
     if(environment.physics!=DrivingPhysics::enhanced)return;
+    // On the Moon the suspension still needs its normal load, but regolith
+    // should not pull a supported vehicle downhill with terrestrial gravity.
+    if(environment.lunar_gravity && environment.terrain && supported>=2){
+        const auto surface=environment.terrain->at(signed_word(body.word(0x1e)),signed_word(body.word(0x20)),signed_word(body.word(0x22)));
+        const auto& n=surface.normal;
+        if(n[1]>-29500 && n[1]<0){
+            constexpr double gravity_difference=150.;
+            for(unsigned axis:{0u,2u})
+                forces[axis]=add(forces[axis],wrap(int(std::lround(gravity_difference*n[1]*n[axis]/(32512.*32512.)))));
+            forces[1]=sub(forces[1],wrap(int(std::lround(gravity_difference*(1.-n[1]*double(n[1])/(32512.*32512.))))));
+        }
+    }
     const int descent=signed_word(body.word(0x30));
     if(was_airborne && descent>0) {
         // The dampers absorb part of the approach velocity on touchdown.

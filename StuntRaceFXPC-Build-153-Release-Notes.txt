@@ -1,0 +1,15 @@
+Stunt Race FX PC — Build 153
+
+Adventure Trax
+
+- Drive onto the banks and back to the road across all 23 imported circuits, including the steep joins at Lunar Outpost. All 61 access ramps open in free roam and close during races.
+- Follow your position and lap count on the race HUD. After a circuit finish, celebrate and return to the starting bay. In LAN races, each driver collects their own Trax Bux and XP once and can drive away while the others finish.
+- Race Sound Sprint, Orchard Express and Cinder Run as you level up. These point-to-point races leave you at the finish so you can keep exploring.
+- Spend Trax Bux at mechanics on longer boosts, stronger boosts, tighter steering or more engine power. The boost gauge shows how much you have left.
+- Fall into the water and a rescue helicopter will winch your car back to the road.
+- Navigate the pause menu with the D-pad or arrow keys. You can mute the music or skip to the next track.
+- See rain and tornadoes in SNES and N64 modes. Remastered adds storm particles and sharper menus and HUD elements, and the scenery fades between biomes.
+
+After updating, choose Rebuild game with Custom content enabled. Update and rebuild on every PC in a LAN party.
+
+Your career carries forward. On the first autosave, Build 153 keeps a backup of your old save beside it. If you go back to Build 152, restore that backup to use your pre-update career.

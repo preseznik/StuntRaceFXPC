@@ -1,4 +1,4 @@
-#include "srf/adventure.hpp"
+#include "adventure_bank_drives.hpp"
 #include "srf/driving_input.hpp"
 #include <cmath>
 #include <algorithm>
@@ -59,7 +59,7 @@ unsigned tour(const Island& island,Drive& drive,const std::vector<Point>& route,
         const auto incoming=goal-previous,outgoing=n+1<route.size()?route[n+1]-goal:incoming;
         const bool corner=incoming.x*outgoing.x+incoming.z*outgoing.z < .88*distance(previous,goal)*std::hypot(outgoing.x,outgoing.z);
         unsigned leg=0;
-        while(distance(drive.position(),goal)>1000.) {
+        while(distance(drive.position(),goal)>(session && session->sprint && n+1==route.size()?220.:1000.)) {
             // If the turn already put us at the next waypoint, don't double back.
             if(corner && n+1<route.size() && distance(drive.position(),route[n+1])<1000.)break;
             const auto v=goal-drive.position();
@@ -264,10 +264,42 @@ void fleet(const srf::Rom& rom,const Island& island) {
         old<<"END\n";
     }
     const auto old=Profile::load(path);
-    check(!old.fleet && !old.tank && old.credits==980 && old.selected==1 && old.boost,"version 3 migration");
+    check(!old.fleet && !old.tank && old.credits==980 && old.selected==1 && old.bonus(boost_power)==25,"version 3 migration");
     std::filesystem::remove(path);
 }
 void career(const Island& island) {
+    const auto fixture=std::filesystem::temp_directory_path()/("upgrade-"+std::to_string(GetCurrentProcessId())+".sav");
+    {
+        std::ofstream legacy(fixture);
+        legacy<<"ADVENTURE6\n1430 7 2 1 227 3900\n310 602 903 1440 ";
+        for(unsigned i=0;i<23;++i)legacy<<838+i<<' ';
+        legacy<<"\n80 1\n3 1\n2048\nEND\n";
+    }
+    // The file stores circuit times by position. Catch a reordered catalog
+    // even when the number of circuits stays the same and the save parses.
+    constexpr std::string_view courses[]{"easy-ride","aqua-tunnel","sunset-valley","night-owl",
+        "kings-forest","sea-breeze","white-land","night-cruise","lake-side","big-ravine",
+        "sky-ramp","harbor-city","ember-mesa","kasumi-loop","lunar-outpost"};
+    constexpr unsigned local[]{16,17,18,19,20,21,22,27};
+    for(unsigned i=0;i<std::size(courses);++i)
+        check(srf::course_definition(srf::CourseId(i)).slug==courses[i],"migrate saved circuit times before changing course order");
+    for(unsigned i=0;i<std::size(local);++i)
+        check(local_scene_index(unsigned(std::size(courses))+i)==local[i],"saved local circuit record changed owner");
+    const auto converted=Profile::load(fixture);
+    check(converted.best[island_run]==1440 && !converted.best[sound_sprint] &&
+          converted.circuit_best[0]==838 && converted.circuit_best[22]==860 &&
+          converted.credits==1430 && converted.xp==3900 && converted.home==1 && converted.found==2048 &&
+          converted.discovered==1795 && converted.garages==3 && converted.fleet==80 &&
+          converted.owns(boost_kit) && converted.selected==2 && converted.tank==1,"version 6 record migration");
+    converted.save(fixture);
+    auto v6=fixture;v6+=".v6.bak";
+    check(Profile::load(v6)==converted && Profile::load(fixture)==converted,"version 6 backup or reload");
+    std::ofstream(fixture)<<"ADVENTURE8\n";
+    bool protected_save=false;
+    try{converted.save(fixture);}catch(const std::runtime_error&){protected_save=true;}
+    std::string header;std::ifstream(fixture)>>header;
+    check(protected_save && header=="ADVENTURE8","newer save overwritten");
+    std::filesystem::remove(fixture);std::filesystem::remove(v6);
     Session s{island,{},std::nullopt,0,0,{}};
     check(!s.start(star_run) && !s.start(downhill) && !s.start(island_run),"skill events open on a fresh save");
     Session exploring{island,{},std::nullopt,0,0,{}};
@@ -312,10 +344,13 @@ void career(const Island& island) {
         s.profile.save(path);check(Profile::load(path)==s.profile,"profile reload");
         std::ofstream(path)<<"ADVENTURE1\n945 3 1 1 1 65\n215 340 0 0 END\n";
         const auto old=Profile::load(path);
-        check(old.credits==945 && old.owned==3 && old.selected==1 && old.boost && old.discovered==65 &&
+        check(old.credits==945 && old.owned==3 && old.selected==1 && old.bonus(boost_power)==25 && old.discovered==(1|(1<<booth)) &&
             old.best[1]==340 && old.xp==400 && old.level()==2,"legacy profile migration");
+        auto v1=path;v1+=".v1.bak";
         auto newer=old;
         newer.finish_circuit(4,1100,2);newer.save(path);
+        check(Profile::load(v1)==old,"first version career backup");
+        std::filesystem::remove(v1);
         check(Profile::load(path)==newer && newer.xp==650 && newer.level()==3,"race result did not survive reload");
         {
             std::ofstream v2(path);
@@ -329,6 +364,124 @@ void career(const Island& island) {
     }
     std::filesystem::remove(path);
 }
+// Drive from the painted lane, down to supported regolith and back up the
+// same bank. The far bend also crosses the native stream's coordinate limit.
+void lunar_bank_returns(const Island& island,Drive& car){
+    struct Edge {Point p,outward;double runup;};
+    const std::array<Edge,4> edges{{
+        {{-9594.67,9567.33},{-.998724,.0505083},2725.},
+        {{-1848.34,9175.58},{.998724,-.0505083},2725.},
+        {{11377.7,32482.4},{-.224804,.974404},2725.},
+        {{13136.8,24857.3},{.224804,-.974404},2750.}
+    }};
+    const auto& course=island.circuits[unsigned(srf::CourseId::lunar_outpost)];
+    constexpr double turn=6.283185307179586;
+    for(const auto& [p,n,runup]:edges)for(const auto* mode:std::array<const Circuit*,2>{nullptr,&course}){
+        const auto edge=course.origin+p,start=edge-n*runup;
+        const auto road=course.pavement(start,course.datum,true);
+        check(road && !road->dirt,"Lunar return fixture missed the asphalt");
+        car.spawn(start,std::uint16_t(std::lround(-std::atan2(n.x,n.z)*65536./turn)),road->y);
+        bool on_bank=false,returned=false;
+        for(unsigned tick=0;tick<750 && !returned;++tick){
+            const auto aim=(on_bank?start:edge+n*1100.)-car.position();
+            const auto& body=car.vehicle().body;
+            const double yaw=body.word(0x24)*turn/65536.;
+            const double error=std::remainder(std::atan2(aim.x,aim.z)+yaw+(on_bank?turn*.5:0.),turn);
+            const int speed=std::int16_t(body.word(0x4a));
+            car.step(on_bank?(speed< -75?0:0x40):(speed>75?0:0x10),
+                     std::int16_t(std::clamp(error*(on_bank?-85000.:85000.),-32767.,32767.)),mode);
+            const auto delta=car.position()-edge;
+            const double across=delta.x*n.x+delta.z*n.z;
+            const int height=std::int16_t(body.word(0x20));
+            const auto ground=island.surface(car.position(),height,1.,false,mode);
+            check(!car.recovered && !car.rescue() && height<ground.y+1,"lost support on a Lunar bank");
+            check(std::abs(delta.x*n.z-delta.z*n.x)<1800. && across<1800.,"left the Lunar join");
+            if(!on_bank && across>=150. && ground.dirt && ground.y-height<155.)on_bank=true;
+            if(on_bank && across< -2500. && !ground.dirt && ground.y-height<155.)returned=true;
+        }
+        check(returned,"stock Coupe failed to climb back onto the Lunar road");
+    }
+}
+void drive_banks(const srf::Rom& rom,const Island& island){
+    Profile profile;
+    Drive car(rom,island,profile);
+    // Cross both fixed abutments and the moving planks in one uninterrupted drive.
+    const auto& ravine=island.circuits[unsigned(srf::CourseId::big_ravine)];
+    for(const Circuit* mode:std::array<const Circuit*,2>{nullptr,&ravine}){
+        const int deck=int(ravine.datum)-4224;
+        car.spawn(ravine.origin+Point{1900,21952},16384,deck);
+        for(unsigned t=0;t<450 && car.position().x-ravine.origin.x>-14900.;++t){
+            car.step(std::int16_t(car.vehicle().body.word(0x4a))<125?0x10:0,{},mode);
+            check(!car.rescue() && !car.recovered,"recovered while crossing Big Ravine bridge");
+            check(std::int16_t(car.vehicle().body.word(0x20))<deck+600,"fell under Big Ravine bridge");
+        }
+        check(car.position().x-ravine.origin.x<=-14900.,"stalled on Big Ravine bridge");
+    }
+    // These exposed rims fell over a thousand units onto the island floor.
+    struct Rim {srf::CourseId id;Point edge,normal;int y;};
+    for(auto rim:std::array<Rim,3>{{
+            {srf::CourseId::sunset_valley,{-28928,1727},{-1,0},-2099},
+            {srf::CourseId::night_cruise,{23872,-4863},{-1,0},-4045},
+            {srf::CourseId::big_ravine,{-28928,-2113},{-1,0},-1913}}}){
+        const auto& c=island.circuits[unsigned(rim.id)];
+        const int road_y=int(c.datum)+rim.y;
+        for(int offset:{40,85,180})for(const Circuit* mode:std::array<const Circuit*,2>{nullptr,&c}){
+            auto s=island.surface(c.origin+rim.edge+rim.normal*offset,road_y-65,1,false,mode);
+            check(s.dirt && std::abs(s.y-road_y)<110,"exposed road rim lost its drivable shoulder");
+        }
+    }
+    for(const auto& venue:island.circuits){
+        const auto [x,z,height,yaw]=adventure_test::bank_drives.at(venue.index);
+        const auto start=venue.origin+Point{double(x),double(z)};
+        const auto y=int(venue.datum)+height;
+        const auto fail=[&](const char* reason){throw std::runtime_error("Venue "+std::to_string(venue.index)+" "+reason);};
+        const auto surface=island.surface(start,y-72,1,false);
+        if(!surface.dirt || std::abs(surface.y-y)>3)fail("lost its surveyed roadside elevation");
+        for(bool event:{false,true}){
+            car.spawn(start,yaw,y);
+            for(unsigned tick=0;tick<27;++tick){
+                car.step(0x10,{},event?&venue:nullptr);
+                const auto body_y=std::int16_t(car.vehicle().body.word(0x20));
+                const auto h=island.surface(car.position(),body_y,1,false);
+                if(car.recovered || car.rescue() || body_y>=h.y)fail("passed through its bank");
+                // Toxic Desert has a narrow rock ledge. Driving off it leaves
+                // the car airborne before it lands on the lower course.
+                if((venue.index!=16 || tick>8) && h.y-body_y>260)fail("lost wheel support");
+            }
+            if(distance(start,car.position())<100)fail("could not drive across its roadside");
+        }
+    }
+    // Enter the two raised ridge meshes from the island itself. Their open
+    // bottom edges used to hang 3,088 and 1,936 units above the ground.
+    const auto climb=[&](unsigned index,Point foot,Point outward,int base){
+        const auto& c=island.circuits[index];
+        foot=foot+c.origin;
+        const double y=c.datum+base;
+        const auto a=island.surface(foot+outward*80.,y-72,1,false);
+        const auto b=island.surface(foot-outward*80.,y-72,1,false);
+        check(std::abs(a.y-b.y)<120 && std::abs(a.y-y)<100,"step at the foot of an imported hill");
+        const auto start=foot+outward*650.;
+        const auto yaw=std::uint16_t(std::lround(std::atan2(outward.x,-outward.z)*65536/6.28318530718));
+        for(bool event:{false,true}){
+            car.spawn(start,yaw);
+            bool crossed=false;
+            for(unsigned tick=0;tick<90 && !crossed;++tick){
+                car.step(0x10,{},event?&c:nullptr);
+                const auto p=car.position()-foot;
+                const auto body_y=std::int16_t(car.vehicle().body.word(0x20));
+                const auto ground=island.surface(car.position(),body_y,1,false);
+                check(!car.recovered && !car.rescue() && body_y<ground.y && ground.y-body_y<200,"lost contact entering the native hill");
+                crossed=p.x*outward.x+p.z*outward.z < -300. && ground.dirt && ground.y<y-85.;
+            }
+            check(crossed,"could not drive from the island onto the native hill");
+        }
+    };
+    lunar_bank_returns(island,car);
+    climb(unsigned(srf::CourseId::sunset_valley),{26224,25504},{.152057,.988372},-3072);
+    climb(unsigned(srf::CourseId::big_ravine),{20048,28832},{0,1},-1920);
+    std::cout<<"Drove 23 imported venues in free roam and events, including the Toxic Desert landing\n";
+}
+
 void circuits(const srf::Rom& rom,const Island& island){
     Profile progression;
     constexpr unsigned required[]{0,250,650,1150,1800,2450,3150,3900};
@@ -364,6 +517,12 @@ void circuits(const srf::Rom& rom,const Island& island){
             check(road.lift_a==-nodes[j].position.y && road.lift_b==-nodes[(j+1)%nodes.size()].position.y,"native course elevation changed");
         }
         check(!c.deck_faces.empty(),"missing native road collision");
+        if(i==20){
+            const auto northern_road=c.origin+Point{-22208,19000};
+            driver.spawn(northern_road,0,int(c.datum));
+            driver.step(0x10);
+            check(driver.native_course()==&c,"free roam unloaded the northern bonus road");
+        }
         for(const auto& face:c.deck_faces){
             const auto& v=face.vertices;
             const auto p=c.origin+Point{(v[0].x+v[1].x+v[2].x)/3.,(v[0].z+v[1].z+v[2].z)/3.};
@@ -372,6 +531,14 @@ void circuits(const srf::Rom& rom,const Island& island){
             const double y=c.datum+(v[0].y+v[1].y+v[2].y)/3.;
             const auto hit=c.pavement(p,y,face.bank);
             check(hit && std::abs(y-hit->y)<=1,"native pavement lost its height");
+        }
+        if(i==unsigned(srf::CourseId::lunar_outpost)){
+            const auto v=nodes[(srf::lunar_tunnel_entry+srf::lunar_tunnel_exit)/2].position;
+            const auto p=c.origin+Point{double(v.x),double(v.z)};
+            const auto tunnel=island.surface(p,c.datum+v.y-72,1,false);
+            const auto ridge=island.surface(p,c.datum-1000,1,false);
+            check(!tunnel.dirt && std::abs(tunnel.y-(c.datum+v.y))<60,"missing road inside Lunar Outpost tunnel");
+            check(ridge.dirt && ridge.y<tunnel.y-1600,"ridge over lunar tunnel has no independent wheel contact");
         }
         const auto scene=circuit_scene(rom,i);
         for(unsigned slot=0;slot<c.grid.size();++slot)if(scene.grid[slot]){
@@ -397,12 +564,13 @@ void circuits(const srf::Rom& rom,const Island& island){
         Profile licensed;licensed.xp=3900;
         Drive probe(rom,island,licensed);
         Session timed{island,licensed,{},0,0,{}};
-        probe.spawn(c.parking(),0);
+        probe.spawn(c.parking()+Point{150,-120},0);
+        const auto start_spot=probe.position();
         check(timed.enter_circuit(i,probe),"licensed driver could not enter");
         for(unsigned t=0;t<3*hz;++t)timed.advance_race(probe,probe.position());
         const auto rival=timed.race->opponent(island,0).p;
         // Sweep every gate on the authored line, including self-crossings and the lap seam.
-        for(unsigned gate=0;gate<2*c.count && timed.race;++gate){
+        for(unsigned gate=timed.race->passed;gate<2*c.count && timed.race;++gate){
             const auto& road=island.roads[c.first+gate%c.count];
             const double end=road.chainage+distance(road.a,road.b);
             // The final Easy Ride straight narrows to half width. A wide line
@@ -422,6 +590,8 @@ void circuits(const srf::Rom& rom,const Island& island){
             check(!timed.advance_race(probe,probe.position()),"duplicate finish");
         }
         check(!timed.race && timed.profile==paid,"finish did not release driver or paid twice");
+        check(island.parking_at(probe.position())==i && distance(probe.position(),start_spot)<1.,
+              "did not return to the parked start position");
     }
     const auto& c=island.circuits[0];
     driver.spawn(c.parking(),0);
@@ -483,8 +653,41 @@ void circuits(const srf::Rom& rom,const Island& island){
             const auto q=driver.position()-mid;
             crossed|=(q.x*forward.x+q.z*forward.z)*direction>50;
         }
-        check(crossed==(!racing && !lateral),"public opening or solid rail mismatch");
+        if(crossed!=(!racing && !lateral))throw std::runtime_error(std::string("Easy Ride opening mismatch in ")+
+            (racing?"event":"free roam")+", lateral "+std::to_string(int(lateral))+", direction "+std::to_string(int(direction)));
     }
+    // These two grassy hills are scenery objects, outside the road's collision stream.
+    check(!c.hill_feet.empty(),"missing Easy Ride hill edges");
+    unsigned slopes=0;
+    for(const auto& face:c.deck_faces){
+        const auto& v=face.vertices;
+        // The two original AD60 models each have these two summits.
+        const auto high=std::ranges::min(v,{},&srf::Vertex::y);
+        if(!face.bank || (high.y!=-2560 && high.y!=-2080))continue;
+        const auto point=c.origin+Point{(v[0].x+v[1].x+v[2].x)/3.,(v[0].z+v[1].z+v[2].z)/3.};
+        const auto y=c.datum+(v[0].y+v[1].y+v[2].y)/3.;
+        auto hit=island.surface(point,y-72,1,true);
+        if(!hit.dirt || std::abs(hit.y-y)>1)continue;
+        driver.spawn(point,0);
+        for(int t=0;t<12;++t)driver.step(0);
+        const auto height=std::int16_t(driver.vehicle().body.word(0x20));
+        check(height<island.surface(driver.position(),height,1,true).y,"car fell through an imported hill");
+        ++slopes;
+    }
+    check(slopes>=6,"missing drivable imported hill faces");
+    // Drive from the slope facing the fuel station to the lower summit.
+    const auto foot=c.origin+Point{9632,-20021};
+    const auto climb=Point{10432,-18048}-(foot-c.origin);
+    driver.spawn(foot,std::uint16_t(std::lround(-std::atan2(climb.x,climb.z)*65536/6.28318530718)));
+    const auto start_y=std::int16_t(driver.vehicle().body.word(0x20));
+    for(int i=0;i<50;++i){
+        driver.step(0x10);
+        const auto y=std::int16_t(driver.vehicle().body.word(0x20));
+        const auto ground=island.surface(driver.position(),y,1,true);
+        check(!driver.recovered && y<ground.y && ground.y-y<160,"lost contact climbing Easy Ride");
+    }
+    check(std::int16_t(driver.vehicle().body.word(0x20))<start_y-280 && distance(driver.position(),foot)>1200,
+          "could not drive up the fuel station hill");
     for(auto x:{-14300.,-10930.}){
         const auto point=c.origin+Point{x,-13568};
         const auto a=island.surface(point-Point{100,0},c.datum-2100,1,true);
@@ -553,7 +756,7 @@ int wmain() try {
     const auto path=_wgetenv(L"SRF_ROM");
     if(!path)return 77;
     const auto rom=srf::Rom::load(path);
-    Island island(rom);career(island);properties(rom,island);reversing(rom,island);fleet(rom,island);circuits(rom,island);shoulders(rom,island);
+    Island island(rom);career(island);properties(rom,island);reversing(rom,island);fleet(rom,island);drive_banks(rom,island);circuits(rom,island);shoulders(rom,island);
     {
         const auto& easy=island.circuits[0];
         const auto pump=easy.origin+Point{-23808,10432};
@@ -712,12 +915,43 @@ int wmain() try {
         }
         check(a.race->place<b.race->place,"stationary host and guest shared a position");
         b.reset(follow);check(distance(follow.position(),island.circuits[0].grid[guest.seat()].p)<2,"reset to host");
-        a.race->ticks=10;b.race.reset();b.finished_circuit=site_count;
-        exchange([&]{return host.drivers[guest.seat()].finished==site_count;});
+        const auto& circuit=island.circuits[0];
+        const auto finish=[&](Session& session,Drive& car){
+            while(session.countdown())session.advance_race(car,car.position());
+            unsigned awards=0;
+            for(unsigned gate=session.race->passed;gate<2*circuit.count;++gate){
+                const auto& leg=island.roads[circuit.first+gate%circuit.count];
+                const auto end=leg.chainage+distance(leg.a,leg.b);
+                const auto from=island.on_circuit(0,end-10),to=island.on_circuit(0,end+10);
+                car.spawn(to.p,to.yaw,int(std::round(to.y)));
+                awards+=session.advance_race(car,from.p);
+            }
+            check(session.race->finished && awards==1,"LAN circuit payout");
+            const auto paid=session.profile;
+            for(unsigned tick=0;tick<CircuitRace::celebration;++tick)
+                check(!session.advance_race(car,car.position()),"duplicate LAN circuit payout");
+            check(!session.race && session.profile==paid && island.parking_at(car.position())==0,"LAN bay return");
+        };
+        finish(b,follow);
+        exchange([&]{return host.drivers[guest.seat()].finished==site_count && !host.drivers[guest.seat()].event;});
         a.peers(host);
-        check(a.race->rival_progress[guest.seat()-1]>2*island.circuits[0].length,"lost guest finish");
-        a.cancel();host.start(0);exchange([&]{return starts==2;});
+        check(a.race->rival_progress[guest.seat()-1]>2*circuit.length,"lost guest finish");
+        check(distance(a.race->opponent(island,guest.seat()-1).p,follow.position())<2,"racing host lost returning guest");
+        finish(a,lead);
+        check(distance(lead.position(),follow.position())>200,"LAN finishers returned on top of each other");
+        exchange([&]{return guest.drivers[0].finished==site_count && !guest.drivers[0].event;});
+        host.start(0);exchange([&]{return starts==2;});
         check(!command,"cancel missing");
+        exchange([&]{return host.drivers[guest.seat()].event==0;});
+        check(host.start(sound_start),"host failed to book sprint");
+        exchange([&]{return starts==3;});
+        check(command==sound_start && a.start(sound_sprint) && b.start(sound_sprint,guest.seat()),"sprint start command");
+        a.reset(lead);b.reset(follow);
+        exchange([&]{return host.drivers[guest.seat()].event==sound_start && guest.drivers[0].event==sound_start;});
+        a.peers(host);b.peers(guest);
+        check(distance(lead.position(),follow.position())>300 &&
+              distance(a.sprint_opponent(guest.seat()-1).p,follow.position())<2,"LAN sprint lost guest grid spot");
+        a.cancel();b.cancel();
         guest.leave();second.leave();exchange([&]{return host.size()==1;});
         std::cout<<"LAN loopback: three drivers, near and distant traffic, storm and tornado, bridge, unlocks, grid, finish and leave passed\n";
     }
@@ -919,9 +1153,16 @@ int wmain() try {
     }
     jump.spawn({3200,6300},0);
     bool splashed=false;
-    for(unsigned t=0;t<3*hz && !splashed;++t){jump.step(0x10);splashed=jump.recovered;}
-    check(splashed,"failed jump did not recover");
-    check(distance(jump.position(),{3200,6300})<100,"water recovery lost safe bank");
+    for(unsigned t=0;t<3*hz && !splashed;++t){jump.step(0x10);splashed=jump.rescue().has_value();}
+    check(splashed && !jump.recovered,"failed jump skipped helicopter");
+    const auto lift=*jump.rescue();
+    check(lift.pose().cable==0 && lift.pose(28).cable>600 && lift.pose(50).car_y<lift.water-400,"winch did not lift");
+    for(unsigned t=0;t<Rescue::duration;++t){
+        check(jump.rescue() && !jump.recovered,"helicopter stopped early");
+        jump.step(0x410);
+    }
+    check(jump.recovered && !jump.rescue() && !island.water(jump.position()) &&
+          distance(jump.position(),lift.landing.p)<2 && island.road_clearance(jump.position())<1,"bad helicopter landing");
     bool overpass=false;
     for(const auto& s:island.roads)if(s.road==highway){
         const auto m=(s.a+s.b)*.5;
@@ -932,6 +1173,58 @@ int wmain() try {
         overpass=true;
     }
     check(overpass,"overpass missing");
+    {
+        Profile tuned;
+        check(!tuned.upgrade(engine) && !tuned.tiers[engine],"free engine upgrade");
+        tuned.credits=20000;
+        for(auto line:{boost_power,boost_duration,tires,engine}){
+            for(int cost:upgrades[line].cost){
+                const auto wallet=tuned.credits;
+                check(tuned.upgrade(line) && tuned.credits==wallet-cost,"upgrade cost");
+            }
+            const auto maxed=tuned;
+            check(!tuned.upgrade(line) && tuned==maxed,"charged for a fourth tier");
+        }
+        const auto save=std::filesystem::temp_directory_path()/("works-"+std::to_string(GetCurrentProcessId())+".sav");
+        tuned.save(save);check(Profile::load(save)==tuned,"lost workshop tiers");std::filesystem::remove(save);
+        const auto sample=[&](Profile p,int input){
+            Drive d(rom,island,p);
+            d.spawn({0,-4900},0);
+            for(int i=0;i<21;++i)d.step(input);
+            const auto& body=d.vehicle().body;
+            return std::array{int(d.boost_left()),int(body.word(0x4a)),std::abs(int(std::int16_t(body.word(0x3a))))};
+        };
+        Profile stock;
+        for(auto line:{boost_duration,boost_power,engine,tires}){
+            auto test=stock;test.tiers[line]=3;
+            const int input=line==tires?0x11:line==engine?0x10:0x410;
+            const auto a=sample(stock,input),b=sample(test,input);
+            const int k=line==boost_duration?0:line==tires?2:1;
+            std::cout<<"Upgrade "<<line<<" stock "<<a[k]<<" tuned "<<b[k]<<"\n";
+            check(b[k]>a[k],"upgrade did not change the live vehicle");
+        }
+    }
+    for(auto e:{sound_sprint,orchard_sprint,cinder_sprint}){
+        Session run{island,{},std::nullopt,0,0,{}};
+        Drive d(rom,island,run.profile);
+        check(run.profile.unlocked(e)==(e==sound_sprint),"incorrect sprint lock");
+        run.profile.xp=650;
+        check(run.start(e),"sprint locked");
+        run.reset(d);
+        const auto& road=island.sprints[e-sound_sprint];
+        check(road.length()>100000 && island.gates[e].size()==8,"short sprint or lost gates");
+        const auto rival=run.sprint_opponent(0).p;
+        for(unsigned slot=0;slot<3;++slot)check(distance(d.position(),run.sprint_opponent(slot).p)>300,"sprint grid overlap");
+        for(unsigned i=0;i<3*hz;++i)run.tick(d.position());
+        tour(island,d,road.path,&run);
+        check(run.sprint && run.sprint->finished && run.profile.best[e] && run.profile.credits==300,"sprint did not finish");
+        check(distance(run.sprint_opponent(0).p,rival)>10000 && run.sprint->place<=4,"sprint opponents stalled");
+        const auto paid=run.profile;
+        for(unsigned i=0;i<CircuitRace::celebration;++i)run.tick(d.position());
+        check(!run.active && !run.sprint && run.profile==paid && distance(d.position(),road.path.back())<1000,
+              "sprint finish changed the payout or moved the driver");
+        std::cout<<event_names[e]<<" driven to finish, "<<run.profile.best[e]/double(hz)<<" s\n";
+    }
     // Every event consumes the same wheel contacts, controls and career transitions as live play.
     Session races{island,{},std::nullopt,0,0,{}};
     Drive driver(rom,island,races.profile);

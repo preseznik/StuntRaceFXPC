@@ -110,6 +110,10 @@ void quad(WorldModel& mesh,Vertex a,Vertex b,Vertex c,Vertex d,std::uint8_t colo
     vertices.insert(vertices.end(),{a,b,c,d});
     mesh.primitives.push_back({{n,n+1,n+2,n+3},face_attributes(a,b,c,color)});
 }
+void terrain_quad(WorldModel& mesh,Vertex a,Vertex b,Vertex c,Vertex d,std::uint8_t color) {
+    quad(mesh,a,b,c,d,color);
+    mesh.primitives.back().terrain=true;
+}
 using Ring=std::array<Vertex,4>;
 Ring ring(int x,int y,int z,int w,int l) {
     return {{{x-w,y,z-l},{x+w,y,z-l},{x+w,y,z+l},{x-w,y,z+l}}};
@@ -144,7 +148,7 @@ void fill_plain(WorldModel& land,const Scene& scene,Section (*section)(const Sce
         std::ranges::sort(cuts,{},[](auto edge){return edge[0]+edge[1];});
         for(unsigned j=1;j<cuts.size();j+=2) {
             auto left=cuts[j-1],right=cuts[j];
-            quad(land,{left[0],surface,lo},{right[0],surface,lo},
+            terrain_quad(land,{left[0],surface,lo},{right[0],surface,lo},
                       {right[1],surface,hi},{left[1],surface,hi},material);
         }
     }
@@ -284,7 +288,7 @@ void eastern_landmarks(WorldModel& land,const Scene& scene) {
             quad(land,rock(i,band[0],face),rock(i+1,band[0],face),
                       rock(i+1,band[1],face),rock(i,band[1],face),std::uint8_t(band[2]));
         quad(land,rock(i,0,-1),rock(i,0,1),rock(i+1,0,1),rock(i+1,0,-1),7);
-        quad(land,rock(i,10,-1),rock(i+1,10,-1),rock(i+1,10,1),rock(i,10,1),8);
+        terrain_quad(land,rock(i,10,-1),rock(i+1,10,-1),rock(i+1,10,1),rock(i,10,1),8);
     }
     // The outside rail and the three right arrows mark the tightening descent.
     for(unsigned i=21;i<=26;++i) {
@@ -638,6 +642,7 @@ void add_custom_models(World& world,CourseId course) {
             if(k==4 && i%2)color=0x2a;
             if((k==2 || k==6) && i%2)color=3;
             quad(road,a[k],a[k+1],b[k+1],b[k],color);
+            road.primitives.back().terrain=(k<2 || k>6);
         }
         if(i%3==0)for(int s:{-1,1}) {
             const auto p=side(scene,i,s*(width+190));
@@ -664,10 +669,10 @@ void add_custom_models(World& world,CourseId course) {
         auto seam=shelf(size*73/100,peak*6/10-150,105),top=shelf(size/2,peak,360);
         for(unsigned k=0;k<foot.size();++k) {
             const auto j=(k+1)%foot.size();
-            quad(land,foot[k],foot[j],ledge[j],ledge[k],7);
-            quad(land,ledge[k],ledge[j],seam[j],seam[k],8);
-            quad(land,seam[k],seam[j],top[j],top[k],6);
-            if(k>0 && k+1<foot.size())quad(land,top[0],top[k],top[j],top[j],8);
+            terrain_quad(land,foot[k],foot[j],ledge[j],ledge[k],7);
+            terrain_quad(land,ledge[k],ledge[j],seam[j],seam[k],8);
+            terrain_quad(land,seam[k],seam[j],top[j],top[k],6);
+            if(k>0 && k+1<foot.size())terrain_quad(land,top[0],top[k],top[j],top[j],8);
         }
     }
     fill_plain(land,scene,cross_section,8);

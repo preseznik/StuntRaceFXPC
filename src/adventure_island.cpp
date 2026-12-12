@@ -93,7 +93,8 @@ Island::Island(const Rom& rom) {
     // Keep the ferry sprint local to the moving bridge. The other skill routes
     // use actual junctions along the logging descent and coastal highway.
     sites={from_atlas({160,805}),Point{0,-4900},from_atlas({203,496}),from_atlas({385,348}),
-           from_atlas({577,849}),Point{0,15500},Point{0,10100},from_atlas({166,802.5}),
+           from_atlas({577,849}),from_atlas({332,797}),from_atlas({887,716}),from_atlas({1062,265}),
+           Point{0,15500},Point{0,10100},from_atlas({166,802.5}),
            from_atlas({626,839}),from_atlas({678,383}),from_atlas({574,192}),
            from_atlas({1284,221}),from_atlas({1030,561})};
     gates[ferry_dash]={sites[terminal]};
@@ -130,6 +131,30 @@ Island::Island(const Rom& rom) {
     road_grades_.reserve(roads.size());
     for(const auto& road:roads)
         road_grades_.push_back({natural_height(road.a),natural_height(road.b)});
+    // Grade the presentation mesh after the island roads and their approaches exist.
+    for(auto& c:circuits)for(auto& v:c.landscape.samples)
+        v.y=float(approach_ground(c.origin+Point{v.x,v.z},c.datum+v.y));
+    // Sample the same drivable centerline for guidance, gates and opponents.
+    constexpr Point ends[]{{445,820},{1016,747},{1175,235}};
+    for(unsigned i=0;i<sprints.size();++i){
+        auto& run=sprints[i];
+        run.path=route(sites[sound_start+i],from_atlas(ends[i]));
+        if(run.path.size()<2)throw std::runtime_error("Disconnected sprint course");
+        run.distances.push_back(0);
+        for(unsigned j=1;j<run.path.size();++j)
+            run.distances.push_back(run.length()+distance(run.path[j-1],run.path[j]));
+        for(int j=1;j<=8;++j)gates[sound_sprint+i].push_back(run.at(run.length()*j/8));
+    }
+}
+Point SprintRoute::at(double along) const {
+    auto i=std::clamp<std::size_t>(std::upper_bound(distances.begin(),distances.end(),along)-distances.begin(),1,path.size()-1);
+    return path[i-1]+(path[i]-path[i-1])*((along-distances[i-1])/(distances[i]-distances[i-1]));
+}
+TrackPose Island::on_sprint(Event e,double along,double lateral) const {
+    const auto& run=sprints.at(e-sound_sprint);
+    const auto dir=unit(run.at(along+220)-run.at(along-220));
+    const auto p=run.at(along)+Point{dir.z,-dir.x}*lateral;
+    return {p,double(surface(p,ground(p)-70,1,true).y),std::uint16_t(int(-std::atan2(dir.x,dir.z)*65536./6.28318530718))};
 }
 // A crossing is a turn only when the two carriageways share an endpoint.
 // Keeping the network in the island also keeps the map and wheel geometry in sync.
@@ -279,6 +304,22 @@ std::vector<Point> Island::route(Point from,Point to,std::optional<double> from_
     append(end.p);append(to);
     return path;
 }
+std::array<CourseWall,3> Island::exit_barriers(const Ramp& r) const {
+    const auto f=r.outward(),side=Point{-f.z,f.x}*r.barrier_half_width();
+    const auto foot=[&](Point p){
+        return Vertex{int(std::lround(p.x)),int(std::lround(deck(p,access_road,1.))),int(std::lround(p.z))};
+    };
+    const auto wall=[&](Point a,Point b,int height){
+        const auto start=foot(a),end=foot(b);
+        return CourseWall{start,end,start.y-height,end.y-height};
+    };
+    // Flare the ends toward approaching cars so contact with the board cannot
+    // slide a car off its end and steer it onto the public road.
+    const auto mouth=r.barrier()-f*720.;
+    return {wall(r.barrier()-side,r.barrier()+side,175),
+            wall(mouth-side*1.25,r.barrier()-side,175),
+            wall(mouth+side*1.25,r.barrier()+side,175)};
+}
 Point Circuit::parking() const {
     const auto& ramp=ramps.front();
     return ramp.track_end+ramp.outward()*(ramp.edge+1800.);
@@ -308,12 +349,16 @@ void Island::add_venues(const Rom& rom){
         // The waypoint is an AI target. A timing gate spans the road on both sides.
         for(unsigned j=0;j<c.count;++j){
             auto& leg=roads[c.first+j];
+            const double gate_y=c.datum-leg.lift_b;
+            const auto pavement=c.pavement(leg.b,gate_y);
+            leg.gate_off_pavement=(!pavement || std::abs(pavement->y-gate_y)>1200.) && !c.on_bridge(leg.b,gate_y);
             const auto across=unit(leg.side_b);
             for(double side:{-1.,1.}){
                 double width=0.;
                 for(double d=0.;d<=6500.;d+=128.){
-                    const auto hit=c.pavement(leg.b+across*(side*d),c.datum-leg.lift_b,true);
-                    if(hit && std::abs(hit->y-(c.datum-leg.lift_b))<1200.)width=d;
+                    const auto p=leg.b+across*(side*d);
+                    const auto hit=c.pavement(p,gate_y,true);
+                    if((hit && std::abs(hit->y-gate_y)<1200.) || c.on_bridge(p,gate_y))width=d;
                     else if(d>width+400.)break;
                 }
                 leg.gate_width=std::max(leg.gate_width,width+240.);
@@ -404,7 +449,7 @@ void Island::add_venues(const Rom& rom){
                 if(score<best){best=score;ramp={pub,track,height,edge};}
             }
             c.ramps.push_back(ramp);
-            roads.push_back({ramp.public_end,ramp.track_end,access_road,590});
+            roads.push_back({ramp.public_end,ramp.track_end,access_road,Ramp::half_width});
             finish_ribbon(roads,roads.size()-1,false);
             return ramp.public_end;
         };
@@ -479,7 +524,9 @@ bool Island::ocean(Point p) const {
 namespace {
 double road_rise(Point p,Road road){
     if(road!=highway)return 42.;
-    const double t=std::max(0.,1.-distance(to_atlas(p),{1318,706})/35.);
+    // Land the expressway before the Kasumi access junction. Its crossing at
+    // the centre keeps the full 2,200 units of overhead clearance.
+    const double t=std::max(0.,1.-distance(to_atlas(p),{1318,706})/20.);
     return 42.+2200.*t*t*(3.-2.*t);
 }
 }
@@ -512,11 +559,14 @@ double Island::ground(Point p) const {
     }
     double earth=land_height(p)-fill;
     // Match the native scenery's paved aprons without regrading nearby ramps.
-    if(const auto c=venue_at(p,8500))for(auto center:c->forecourts){
+    const auto* c=venue_at(p,52000.);
+    if(c)for(auto center:c->forecourts){
         const double reach=std::clamp((5600.-distance(center,p))/3300.,0.,1.);
         earth=std::lerp(earth,std::min(earth,c->grid[0].y+20.),reach*reach*(3.-2.*reach));
     }
-    return earth;
+    if(!c || c->landscape.samples.empty())return earth;
+    const auto local=p-c->origin;
+    return c->landscape.surface(local.x,local.z,earth);
 }
 double Island::road_clearance(Point p) const {
     constexpr double reach=15000;
@@ -587,9 +637,7 @@ double Island::natural_height(Point p) const {
             if(auto deck=c->pavement(p,earth))grade=std::max(grade,double(deck->y+24));
             earth=std::lerp(earth,grade,strength);
         }
-        if(c->index==unsigned(CourseId::easy_ride) && c->clearance(p)<8500.)
-            return c->verge_height(p,earth);
-        return earth;
+        return c->verge_height(p,earth);
     }
     return regional;
 }
@@ -695,7 +743,7 @@ double Island::deck(Point p,const Segment& s,double lowered) const {
     const auto v=s.b-s.a,d=p-s.a;
     return base-std::lerp(s.lift_a,s.lift_b,std::clamp((v.x*d.x+v.z*d.z)/squared(v),0.,1.));
 }
-WheelSurface Island::surface(Point p,double y,double lowered,bool offroader) const {
+WheelSurface Island::surface(Point p,double y,double lowered,bool offroader,const Circuit* venue) const {
     const double terrain=ground(p);
     for(const auto& item:pickups)if(item.kind==Find::ring){
         const auto d=item.p-p;
@@ -706,6 +754,7 @@ WheelSurface Island::surface(Point p,double y,double lowered,bool offroader) con
     }
     double height=terrain;
     const Segment* selected=nullptr;
+    bool ramp_bank=false;
     double best=std::numeric_limits<double>::max();
     const auto it=cells_.find({bin(p.x),bin(p.z)});
     if(it!=cells_.end())for(const auto i:it->second) {
@@ -717,7 +766,15 @@ WheelSurface Island::surface(Point p,double y,double lowered,bool offroader) con
         const auto delta=s.b-s.a,offset=p-s.a;
         const double t=std::clamp((offset.x*delta.x+offset.z*delta.z)/squared(delta),0.,1.);
         const auto width=s.half_width(t);
-        if(squared(offset-delta*t)>width*width || (s.road==bridge && gap(p,lowered)))continue;
+        const double lateral=squared(offset-delta*t);
+        if(lateral>width*width){
+            if(s.road==access_road){
+                const double rim=width+road_bank(p,s.road).reach;
+                if(lateral<=rim*rim)ramp_bank=true;
+            }
+            continue;
+        }
+        if(s.road==bridge && gap(p,lowered))continue;
         const double h=deck(p,s,lowered);
         if(h<y-300 && terrain-h>340)continue; // Under an elevated deck.
         if(const auto d=std::abs(y-h);d<best){best=d;height=h;selected=&s;}
@@ -726,8 +783,18 @@ WheelSurface Island::surface(Point p,double y,double lowered,bool offroader) con
         selected=&roads[j.arms.front().road];
         height=deck(p,*selected,lowered);best=std::abs(y-height);break;
     }
-    if(const auto c=venue_at(p,3000)){
-        if(auto hit=c->pavement(p,y,true);hit && (!selected || (!hit->dirt && std::abs(y-hit->y)<=best+24)))return *hit;
+    if(const auto c=venue?venue:venue_at(p,52000.)){
+        if(auto hit=c->pavement(p,y,true)){
+            // At a junction the public road owns its shoulder. On separated
+            // levels use the surface the wheel is actually approaching.
+            const double gap=std::abs(y-hit->y);
+            // A car entering beneath a raised panel stays on the lower ground.
+            // Allow suspension travel on the deck itself, including hard landings.
+            const bool below=!hit->dirt && y>hit->y+60 && terrain-hit->y>140 && std::abs(y-terrain)+24<gap;
+            // The raised gravel shoulder also carries wheels above a lower native deck.
+            const bool above=!selected && ramp_bank && hit->y>terrain+140 && std::abs(y-terrain)+24<gap;
+            if(!below && !above && (!selected || (hit->dirt?gap+120<best:gap<=best+24)))return *hit;
+        }
     }
     for(const auto& arena:arenas){
         if(squared(p-arena.entry)>1650.*1650.)continue;

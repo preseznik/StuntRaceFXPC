@@ -1,5 +1,6 @@
 #include "srf/adventure.hpp"
 #include "srf/driving_input.hpp"
+#include "srf/local_race.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -45,11 +46,13 @@ bool Profile::unlocked(Event e) const {
     case star_run:return best[ferry_dash] || level()>=2;
     case downhill:return best[star_run] || level()>=3;
     case island_run:return best[ferry_dash] && best[star_run] && best[downhill];
+    case sound_sprint:case orchard_sprint:case cinder_sprint:return level()>=1+unsigned(e-sound_sprint);
     default:return false;
     }
 }
 std::string Profile::requirement(Event e) const {
     if(unlocked(e))return {};
+    if(e>=sound_sprint)return "Race opens at level "+std::to_string(1+e-sound_sprint);
     if(e==star_run)return "Finish the ferry or reach Lv 2";
     if(e==downhill)return "Finish Quarry Stars or reach Lv 3";
     for(auto lead:{ferry_dash,star_run,downhill})if(!best[lead])return std::string("Finish ")+event_names[lead];
@@ -87,12 +90,20 @@ const Vendor* vendor_at(Point p) {
 bool Profile::owns(unsigned item) const {
     if(item>=item_count)return false;
     if(item<boost_kit)return owned&(1<<item);
-    if(item==boost_kit)return boost;
+    if(item==boost_kit)return tiers[boost_power]!=0;
     if(item==endurance)return tank==flight_seconds.size()-1;
     return fleet&(1u<<item);
 }
 bool Profile::available(unsigned item) const {
     return item<item_count && level()>=offers[item].level && (item!=endurance || owns(tern));
+}
+bool Profile::upgrade(Upgrade line){
+    if(line>=upgrade_count)return false;
+    auto& tier=tiers[line];
+    const auto& prices=upgrades[line].cost;
+    if(tier>=prices.size() || credits<prices[tier])return false;
+    credits-=prices[tier++];
+    return true;
 }
 bool Profile::purchase(unsigned item) {
     if(!available(item))return false;
@@ -101,10 +112,10 @@ bool Profile::purchase(unsigned item) {
         selected=int(item);
         return true;
     }
+    if(item==boost_kit)return upgrade(boost_power);
     if(credits<offers[item].price)return false;
     credits-=offers[item].price;
     if(item<boost_kit){owned|=1<<item;selected=int(item);}
-    else if(item==boost_kit)boost=true;
     else if(item==endurance)++tank;
     else fleet|=1u<<item;
     return true;
@@ -117,52 +128,89 @@ ProfileLock::ProfileLock(const std::filesystem::path& file) {
     if(handle_==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot open the Adventure Trax save for exclusive play.");
 }
 ProfileLock::~ProfileLock(){CloseHandle(handle_);}
+// V7 stores records and owned items by slot. Geometry and region edits are safe.
+// Changing these slots requires a versioned migration before writing a career.
+static_assert(main_circuit_count==15 && circuit_count==23 && event_count==7 && site_count==16 &&
+              homes.size()==6 && pickups.size()==14 && item_count==9 && upgrade_count==4 &&
+              ferry_dash==0 && star_run==1 && downhill==2 && island_run==3 &&
+              sound_sprint==4 && orchard_sprint==5 && cinder_sprint==6 &&
+              garage==0 && ferry==1 && quarry==2 && ridge==3 && lighthouse==4 && sound_start==5 &&
+              orchard_start==6 && cinder_start==7 && terminal==8 && booth==9 && marina==10 &&
+              harbor_view==11 && lake_view==12 && pass_view==13 && ember_view==14 && falls_view==15 &&
+              coupe==0 && four_wd==1 && f_type==2 && boost_kit==3 && skimmer==4 &&
+              switchback==5 && tern==6 && endurance==7 && solar_tern==8 &&
+              boost_duration==0 && boost_power==1 && tires==2 && engine==3,
+              "Adventure Trax save layout changed. Preserve old slots or migrate existing careers.");
 Profile Profile::load(const std::filesystem::path& file) {
     if(!std::filesystem::exists(file))return {};
     std::ifstream in(file);
     Profile p;
     std::string tag;
-    if(!(in>>tag) || (tag!="ADVENTURE1" && tag!="ADVENTURE2" && tag!="ADVENTURE3" && tag!="ADVENTURE4" && tag!="ADVENTURE5" && tag!="ADVENTURE6"))throw std::runtime_error("Unknown Adventure Trax save.");
+    if(!(in>>tag) || tag.size()!=10 || !tag.starts_with("ADVENTURE") || tag.back()<'1' || tag.back()>'7')
+        throw std::runtime_error("Unsupported Adventure Trax save. Progress was not changed. Use the matching or a newer game build.");
+    const int version=tag.back()-'0';
     const bool legacy=tag=="ADVENTURE1";
     const bool main_circuits_only=tag=="ADVENTURE2";
-    bool old_bridge=false;
-    if(!(in>>p.credits>>p.owned>>p.selected>>p.boost) || (legacy && !(in>>old_bridge)) ||
+    bool old_bridge=false,kit=false;
+    if(!(in>>p.credits>>p.owned>>p.selected>>kit) || (legacy && !(in>>old_bridge)) ||
        !(in>>p.discovered) || (!legacy && !(in>>p.xp)) ||
        p.credits<0 || p.credits>1000000000 || p.owned<1 || p.owned>7 || p.selected<0 || p.selected>2 ||
-       !(p.owned&(1<<p.selected)) || p.discovered<1 || p.discovered>=(1<<site_count) || p.xp>xp_cap)
+       !(p.owned&(1<<p.selected)) || p.discovered<1 || p.discovered>=(1<<(version<7?site_count-3:int(site_count))) || p.xp>xp_cap)
         throw std::runtime_error("Invalid Adventure Trax save.");
     const auto records=[&](auto& times){
         for(auto& record:times)if(!(in>>record) || record>max_ticks)throw std::runtime_error("Invalid Adventure Trax record.");
     };
-    records(p.best);
+    // Three new starts precede the pier in the site list. Preserve older discovery bits.
+    if(version<7)p.discovered=(p.discovered&31)|((p.discovered&~31)<<3);
+    p.tiers[boost_power]=kit;
+    auto event_times=std::span(p.best).first(version<7?4u:unsigned(event_count));
+    records(event_times);
     if(legacy)p.xp=200*unsigned(std::ranges::count_if(p.best,[](unsigned t){return t!=0;}));
     else {
         auto circuit_times=std::span(p.circuit_best).first(main_circuits_only?main_circuit_count:circuit_count);
         records(circuit_times);
     }
-    if(tag=="ADVENTURE4" || tag=="ADVENTURE5" || tag=="ADVENTURE6"){
+    if(version>=4){
         constexpr unsigned valid=(1u<<skimmer)|(1u<<switchback)|(1u<<tern)|(1u<<solar_tern);
         if(!(in>>p.fleet>>p.tank) || (p.fleet&~valid) || p.tank>=flight_seconds.size() || (p.tank && !p.owns(tern)))
             throw std::runtime_error("Invalid Adventure Trax fleet.");
         for(auto item:{skimmer,switchback,tern,solar_tern})
             if(p.owns(item) && !p.available(item))throw std::runtime_error("Locked Adventure Trax vehicle.");
     }
-    if((tag=="ADVENTURE5" || tag=="ADVENTURE6") && (!(in>>p.garages>>p.home) || !(p.garages&1) ||
+    if(version>=5 && (!(in>>p.garages>>p.home) || !(p.garages&1) ||
        p.garages>=(1u<<homes.size()) || !p.has_home(p.home)))
         throw std::runtime_error("Invalid Adventure Trax garage.");
-    if(tag=="ADVENTURE6" && (!(in>>p.found) || p.found>=(1u<<pickups.size())))
+    if(version>=6 && (!(in>>p.found) || p.found>=(1u<<pickups.size())))
         throw std::runtime_error("Invalid Adventure Trax collection.");
+    if(version>=7){
+        for(auto& tier:p.tiers)if(!(in>>tier) || tier>3)throw std::runtime_error("Invalid upgrade tier.");
+        if(kit!=p.owns(boost_kit))throw std::runtime_error("Invalid boost kit.");
+    }
     if(!(in>>tag) || tag!="END" || (in>>tag))throw std::runtime_error("Incomplete Adventure Trax save.");
     return p;
 }
 void Profile::save(const std::filesystem::path& file) const {
     create_parent(file);
+    // Preserve the original bytes once, before the first autosave from a newer game.
+    // Never replace an unreadable or future-version career with a new one.
+    if(std::filesystem::exists(file)){
+        std::ifstream previous(file);
+        std::string tag;
+        previous>>tag;
+        if(tag!="ADVENTURE7"){
+            Profile::load(file);
+            auto backup=file;backup+=std::string(".v")+tag.back()+".bak";
+            std::filesystem::copy_file(file,backup,std::filesystem::copy_options::skip_existing);
+        }
+    }
     auto temp=file;temp+=L".tmp";
     std::ofstream out(temp,std::ios::trunc);
-    out<<"ADVENTURE6\n"<<credits<<' '<<owned<<' '<<selected<<' '<<boost<<' '<<discovered<<' '<<xp<<'\n';
+    out<<"ADVENTURE7\n"<<credits<<' '<<owned<<' '<<selected<<' '<<owns(boost_kit)<<' '<<discovered<<' '<<xp<<'\n';
     for(auto t:best)out<<t<<' ';
     for(auto t:circuit_best)out<<t<<' ';
-    out<<'\n'<<fleet<<' '<<tank<<'\n'<<garages<<' '<<home<<'\n'<<found<<"\nEND\n";out.close();
+    out<<'\n'<<fleet<<' '<<tank<<'\n'<<garages<<' '<<home<<'\n'<<found<<'\n';
+    for(auto tier:tiers)out<<tier<<' ';
+    out<<"\nEND\n";out.close();
     if(!out || !MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
         throw std::runtime_error("Could not save Adventure Trax progress.");
 }
@@ -218,17 +266,27 @@ Drive::Drive(const Rom& rom,const Island& island,Profile& profile)
     spawn(house.exit,!profile.home?garage_heading:house.facing()>0?0:32768);
 }
 void Drive::spawn(Point p,std::uint16_t yaw,std::optional<int> safe_height) {
-    craft_.reset();
+    craft_.reset();rescue_.reset();
     native_=nullptr;bridges_={};candidates_={};
     origin_={std::round(p.x),std::round(p.z)};
     // An intentional spawn on a causeway starts on the deck. Water depth is
     // relevant when falling from it, after the car has entered the simulation.
     const auto height=safe_height?*safe_height:island_.surface(p,island_.land_height(p)-160,bridge_position(),false).y;
     vehicle_=make_car(rom_,unsigned(profile_.selected),{0,std::int16_t(height-72),0},yaw);
-    tuning_=extract_vehicle_tuning(rom_.bytes(),vehicle_.body.word(0x6e));
-    if(profile_.boost)tuning_.words[1]=std::uint16_t(tuning_.words[1]*5/4);
+    apply_upgrades();
+    fuel_fraction_=0;
     wheels_=extract_wheel_contact_tuning(rom_,tuning_.contact_parameters);
     context_={};input_={};safe_=p;safe_yaw_=yaw;safe_height_=height;
+}
+void Drive::apply_upgrades(){
+    tuning_=extract_vehicle_tuning(rom_.bytes(),vehicle_.body.word(0x6e));
+    const auto scale=[&](unsigned address,unsigned percent){
+        auto& word=tuning_.words.at((address-0x2658)/2);
+        word=std::uint16_t(std::min(32767u,word*(100+percent)/100));
+    };
+    scale(0x2658,profile_.bonus(engine));
+    scale(0x265a,profile_.bonus(engine)+profile_.bonus(boost_power));
+    for(unsigned address:{0x2662,0x2666,0x2668,0x266a})scale(address,profile_.bonus(tires));
 }
 Vehicle Drive::parked(unsigned car,Point p) const {
     const auto offset=p-origin_;
@@ -264,7 +322,7 @@ std::optional<Point> Drive::launch_point() const {
     return {};
 }
 bool Drive::can_switch(unsigned item) const {
-    return profile_.owns(item) && item!=boost_kit && item!=endurance &&
+    return !rescue_ && profile_.owns(item) && item!=boost_kit && item!=endurance &&
         (offers[item].dealer!=Dealer::docks || launch_point().has_value());
 }
 bool Drive::switch_to(unsigned item) {
@@ -305,7 +363,7 @@ void Drive::return_to_road() {
         const double range=distance(q,p);
         if(range>=best || island_.water(q))continue;
         best=range;
-        const double dir=v.x*std::sin(craft_->yaw)+v.z*std::cos(craft_->yaw)<0?-1.:1.;
+        const double dir=v.z*std::cos(heading())-v.x*std::sin(heading())<0?-1.:1.;
         landing={q,island_.deck(q,road,bridge_position()),std::uint16_t(int(-std::atan2(dir*v.x,dir*v.z)*65536./6.28318530718))};
     }
     if(best==std::numeric_limits<double>::max())spawn(safe_,safe_yaw_,safe_height_);
@@ -345,6 +403,34 @@ void Drive::gust(Point wind){
         auto& v=b.word(0x2e + i*4);
         v=std::uint16_t(std::clamp(int(std::int16_t(v))+int(std::round(strength*(i?wind.z:wind.x))),-32768,32767));
     }
+}
+Rescue::Pose Rescue::pose(double fraction) const {
+    const double t=tick+fraction;
+    const auto ease=[&](double start,double end){
+        const double u=std::clamp((t-start)/(end-start),0.,1.);
+        return u*u*(3.-2.*u);
+    };
+    const double arrival=1.-ease(0,16),hook=ease(16,29),rise=ease(29,42);
+    const double fly=ease(42,62),lower=ease(62,74),depart=ease(79,duration);
+    const auto car=splash+(landing.p-splash)*fly;
+    const auto heli=car+Point{2400,850}*(depart-arrival);
+    const double height=std::min(water,landing.y)-640.;
+    const double car_y=std::lerp(std::lerp(water+12.,height,rise),landing.y-72.,lower);
+    const double belly=std::min(car_y-550.,std::lerp(water,landing.y,fly)-830.)-260.*(arrival+depart);
+    return {car,heli,car_y,belly,(car_y-82.-belly)*hook*(1.-ease(74,79))};
+}
+void Drive::tow(){
+    const auto& r=*rescue_;
+    if(r.tick>=Rescue::duration){
+        const auto at=r.landing;
+        spawn(at.p,at.yaw,int(at.y));recovered=true;return;
+    }
+    const auto pose=r.pose();
+    origin_=pose.car;
+    auto& body=vehicle_.body;
+    const int dy=int(std::round(pose.car_y))-std::int16_t(body.word(0x20));
+    body.word(0x20)+=std::uint16_t(dy);
+    for(auto& wheel:vehicle_.wheels)wheel.word(0x20)+=std::uint16_t(dy);
 }
 void Drive::recover() {
     if(craft_)return_to_road();
@@ -401,7 +487,7 @@ Point Drive::position() const {
     return origin_+Point{double(std::int16_t(vehicle_.body.word(0x1e))),double(std::int16_t(vehicle_.body.word(0x22)))};
 }
 WheelSurface Drive::at(std::int16_t x,std::int16_t y,std::int16_t z) const {
-    return island_.surface(origin_+Point{double(x),double(z)},y,bridge_position(),profile_.selected==1);
+    return island_.surface(origin_+Point{double(x),double(z)},y,bridge_position(),profile_.selected==1,native_);
 }
 void Drive::select_native(const Circuit* course){
     if(course==native_)return;
@@ -415,13 +501,45 @@ void Drive::select_native(const Circuit* course){
     vehicle_.body.word(0x8a)=course_flags_;
     context_.boost_options=course_flags_;
 }
+void Drive::add_course_walls(const Circuit& course,Point p,bool event,bool world_frame){
+    const auto local=p-course.origin;
+    for(auto i:course.nearby_walls(p)){
+        auto wall=course.walls[i];
+        if(!near_wall(local,wall))continue;
+        if(!event){
+            const auto cut=course.wall_opening({double(wall.a.x),double(wall.a.z)},{double(wall.b.x),double(wall.b.z)});
+            if(cut){
+                const auto emit=[&](double lo,double hi){
+                    if(hi<=lo)return;
+                    const auto lerp=[](int a,int b,double t){return int(std::lround(std::lerp(a,b,t)));};
+                    const auto pt=[&](double t){return Vertex{lerp(wall.a.x,wall.b.x,t),lerp(wall.a.y,wall.b.y,t),lerp(wall.a.z,wall.b.z,t)};};
+                    auto part=wall;
+                    part.a=pt(lo);part.b=pt(hi);
+                    if(part.a.x==part.b.x && part.a.z==part.b.z)return;
+                    part.top_a=lerp(wall.top_a,wall.top_b,lo);part.top_b=lerp(wall.top_a,wall.top_b,hi);
+                    if(world_frame)translate_wall(part,course.origin-origin_,int(course.datum));
+                    nearby_walls_.push_back(part);
+                };
+                emit(0,cut->first);emit(cut->second,1);continue;
+            }
+        }
+        if(world_frame)translate_wall(wall,course.origin-origin_,int(course.datum));
+        nearby_walls_.push_back(wall);
+    }
+}
 bool Drive::advance_native(const Circuit& course,VehicleStepEnvironment& env,bool event){
     const auto p=position(),local=p-course.origin;
-    if(std::max(std::abs(local.x),std::abs(local.z))>31200)return false;
-    refresh_collision_stream(streaming_,stream_,std::int16_t(local.x),std::int16_t(local.z));
-    update_collision_stream(streaming_,stream_);bridges_.advance(stream_,shapes_);
+    // The ROM contact stream uses signed 16-bit positions. Keep the world-space
+    // walls and wheel surfaces active past its safe range, including outer banks.
+    const bool streamed=std::max(std::abs(local.x),std::abs(local.z))<=31200;
+    if(streamed){
+        refresh_collision_stream(streaming_,stream_,std::int16_t(local.x),std::int16_t(local.z));
+        update_collision_stream(streaming_,stream_);bridges_.advance(stream_,shapes_);
+    }
     const auto y=std::int16_t(vehicle_.body.word(0x20));
-    const auto pavement=course.pavement(p,y);
+    const auto contact=course.pavement(p,y,true);
+    const bool pavement=contact && !contact->dirt && (y<=contact->y+60 ||
+        island_.surface(p,y,bridge_position(),false,&course).y==contact->y);
     bool entrance=false;
     // Public approach ramps retain island collision right up to the original asphalt.
     if(!event)for(const auto& r:course.ramps){
@@ -433,41 +551,23 @@ bool Drive::advance_native(const Circuit& course,VehicleStepEnvironment& env,boo
         if(along>=-1800. && along<distance(r.track_end,r.public_end)+800 &&
            std::abs(delta.x*dir.z-delta.z*dir.x)<900.+2600.*flare)entrance=true;
     }
-    // The native fallback is a flat plane at the bottom of the course.
-    // Sample the island verge per wheel when a car cuts an Easy Ride corner.
-    const bool easy=course.index==unsigned(CourseId::easy_ride);
-    // Preserve native handling on the road. As soon as one tyre straddles
-    // a shoulder, sample all four contacts against the rendered triangles.
-    const bool verge=easy && (!pavement || std::ranges::any_of(vehicle_.wheels,[&](const auto& wheel){
+    // Keep streamed physics on the deck, including its animated bridges.
+    // A tyre crossing the verge needs the elevation of its own triangle.
+    const bool verge=!course.on_bridge(p,y) && (!pavement || std::ranges::any_of(vehicle_.wheels,[&](const auto& wheel){
         const Point offset{double(std::int16_t(wheel.word(0x1e))),double(std::int16_t(wheel.word(0x22)))};
-        return !course.pavement(origin_+offset,y);
+        const auto hit=course.pavement(origin_+offset,std::int16_t(wheel.word(0x20)),true);
+        return !hit || hit->dirt;
     }));
-    const bool public_road=verge || (!event && (entrance || !pavement));
+    const bool lunar_bank=course.index==unsigned(CourseId::lunar_outpost) && contact && contact->normal[1]>-29500;
+    const bool public_road=!streamed || verge || lunar_bank || (!event && entrance);
     if(!public_road)for(auto& wall:nearby_walls_)translate_wall(wall,origin_-course.origin,-int(course.datum));
-    if(!entrance || easy)for(auto wall:course.walls){
-        if(!near_wall(local,wall))continue;
-        if(easy && !event){
-            const auto cut=course.wall_opening({double(wall.a.x),double(wall.a.z)},{double(wall.b.x),double(wall.b.z)});
-            if(cut){
-                const auto emit=[&](double lo,double hi){
-                    if(hi<=lo)return;
-                    const auto lerp=[](int a,int b,double t){return int(std::lround(std::lerp(a,b,t)));};
-                    const auto pt=[&](double t){return Vertex{lerp(wall.a.x,wall.b.x,t),lerp(wall.a.y,wall.b.y,t),lerp(wall.a.z,wall.b.z,t)};};
-                    auto part=wall;
-                    part.a=pt(lo);part.b=pt(hi);
-                    if(part.a.x==part.b.x && part.a.z==part.b.z)return;
-                    part.top_a=lerp(wall.top_a,wall.top_b,lo);part.top_b=lerp(wall.top_a,wall.top_b,hi);
-                    if(public_road)translate_wall(part,course.origin-origin_,int(course.datum));
-                    nearby_walls_.push_back(part);
-                };
-                emit(0,cut->first);emit(cut->second,1);continue;
-            }
-        }
-        if(public_road)translate_wall(wall,course.origin-origin_,int(course.datum));
-        nearby_walls_.push_back(wall);
-    }
+    add_course_walls(course,p,event,public_road);
     env.walls=nearby_walls_;env.course_shapes=shapes_;
-    if(public_road){finish_collision_stream(streaming_,stream_);return false;}
+    env.lunar_gravity=course.index==unsigned(CourseId::lunar_outpost);
+    if(public_road){
+        if(streamed)finish_collision_stream(streaming_,stream_);
+        return false;
+    }
     const auto translate=[&](int direction){
         const auto move=[&](auto& body){
             body.word(0x1e)+=std::uint16_t(int(origin_.x-course.origin.x)*direction);
@@ -483,7 +583,7 @@ bool Drive::advance_native(const Circuit& course,VehicleStepEnvironment& env,boo
         if(shape!=shapes_.end())active_shapes_.push_back(*shape);
     }
     refresh_vehicle_contact_candidates(vehicle_,active_shapes_,candidates_);
-    env.terrain=nullptr;env.lunar_gravity=course.index==unsigned(CourseId::lunar_outpost);
+    env.terrain=nullptr;
     env.kasumi_walls=course.index==unsigned(CourseId::kasumi_loop);
     env.course_shapes=shapes_;
     for(unsigned i=0;i<candidates_.size();++i)if(!candidates_[i].empty()){
@@ -500,6 +600,7 @@ bool Drive::advance_native(const Circuit& course,VehicleStepEnvironment& env,boo
 void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,const Circuit* event,
                  const Roadside* scenery,std::span<const Motorist> traffic) {
     recovered=false;
+    if(rescue_){++ticks_;++rescue_->tick;tow();return;}
     if(craft_){++ticks_;move_craft(requested,steering);return;}
     auto& body=vehicle_.body;
     RaceAudioOutput events;
@@ -507,6 +608,7 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
     body.word(0x42)=prepare_player_input(input_,body,requested,false,events);
     ++context_.update_phase;++ticks_;
     if(!(requested&0x400) && ticks_%4==0 && body.word(0x6a)<384)++body.word(0x6a);
+    const auto fuel=boost_left();
     VehicleStepEnvironment env{};
     // Free roam and circuit events share this step, including after a recovery.
     env.physics=DrivingPhysics::enhanced;
@@ -515,6 +617,13 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
     const auto previous=position();
     const auto* cell=scenery?scenery->near_car(previous):nullptr;
     nearby_walls_.clear();
+    if(event)for(const auto& ramp:event->ramps){
+        if(distance(previous,ramp.public_end)>distance(ramp.barrier(),ramp.public_end)+ramp.barrier_half_width()+1000.)continue;
+        for(auto wall:island_.exit_barriers(ramp)){
+            translate_wall(wall,origin_*-1.,0);
+            nearby_walls_.push_back(wall);
+        }
+    }
     if(cell)for(auto wall:cell->walls){
         translate_wall(wall,origin_*-1.,0);
         nearby_walls_.push_back(wall);
@@ -528,7 +637,23 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
         for(int i=0;i<4;++i)nearby_walls_.push_back({corners[i],corners[(i+1)%4],roof,roof});
     }
     const auto& easy=island_.circuits[unsigned(CourseId::easy_ride)];
-    select_native(event?event:easy.clearance(previous)<3500.?&easy:island_.venue_at(previous,1000));
+    const auto* venue=event?event:easy.clearance(previous)<3500.?&easy:island_.venue_at(previous,1000);
+    // Steering waypoints can lie well inside the physical road perimeter.
+    if(!venue)if(const auto* outer=island_.venue_at(previous,52000)){
+        const auto y=std::int16_t(body.word(0x20));
+        const auto hit=outer->pavement(previous,y,true);
+        // Public corridors retain their through lane at an outlying track crossing.
+        const bool extra_panels=outer->index==unsigned(CourseId::lunar_outpost) ||
+            outer->index>=main_circuit_count+battle_courses.size();
+        if(extra_panels && hit && std::abs(y-hit->y)<650 && island_.road_clearance(previous)>1000.)venue=outer;
+        // A rail outside the native driving area still blocks the car. Adding
+        // the wall independently preserves the physics of intersecting public roads.
+        if(!venue){
+            add_course_walls(*outer,previous,false,true);
+            env.course_shapes=outer->shapes;
+        }
+    }
+    select_native(venue);
     // Facades and fences can extend well beyond the route bounds. A fence
     // crossing a public ramp needs an opening even outside the native road.
     if(const auto* c=native_?native_:island_.venue_at(previous,8000)){
@@ -555,6 +680,13 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
         context_.damage_mode=half;
         update_player_vehicle(vehicle_,tuning_,wheels_,directions_,context_,env);
     }
+    // Scale spent fuel only, keeping the stock 384-unit meter and drift refills.
+    if(fuel>boost_left() && profile_.tiers[boost_duration]){
+        const auto capacity=100+profile_.bonus(boost_duration);
+        fuel_fraction_+=(fuel-boost_left())*100;
+        body.word(0x6a)=std::uint16_t(fuel-fuel_fraction_/capacity);
+        fuel_fraction_%=capacity;
+    }
     body.word(0x1c)&=std::uint16_t(~4u);
     if(cell)strike_trees(previous,cell->trees);
     const Point p=position();
@@ -574,21 +706,34 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
         const auto deck=native_->pavement(p,y);
         if(deck && y>deck->y+90){recover();return;}
     }
-    if((island_.water(p) && y>230 && (island_.tunnel_cut(p)<1 || island_.surface(p,y,bridge_position(),true).dirt)) || body.word(0x82)>=512){recover();return;}
+    if(island_.water(p) && y>230 && (island_.tunnel_cut(p)<1 || island_.surface(p,y,bridge_position(),true).dirt)){
+        // A launch from a bridge, a beach or a long off-road detour needs a dry landing.
+        if(island_.water(safe_) || distance(safe_,p)>12500 || island_.road_clearance(safe_)>1000)
+            return_to_road();
+        const auto water=island_.ocean(p)?525.:140.;
+        rescue_=Rescue{p,water,{safe_,double(safe_height_),safe_yaw_}};
+        vehicle_=make_car(rom_,unsigned(profile_.selected),{0,std::int16_t(water+12),0},safe_yaw_);
+        tow();return;
+    }
+    if(body.word(0x82)>=512){recover();return;}
     if(!island_.water(p) && body.word(0x44)<4 && ticks_%hz==0 && (std::abs(p.x)>2200 || p.z<4000 || p.z>9000)){
         const auto surface=island_.surface(p,y,bridge_position(),true);
         if(!surface.dirt){safe_=p;safe_yaw_=body.word(0x24);safe_height_=surface.y;}
     }
 }
-bool Session::start(Event e) {
-    if(active || race)return false;
+bool Session::start(Event e,unsigned seat) {
+    if(active || race || e>=event_count || seat>=Party::slots)return false;
     if(!profile.unlocked(e)){notice=profile.requirement(e);return false;}
+    if(e>=sound_sprint){sprint.emplace();sprint->seat=seat;sprint->place=seat+1;finished_circuit=0;}
     active=e;elapsed=gate=0;notice=event_names[e];return true;
 }
 bool Session::enter_circuit(unsigned id,Drive& drive) {
     if(active || race || island.parking_at(drive.position())!=id)return false;
     if(!drive.stopped()){notice="Park in the marked bay to race";return false;}
-    return grid_party(id,drive,0);
+    const auto parked=drive.position();
+    if(!grid_party(id,drive,0))return false;
+    race->parked_at=parked;
+    return true;
 }
 bool Session::grid_party(unsigned id,Drive& drive,unsigned seat){
     if(active || race || id>=circuit_count || seat>=Party::slots)return false;
@@ -598,7 +743,7 @@ bool Session::grid_party(unsigned id,Drive& drive,unsigned seat){
     drive.spawn(grid.p,grid.yaw,int(std::round(grid.y)));
     drive.recovered=false;
     finished_circuit=0;
-    race.emplace(island,c);race->seat=seat;race->place=seat+1;notice.clear();return true;
+    race.emplace(island,c,seat);race->place=seat+1;notice.clear();return true;
 }
 DriverState Session::snapshot(const Drive& d) const{
     const auto p=d.position();
@@ -611,12 +756,23 @@ DriverState Session::snapshot(const Drive& d) const{
     }
     if(race){state.event=int(site_count+race->id);state.progress=std::max(0,int(race->progress));}
     if(active)state.event=int(ferry)+int(*active);
+    if(sprint)state.progress=std::max(0,int(sprint->progress));
     state.level=int(profile.level());
     state.bridge=int(d.bridge_clock());state.finished=int(finished_circuit);
     for(unsigned i=0;i<event_count;++i)if(profile.unlocked(Event(i)))state.challenges|=1<<i;
     return state;
 }
 void Session::peers(const Party& party){
+    if(sprint){
+        for(unsigned i=0;i<3;++i){
+            const auto& other=party.drivers[i+1==sprint->seat?0:i+1];
+            const int event=ferry+int(*active);
+            auto& peer=sprint->guests[i];
+            if(other.level && other.finished==event && elapsed && peer.level)peer.progress=int(island.sprints[*active-sound_sprint].length())+1;
+            else if(other.event==event)peer=other;
+            else if(!other.level || elapsed)peer={};
+        }
+    }
     if(!race)return;
     for(unsigned i=0;i<3;++i){
         const auto seat=i+1==race->seat?0:i+1;
@@ -624,6 +780,8 @@ void Session::peers(const Party& party){
         auto& peer=race->guests[i];
         if(!party.online() || !other.level){peer={};continue;}
         if(peer.level && race->ticks && other.finished==int(site_count+race->id)){
+            // Keep the paid finish ahead in the standings as the driver returns to free roam.
+            peer=other;
             race->rival_progress[i]=2.*island.circuits[race->id].length+1;
         }else if(other.event==int(site_count+race->id) && other.model<3){
             peer=other;
@@ -644,19 +802,25 @@ bool crosses(Point previous,Point current,Point gate,Point forward,double width,
     return distance(previous+(current-previous)*(a/(a-b)),gate)<=width;
 }
 }
-CircuitRace::CircuitRace(const Island& island,const Circuit& c):id(c.index){
-    for(unsigned i=0;i<rival_start.size();++i){
+CircuitRace::CircuitRace(const Island& island,const Circuit& c,unsigned grid_seat):id(c.index),seat(grid_seat){
+    const auto grid_progress=[&](Point p){
+        double start=0.;
         double nearest=std::numeric_limits<double>::infinity();
         for(unsigned j=0;j<c.count;++j){
             const auto& s=island.roads[c.first+j];
-            const auto tangent=s.b-s.a,offset=c.grid[i+1].p-s.a;
+            const auto tangent=s.b-s.a,offset=p-s.a;
             const double t=std::clamp(dot(offset,tangent)/dot(tangent,tangent),0.,1.);
-            const double d=distance(s.a+tangent*t,c.grid[i+1].p);
+            const double d=distance(s.a+tangent*t,p);
             if(d>=nearest)continue;
-            nearest=d;rival_start[i]=s.chainage+t*distance(s.a,s.b);
+            nearest=d;start=s.chainage+t*distance(s.a,s.b);
         }
-        if(rival_start[i]>c.length*.5)rival_start[i]-=c.length;
-    }
+        return start>c.length*.5?start-c.length:start;
+    };
+    // Some original front-row slots sit beyond the first route node. Start on
+    // the leg under this grid slot so the next gate can be crossed going forward.
+    progress=grid_progress(c.grid.at(seat).p);
+    while(passed+1<c.count && island.roads[c.first+passed+1].chainage<=progress)++passed;
+    for(unsigned i=0;i<rival_start.size();++i)rival_start[i]=grid_progress(c.grid[i+1].p);
     rival_progress=rival_start;
 }
 TrackPose CircuitRace::opponent(const Island& island,unsigned slot) const {
@@ -673,6 +837,30 @@ TrackPose CircuitRace::opponent(const Island& island,unsigned slot) const {
     pose.yaw=start.yaw+std::int16_t(std::int16_t(pose.yaw-start.yaw)*t);
     return pose;
 }
+void CircuitRace::advance_gates(const Island& island,Point previous,Point p,int y){
+    const auto& c=island.circuits[id];
+    const auto crossed_gate=[&](const Segment& gate){
+        return crosses(previous,p,gate.b,{gate.side_b.z,-gate.side_b.x},gate.gate_width+250.) &&
+            std::abs(y-island.deck(gate.b,gate,1))<=1500;
+    };
+    while(passed<2*c.count){
+        const unsigned local=passed%c.count;
+        const auto& s=island.roads[c.first+local];
+        const auto v=s.b-s.a;
+        const double len=distance(s.a,s.b);
+        const double along=std::clamp(dot(p-s.a,v)/len,0.,len);
+        progress=(passed/c.count)*c.length+s.chainage+along;
+        if(crossed_gate(s)){++passed;continue;}
+        // Some ROM steering targets sit in the infield of a hairpin. A driver
+        // following its pavement can cross the next timing line directly.
+        if(!s.gate_off_pavement)break;
+        unsigned next=local+1;
+        const auto end=std::min(c.count,local+4);
+        while(next<end && !crossed_gate(island.roads[c.first+next]))++next;
+        if(next==end)break;
+        passed+=next-local+1;
+    }
+}
 bool CircuitRace::step(Drive& drive,const Island& island,Point previous) {
     if(finished)return false;
     if(countdown){--countdown;return false;}
@@ -688,23 +876,14 @@ bool CircuitRace::step(Drive& drive,const Island& island,Point previous) {
         rival_speed[i]+=std::clamp(target-rival_speed[i],-14.,8.);
         rival_progress[i]=std::min(2*c.length+400.,rival_progress[i]+rival_speed[i]);
     }
-    for(const auto& r:c.ramps)if(crosses(previous,p,r.barrier(),r.outward(),670,true)){
+    for(const auto& r:c.ramps)if(crosses(previous,p,r.barrier(),r.outward(),r.barrier_half_width(),true) &&
+            std::abs(island.deck(p,access_road,1.)-std::int16_t(drive.vehicle().body.word(0x20)))<320.){
         const auto yaw=drive.vehicle().body.word(0x24);
         const auto h=island.surface(previous,std::int16_t(drive.vehicle().body.word(0x20)),drive.bridge_position(),true).y;
         drive.spawn(previous,yaw,h);
         return false;
     }
-    while(passed<2*c.count){
-        const auto& s=island.roads[c.first+passed%c.count];
-        const auto v=s.b-s.a;
-        const Point forward{s.side_b.z,-s.side_b.x};
-        const double len=distance(s.a,s.b);
-        const double along=std::clamp(dot(p-s.a,v)/len,0.,len);
-        progress=(passed/c.count)*c.length+s.chainage+along;
-        if(!crosses(previous,p,s.b,forward,s.gate_width+250.) ||
-           std::abs(std::int16_t(drive.vehicle().body.word(0x20))-island.deck(s.b,s,1))>1500)break;
-        ++passed;
-    }
+    advance_gates(island,previous,p,std::int16_t(drive.vehicle().body.word(0x20)));
     finished=passed==2*c.count;
     if(finished)progress=2*c.length;
     place=1;
@@ -726,7 +905,7 @@ void Session::announce_unlocks(const Profile& before){
         if(before.level()<4 && profile.level()>=4)message+=" + Airport";
         if(before.level()<8 && profile.level()>=8)message+=" + Solar Tern";
     }
-    for(auto e:{star_run,downhill,island_run})if(!before.unlocked(e) && profile.unlocked(e)){
+    for(auto e:{star_run,downhill,island_run,orchard_sprint,cinder_sprint})if(!before.unlocked(e) && profile.unlocked(e)){
         message+=(message.empty()?"Unlocked: ":" + ");message+=event_names[e];
     }
     if(!message.empty()){unlock_notice=message;unlock_ticks=8*hz;}
@@ -734,7 +913,14 @@ void Session::announce_unlocks(const Profile& before){
 bool Session::advance_race(Drive& drive,Point previous) {
     if(!race)return false;
     if(race->finished){
-        if(++race->finish_ticks>=CircuitRace::celebration)race.reset();
+        if(++race->finish_ticks>=CircuitRace::celebration){
+            const auto& course=island.circuits[race->id];
+            const auto out=course.ramps.front().outward();
+            const auto bay=course.parking()+Point{out.z,-out.x}*(race->seat%2?195.:-195.)+
+                           out*(race->seat<2?205.:-205.);
+            drive.spawn(race->parked_at.value_or(bay),std::uint16_t(int(-std::atan2(out.x,out.z)*65536./6.28318530718)));
+            race.reset();
+        }
         return false;
     }
     if(!race->step(drive,island,previous))return false;
@@ -750,6 +936,7 @@ bool Session::advance_race(Drive& drive,Point previous) {
     return true;
 }
 void Session::reset(Drive& drive){
+    if(sprint && sprint->finished)return;
     if(race){
         if(race->finished)return;
         const auto& c=island.circuits[race->id];
@@ -763,6 +950,11 @@ void Session::reset(Drive& drive){
         }else race->progress=0;
         drive.spawn(pose.p,pose.yaw,int(std::round(pose.y)));
         race->countdown=3*hz;
+    }else if(sprint){
+        const auto& course=island.sprints[*active-sound_sprint];
+        sprint->progress=gate*course.length()/island.gates[*active].size();
+        const auto at=island.on_sprint(*active,sprint->progress,(sprint->seat-1.5)*330.);
+        drive.spawn(at.p,at.yaw,int(at.y));restart_ticks=3*hz;
     }else if(active){
         const auto p=gate?island.gates[*active][gate-1]:island.sites[ferry+unsigned(*active)];
         const auto route=island.route(p,target());
@@ -776,7 +968,21 @@ void Session::reset(Drive& drive){
     }
     drive.recovered=false;
 }
-void Session::cancel(){race.reset();active.reset();gate=elapsed=restart_ticks=0;notice="Free drive";}
+void Session::cancel(){race.reset();sprint.reset();active.reset();gate=elapsed=restart_ticks=0;notice="Free drive";}
+double Session::sprint_distance(unsigned i) const {
+    const auto& peer=sprint->guests[i];
+    if(peer.level)return peer.progress;
+    const auto seat=i+1==sprint->seat?0:i+1;
+    const double speed=230.+seat*36.+(*active-sound_sprint)*26.;
+    const double t=elapsed;
+    return speed*(t<24?t*t/48.:t-12.);
+}
+TrackPose Session::sprint_opponent(unsigned i) const {
+    if(sprint->guests[i].level)return sprint->guests[i].pose();
+    const auto seat=i+1==sprint->seat?0:i+1;
+    const auto& course=island.sprints[*active-sound_sprint];
+    return island.on_sprint(*active,std::min(sprint_distance(i),course.length()+400.+seat*500.),(seat-1.5)*330.);
+}
 Point Session::target() const {return island.gates.at(active.value()).at(gate);}
 bool Session::collect(const Drive& drive,Point previous){
     if(race || active || (drive.craft() && drive.craft()->flying()))return false;
@@ -803,6 +1009,10 @@ bool Session::collect(const Drive& drive,Point previous){
 bool Session::tick(Point p) {
     bool changed=false;
     if(unlock_ticks)--unlock_ticks;
+    if(sprint && sprint->finished){
+        if(++sprint->finish_ticks>=CircuitRace::celebration){active.reset();sprint.reset();}
+        return false;
+    }
     if(restart_ticks){--restart_ticks;return false;}
     if(const auto site=island.nearest_site(p,5800);site && !(profile.discovered&(1<<*site))){
         const bool overlook=*site>=harbor_view;
@@ -821,13 +1031,31 @@ bool Session::tick(Point p) {
     if(elapsed>=max_ticks || (*active==ferry_dash && elapsed>hz*ferry_seconds)){
         cancel();notice="Time up - return to the start to retry";return changed;
     }
-    if(distance(p,target())>1300)return changed;
-    if(++gate<island.gates[*active].size()){notice=*active==star_run?"Star collected":"Checkpoint";return changed;}
+    const auto left=distance(p,target());
+    if(sprint){
+        const auto length=island.sprints[*active-sound_sprint].length();
+        const double leg=length/island.gates[*active].size();
+        sprint->progress=leg*gate+std::max(0.,leg-left);
+        if(left<=850 && gate+1==island.gates[*active].size())sprint->progress=length;
+        sprint->place=1;
+        for(unsigned i=0;i<3;++i){
+            const auto other=sprint_distance(i);
+            const auto seat=i+1==sprint->seat?0:i+1;
+            if(other>sprint->progress || (seat<sprint->seat && int(other)==int(sprint->progress)))++sprint->place;
+        }
+    }
+    if(left>(sprint?850.:1300.))return changed;
+    if(gate+1<island.gates[*active].size()){++gate;notice=*active==star_run?"Star collected":"Checkpoint";return changed;}
     const auto before=profile;
     const auto xp=profile.xp;
     const int prize=profile.reward(*active,elapsed);
     notice="Finish  +"+std::to_string(prize)+" Bux   +"+std::to_string(profile.xp-xp)+" XP";
     announce_unlocks(before);
-    active.reset();return true;
+    if(sprint){
+        constexpr const char* places[]{"1st","2nd","3rd","4th"};
+        notice=std::string(places[sprint->place-1])+"  +"+std::to_string(prize)+" Bux   +"+std::to_string(profile.xp-xp)+" XP";
+        sprint->finished=true;finished_circuit=ferry+unsigned(*active);
+    }else active.reset();
+    return true;
 }
 }

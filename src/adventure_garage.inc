@@ -13,7 +13,7 @@ bool leave_home(GameHost& host,const srf::Rom& rom,adv::Session& session,adv::Dr
     unsigned held_before=0xffff;
     SetWindowTextW(host.window,L"Stunt Race FX - Adventure Trax - Home garage");
     keys.reset_keyboard();
-    ResultBitmap card;
+    ResultBitmap card(renderer.modern_ui());
     const auto bar=[&](int x,int y,int w,int h,COLORREF color){
         RECT r{x,y,x+w,y+h};SetDCBrushColor(card.dc,color);
         FillRect(card.dc,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
@@ -21,19 +21,21 @@ bool leave_home(GameHost& host,const srf::Rom& rom,adv::Session& session,adv::Dr
     const auto draw_card=[&]{
         constexpr COLORREF ink=RGB(15,33,43),mint=RGB(112,211,182),cream=RGB(250,238,202),gold=RGB(255,188,83);
         constexpr UINT left=DT_LEFT|DT_SINGLELINE,right=DT_RIGHT|DT_SINGLELINE,center=DT_CENTER|DT_SINGLELINE;
-        std::fill_n(card.pixels,256*224,0u);
-        bar(10,10,236,20,ink);bar(10,10,4,20,mint);
+        card.clear();
+        if(card.scale>1)card.panel(10,10,236,20,5,ink);
+        else {bar(10,10,236,20,ink);bar(10,10,4,20,mint);}
         card.text(island_text(home.name),{19,13,148,29},left,cream);
         card.compact_text(L"Lv "+std::to_wstring(profile.level())+L"    "+std::to_wstring(profile.credits)+L" Trax Bux",
                           {138,16,240,28},right,mint);
-        bar(21,165,214,48,ink);bar(25,163,206,3,mint);
-        bar(28,173,50,15,mint);
+        if(card.scale>1){card.panel(21,163,214,50,6,ink);card.panel(28,173,50,15,4,mint);}
+        else {bar(21,165,214,48,ink);bar(25,163,206,3,mint);bar(28,173,50,15,mint);}
         card.compact_text(L"CAR   "+std::to_wstring(index+1)+L"/"+std::to_wstring(cars.size()),{29,176,77,188},center,ink);
-        card.text(island_text(adv::car_names[cars[index]]),{84,173,172,189},center,gold);
+        if(card.scale>1)card.heading(island_text(adv::car_names[cars[index]]),{91,169,165,191},gold,12,DT_CENTER);
+        else card.text(island_text(adv::car_names[cars[index]]),{84,173,172,189},center,gold);
         if(cars.size()>1)for(int i=0;i<5;++i){
             bar(85+i,180-i,1,2*i+1,mint);bar(170-i,180-i,1,2*i+1,mint);
         }
-        card.compact_text(profile.boost?L"BOOST +25%":L"STOCK",{174,176,228,189},right,cream);
+        card.compact_text(std::ranges::any_of(profile.tiers,[](unsigned n){return n>0;})?L"TUNED":L"STOCK",{174,176,228,189},right,cream);
         bar(29,192,198,1,RGB(48,81,91));
         card.compact_text(cars.size()>1?L"Left / Right   Choose":L"Esc / X   Back",{29,198,137,210},left,cream);
         card.text(L"Enter / A  Drive",{124,195,226,211},right,mint);

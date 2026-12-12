@@ -173,6 +173,23 @@ void lunar_rover_wheels(const srf::Rom& rom) {
         require(penetration<.05f && penetration> -2,"Steered Lunar Rover tire lost contact on a bank");
     }
 }
+void forest_paint_support(const srf::Rom& rom) {
+    constexpr auto course=srf::CourseId::kings_forest;
+    const auto world=srf::extract_world(rom,srf::extract_course_scene(rom,course));
+    const auto model=std::ranges::find(world.models,0xd824u,&srf::WorldModel::descriptor_address);
+    const auto instance=std::ranges::find(world.instances,0xd824u,&srf::WorldInstance::visual_descriptor);
+    require(model!=world.models.end() && instance!=world.instances.end(),"King's Forest crest geometry is missing");
+    const auto road=presentation_surfaces(world,course);
+    const auto dash=std::ranges::find_if(model->primitives,[](const auto& face){return face.attributes[1]==0x0d && face.attributes[2]==0x1e;});
+    require(dash!=model->primitives.end(),"King's Forest crest dash is missing");
+    std::array<double,3> center{};
+    for(auto index:dash->indices) {
+        const auto point=srf::world_position(model->frames.front().at(index),*instance);
+        for(unsigned i=0;i<3;++i)center[i]+=point[i]/dash->indices.size();
+    }
+    const auto support=road_at(road.triangles,float(center[0]),float(center[2]),float(center[1]));
+    require(support && support->y>center[1]+20,"The crest dash must not become a tire-support surface");
+}
 void lunar_tunnel_clearance() {
     using namespace srf;
     World world;
@@ -203,6 +220,7 @@ int wmain() {
         const auto path=_wgetenv(L"SRF_ROM");
         if(!path)return 77;
         const auto rom=srf::Rom::load(path);
+        forest_paint_support(rom);
         lunar_rover_wheels(rom);
         battle_grid_wheels(rom);
         starting_straights(rom);

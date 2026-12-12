@@ -12,6 +12,7 @@ struct Vertex {
 struct Polygon {
     std::vector<std::uint32_t> indices;
     std::array<std::uint8_t, 6> attributes;
+    bool terrain{}; // Authoring metadata for generated course scenery.
 };
 struct Mesh {
     std::uint32_t rom_offset;

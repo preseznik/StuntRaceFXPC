@@ -114,7 +114,7 @@ struct Drive::Impl {
     XrSessionState state=XR_SESSION_STATE_UNKNOWN;
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
     DXGI_FORMAT format{};
-    Images eyes[2],panel;
+    Images eyes[2],panel,hd_panel;
     std::vector<uint32_t> panel_bgra;
     uint64_t panel_frames{};
     std::vector<uint32_t> last_hud;
@@ -132,7 +132,7 @@ struct Drive::Impl {
     Impl(std::ostream& stream,unsigned hz,unsigned scale):log(stream),preferred_hz(hz),eye_scale_percent(scale){}
     ~Impl(){
         if(context)context->ClearState();
-        for(auto* item:{&panel,&eyes[1],&eyes[0]})if(item->chain)xrDestroySwapchain(item->chain);
+        for(auto* item:{&hd_panel,&panel,&eyes[1],&eyes[0]})if(item->chain)xrDestroySwapchain(item->chain);
         for(auto space:{head,seat,local})if(space)xrDestroySpace(space);
         if(session)xrDestroySession(session);
         if(instance)xrDestroyInstance(instance);
@@ -295,8 +295,10 @@ struct Drive::Impl {
             const XrCompositionLayerBaseHeader* layers[]={reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
                                                          reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad)};
             const auto upload_panel=[&](std::span<const uint32_t> image) {
-                if(image.size()!=256*224)throw std::runtime_error("Invalid headset panel size");
-                if(!panel.chain)panel.create(session,256,224,format,true);
+                const int scale=image.size()==1024*896?4:1;
+                if(image.size()!=std::size_t(256*224*scale*scale))throw std::runtime_error("Invalid headset panel size");
+                auto& surface=scale==4?hd_panel:panel;
+                if(!surface.chain)surface.create(session,256*scale,224*scale,format,true);
                 if(format==DXGI_FORMAT_B8G8R8A8_UNORM || format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB){
                     panel_bgra.resize(image.size());
                     std::transform(image.begin(),image.end(),panel_bgra.begin(),[](uint32_t c){
@@ -304,8 +306,8 @@ struct Drive::Impl {
                     });
                     image=panel_bgra;
                 }
-                panel.write([&](auto target){context->UpdateSubresource(target,0,nullptr,image.data(),256*4,0);});
-                quad.subImage=panel.area;
+                surface.write([&](auto target){context->UpdateSubresource(target,0,nullptr,image.data(),256*scale*4,0);});
+                quad.subImage=surface.area;
             };
             if(visible && !pixels.empty()){
                 upload_panel(pixels);last_hud.clear();
@@ -331,7 +333,7 @@ struct Drive::Impl {
                         upload_panel(display.race_hud);
                         last_hud.assign(display.race_hud.begin(),display.race_hud.end());
                     }
-                    quad.subImage=panel.area;
+                    quad.subImage=display.race_hud.size()==1024*896?hd_panel.area:panel.area;
                     quad.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                     end.layerCount=2;
                 }

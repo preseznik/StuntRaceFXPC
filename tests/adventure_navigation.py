@@ -91,7 +91,8 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                     low = capture(prefix + "classic")
                     flow.key(hwnd, ord("V"))
                     restored = capture(prefix + "restored")
-                    rect = (0, high.height//2, high.width, high.height*3//4)
+                    # Only the 3D scene changes raster. The opaque menu covers the center.
+                    rect = (7*high.width//8, high.height//3, high.width, high.height*3//4)
                     def difference(a, b):
                         return max(ImageStat.Stat(ImageChops.difference(a.crop(rect), b.crop(rect))).mean)
                     assert difference(high, low) > 1 and difference(high, restored) < 1, prefix + "Classic resolution switch failed"
@@ -108,7 +109,7 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                 flow.key(hwnd, ord("M"))
                 time.sleep(.5)
             lines = (run / "adventure-trax.sav").read_text().splitlines()
-            assert lines[0]=="ADVENTURE6" and lines[4]=="3 1", lines
+            assert lines[0]=="ADVENTURE7" and lines[4]=="3 1", lines
             assert list(map(int,lines[1].split()))[:3] == [900,7,int(home=="restart")], lines
             flow.key(hwnd, 0x1b)
             flow.window(BOOT, "Leave island")
@@ -116,6 +117,26 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
             flow.window(BOOT, "Game Selection")
             user.PostMessageW(hwnd, 0x10, 0, 0)
             assert process.wait(12)==0
+            return
+        if vendor == 5:
+            flow.key(hwnd, START)
+            flow.window(BOOT, "Quay Works")
+            flow.frame(hwnd).save(directory / "workshop.png")
+            for line in range(4):
+                if line:
+                    flow.key(hwnd, 0x28)
+                flow.key(hwnd, START)
+            flow.frame(hwnd).save(directory / "installed.png")
+            flow.key(hwnd, 0x1b)
+            flow.window(BOOT, "Stunt Island")
+            data = (run / "adventure-trax.sav").read_text().splitlines()
+            assert data[6].split() == ["1"]*4 and int(data[1].split()[0]) == 3600, data
+            flow.key(hwnd, 0x1b)
+            flow.window(BOOT, "Leave island")
+            flow.key(hwnd, START)
+            flow.window(BOOT, "Game Selection")
+            user.PostMessageW(hwnd, 0x10, 0, 0)
+            assert process.wait(12) == 0
             return
         if vendor is not None:
             def capture(name):
@@ -133,11 +154,13 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
             flow.window(BOOT, "Stunt Island")
             capture("ride")
             data = (run / "adventure-trax.sav").read_text().splitlines()
-            assert data[0] == "ADVENTURE6"
+            assert data[0] == "ADVENTURE7"
             assert int(data[1].split()[0]) == (4750 if vendor == 1 else 3850)
             assert int(data[3].split()[0]) == (16 if vendor == 1 else 80)
             flow.key(hwnd, ord("P"))
             capture("pause")
+            for _ in range(2):
+                flow.key(hwnd, 0x28)
             flow.key(hwnd, START)
             flow.window(BOOT, "Vehicle wheel")
             capture("wheel")
@@ -228,7 +251,7 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                 assert sum(px == color for px in running.crop(bounds).getdata()) > 40, "missing position or lap"
             # Inspect the actual inset, including the tightly packed grid.
             for shot in (grid, running):
-                pixels = {rgb: n for n, rgb in shot.crop((12,390,255,533)).getcolors(65536)}
+                pixels = {rgb: n for n, rgb in shot.crop((12,420,230,580)).getcolors(65536)}
                 for color in ((255,94,96), (89,201,255), (215,138,255)):
                     assert pixels.get(color,0)>15, f"missing GPS rival {color}"
             flow.key(hwnd, ord("R"))
@@ -287,15 +310,33 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                         flow.key(hwnd, 0x27)
                     frame = flow.frame(hwnd).convert("RGB")
                     frame.save(directory / f"paused-{i}-{styles[(start+i)%3]}.png")
-                    # Compare the road and car below the selector, excluding the GPS.
+                    # Compare the scenery outside the pause panel and GPS.
                     w, h = frame.size
-                    frames.append(frame.crop((0, h//3, w, 3*h//4)))
+                    frames.append(frame.crop((7*w//8, h//3, w, 3*h//4)))
                 def difference(a, b):
                     return max(ImageStat.Stat(ImageChops.difference(a, b)).mean)
                 for a, b in zip(frames, frames[1:]):
                     assert difference(a, b) > 2, "style changed only the pause menu"
                 assert difference(frames[0], frames[-1]) < 2, "full cycle did not restore the paused scene"
-                flow.key(hwnd, ord("P"))
+                if args.style != "remastered":
+                    flow.key(hwnd, 0x28)
+                flow.key(hwnd, 0x28)
+                flow.key(hwnd, START)
+                muted = flow.frame(hwnd)
+                muted.save(directory / "music-muted.png")
+                flow.key(hwnd, START)
+                flow.key(hwnd, 0x27)
+                flow.key(hwnd, START)
+                skipped = flow.frame(hwnd)
+                skipped.save(directory / "music-skip.png")
+                assert ImageChops.difference(muted.convert("RGB"), skipped.convert("RGB")).getbbox(), "no music change"
+                for _ in range(3):
+                    flow.key(hwnd, 0x28)
+                flow.key(hwnd, START)
+                flow.window(BOOT, "Island map")
+                flow.key(hwnd, 0x1b)
+                flow.window(BOOT, "Stunt Island")
+                flow.key(hwnd, 0x1b)
         flow.key(hwnd, ord("M"))
         flow.window(BOOT, "Island map")
         if vr:
@@ -342,7 +383,8 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
         flow.window(BOOT, "Stunt Island")
         time.sleep(.4)
         def reached_marina():
-            return bool(wallet()[4] & (1 << 7))
+            index = 10 if profile.read_text().startswith("ADVENTURE7") else 7
+            return bool(wallet()[4] & (1 << index))
         if vr:
             assert reached_marina(), "desktop marina discovery lost on VR entry"
         assert user.PostMessageW(hwnd, 0x100, ord("W"), 1)
@@ -413,8 +455,8 @@ def party(args, run):
                 image = flow.frame(hwnd)
                 image.save(flow.directory / (name + ".png"))
                 if name == "racing":
-                    positions.append(image.crop((132, 31, 164, 70)).tobytes())
-                    colors = {rgb: n for n, rgb in image.crop((12,390,255,533)).getcolors(65536)}
+                    positions.append(image.crop((174, 31, 202, 70)).tobytes())
+                    colors = {rgb: n for n, rgb in image.crop((12,420,230,580)).getcolors(65536)}
                     for pin in ((255,94,96), (89,201,255), (215,138,255)):
                         assert colors.get(pin,0)>15, f"{flow.directory} missing race pin {pin}"
             if name == "racing":
@@ -481,6 +523,8 @@ if __name__ == "__main__":
         (run / "adventure-trax.sav").write_text("ADVENTURE3\n5000 1 0 0 1 3900\n" + "0 "*27 + "END\n")
         visit(args, run, False, vendor=1)
         visit(args, run, False, vendor=2)
+        (run / "adventure-trax.sav").write_text("ADVENTURE6\n5000 1 0 0 1 3900\n" + "0 "*27 + "\n0 0\n1 0\n0\nEND\n")
+        visit(args, run, False, vendor=5)
         sys.exit(0)
     # Native driving tests earn these credits. Seed only spending money here to exercise the UI.
     (run / "adventure-trax.sav").write_text("ADVENTURE1\n1200 1 0 0 0 1\n0 0 0 0 END\n")

@@ -8,7 +8,7 @@ namespace srf::adventure {
 namespace {
 // Windows LAN peers use the same little-endian, fixed-width protocol. A fresh
 // random cookie separates reconnects. Do not accept arbitrary internet senders.
-constexpr unsigned protocol=0x32585441; // ATX2
+constexpr unsigned protocol=0x33585441; // ATX3 adds sprint destinations.
 // Quantized world-space contacts fit a full local traffic view in one UDP datagram.
 // Clients send only the driver header and cannot author the environment.
 struct Motor {
@@ -71,7 +71,7 @@ bool valid(const DriverState& d){
         d.event>=0 && d.event<int(Party::first_arena+4);
 }
 bool valid_destination(unsigned id){
-    return (id>=ferry && id<=lighthouse) || (id>=site_count && id<Party::first_arena+4);
+    return (id>=ferry && id<=last_event_site) || (id>=site_count && id<Party::first_arena+4);
 }
 }
 struct Party::Link {
