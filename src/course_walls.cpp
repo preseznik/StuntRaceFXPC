@@ -109,7 +109,7 @@ std::array<int,2> resolve_course_walls(Vehicle& car,RacePosition previous,const 
     const double fx=std::int16_t(orientation[6])/32768.,fz=std::int16_t(orientation[8])/32768.;
     bool touched=false;
     for(int pass=0;pass<4;++pass) {
-        struct Hit { double time=2,nx=0,nz=0,push=0,axle=0; } hit;
+        struct Hit { double time=2,nx=0,nz=0,push=0,axle=0,restitution=0; } hit;
         for(const auto& wall:walls) {
             if(wall.shape>=0 && shapes[wall.shape].frame!=wall.frame)continue;
             const auto& a=wall.a;const auto& b=wall.b;
@@ -140,7 +140,7 @@ std::array<int,2> resolve_course_walls(Vehicle& car,RacePosition previous,const 
                     interval.require_nonnegative(std::abs(dist)+radius,-closing);
                     const double t=interval.start;
                     if(t<=interval.end && t<hit.time)
-                        hit={t,side*tz,-side*tx,std::max(0.,t*closing-gap_to_face),axle};
+                        hit={t,side*tz,-side*tx,std::max(0.,t*closing-gap_to_face),axle,wall.restitution};
                 }
                 // At an exposed end the normal is radial, so a passing car
                 // can steer round it without catching on an imaginary extension.
@@ -160,7 +160,7 @@ std::array<int,2> resolve_course_walls(Vehicle& car,RacePosition previous,const 
                     const double t=interval.start;
                     if(t>interval.end || t>=hit.time)continue;
                     const double hx=ex+t*dx,hz=ez+t*dz,d=std::hypot(hx,hz);
-                    if(d>0)hit={t,hx/d,hz/d,std::max(0.,radius-d),axle};
+                    if(d>0)hit={t,hx/d,hz/d,std::max(0.,radius-d),axle,wall.restitution};
                 }
             }
         }
@@ -175,7 +175,7 @@ std::array<int,2> resolve_course_walls(Vehicle& car,RacePosition previous,const 
         const double inward=std::min(0.,vx*hit.nx+vz*hit.nz);
         // A bumper strike turns the chassis about its centre. At low speed
         // the contact settles; a hard hit sheds most of its normal speed.
-        const double impulse=-inward+std::max(0.,-inward-240)*.2;
+        const double impulse=-inward+std::max(0.,-inward-240)*hit.restitution;
         vx+=impulse*hit.nx;vz+=impulse*hit.nz;
         const double lever=hit.axle*(fx*hit.nz-fz*hit.nx);
         const double turn=std::clamp(impulse*lever*400/(radius*radius+half_length*half_length),-900.,900.);

@@ -12,6 +12,26 @@ int wmain(int argc,wchar_t** argv) try {
     const auto rom=srf::Rom::load(path);
     if(argc>1 && std::wstring_view(argv[1])==L"--ramps")return ramp_drives::survey(rom,std::cout);
     {
+        const auto half=blend_driver({{0,0},10,65520},{{40,60},20,16},.5);
+        if(half.p.x!=20 || half.p.z!=30 || half.y!=15 || half.yaw!=0)
+            throw std::runtime_error("rival interpolation or heading wrap");
+        // 14 Hz physics, 20 Hz LAN snapshots and a 60 Hz display.
+        RemoteDriver motion;
+        adv::DriverState peer{};peer.level=1;
+        double last=0;
+        for(unsigned frame=0;frame<180;++frame){
+            if(frame%3==0)peer.x=int(frame*adv::hz/60)*100;
+            const auto pose=motion.update(peer,frame/60.);
+            if(frame>20 && (pose.p.x<=last || pose.p.x-last>40 || pose.p.x>peer.x))
+                throw std::runtime_error("LAN rival stalled or jumped between packets");
+            last=pose.p.x;
+        }
+        peer.event=adv::site_count;peer.x=100;
+        if(motion.update(peer,3.).p.x!=100)throw std::runtime_error("LAN grid smeared");
+        peer.x=10000;
+        if(motion.update(peer,3.01).p.x!=10000)throw std::runtime_error("LAN reset smeared");
+    }
+    {
         // Same edges as Gamepad::poll_frontend. No keyboard shortcuts.
         GameHost host;
         host.look=RaceLook::remastered;
@@ -20,6 +40,25 @@ int wmain(int argc,wchar_t** argv) try {
         const auto press=[&](unsigned edge,bool roaming=true){
             return menu.update(host,edge,roaming,false,rom,nullptr);
         };
+        adv::Profile driver;
+        menu.open(driver);press(a);
+        if(menu.page!=IslandPause::events || !menu.selected() || menu.selected()->goal()!=adv::site_count ||
+           press(a)!=IslandPause::route || press(a,false)!=IslandPause::none)throw std::runtime_error("Easy Ride GPS");
+        press(0x10);
+        if(!menu.history || menu.selected() || press(a)!=IslandPause::none)throw std::runtime_error("empty Completed tab");
+        press(0x20);press(down);
+        if(menu.history || menu.selected()->goal()!=adv::ferry)throw std::runtime_error("recommended event navigation");
+        driver.finish_circuit(0,1234,1);
+        driver.reward(adv::ferry_dash,100);
+        menu.open(driver);press(0x200);press(a);
+        if(menu.page!=IslandPause::profile)throw std::runtime_error("Profile unreachable");
+        press(a);
+        if(!menu.history || menu.completed.size()!=2 || menu.selected()->record!=1234 ||
+           menu.selected()->prize.bux!=155)throw std::runtime_error("completed records or repeat payout");
+        press(0x80);
+        if(menu.page!=IslandPause::home || press(0x80)!=IslandPause::resume)throw std::runtime_error("pause back");
+        press(down);press(a);
+        if(menu.page!=IslandPause::settings)throw std::runtime_error("Settings unreachable");
         press(down);
         if(menu.row!=IslandPause::music)throw std::runtime_error("D-pad selected hidden Classic option");
         press(a);
@@ -173,6 +212,30 @@ int wmain(int argc,wchar_t** argv) try {
             };
             if(changed(before,start)>100 || changed(start,mid)<1000 || changed(mid,end)<1000)
                 throw std::runtime_error("biome panorama snapped in style "+std::to_string(unsigned(look)));
+            // Look past the outer wall towards the gantry. Classic used to show
+            // the coastal shader's shade channel as a solid red hillside.
+            const auto& c=island.circuits[0];
+            const auto approach=island.on_circuit(0,c.length-19000,1400);
+            drive.spawn(approach.p,approach.yaw+1200,int(approach.y));
+            scene.select(screen,&c);
+            IslandScenery banks(island,c.origin,false,c.datum,screen.coastal_trees());
+            banks.install(screen,true,&drive);
+            const auto& car=drive.vehicle();
+            auto pose=vehicle_pose(rom,car,car,true,1,std::uint8_t(car.body.word(0x24)>>8));
+            banks.localize(pose,drive.origin());
+            screen.island_weather({},0);
+            scene.draw(screen,std::span(&pose,1),drive,banks.actors(session,1.,0,&drive),true);
+            chase_camera(screen,pose,pose.heading,scene.camera_surface(),scene.camera_course());
+            screen.render();
+            if(!output.empty())screen.screenshot(output/("easy-banks-"+std::to_string(int(look))+".png"));
+            const auto pixels=screen.readback_bgra();
+            unsigned red=0;
+            for(unsigned y=0;y<controls.height;++y)for(unsigned x=0;x<controls.width/3;++x){
+                const auto j=(y*controls.width+x)*4;
+                if(pixels[j+2]>150 && pixels[j+1]<40 && pixels[j]<40)++red;
+            }
+            if(red>500)throw std::runtime_error("red terrain at Easy Ride");
+            drive.spawn({0,-4900},0);
         }
     }
     const auto position=[&](adv::Road road,double chainage){
@@ -463,6 +526,29 @@ int wmain(int argc,wchar_t** argv) try {
         const auto home=island.sites[adv::garage];
         IslandScenery district(island,home,false);
         const auto& scenery=district.contacts();
+        // Use a generated roadside post, including its real scenery walls.
+        // Compare with the exact same approach on bare terrain, tick for tick.
+        std::optional<adv::Point> marker;
+        for(const auto& [bucket,cell]:scenery.cells)for(const auto& t:cell.trees){
+            if(!t.marker || (marker && adv::distance(t.p,home)>=adv::distance(*marker,home)))continue;
+            const auto from=t.p-adv::Point{0,1100};
+            if(!island.water(from) && std::abs(island.ground(from)-t.base)<100)marker=t.p;
+        }
+        if(!marker)throw std::runtime_error("No breakable roadside post");
+        adv::Profile stock;
+        adv::Drive post(rom,island,stock),reference(rom,island,stock);
+        for(int pass=0;pass<2;++pass){
+            const auto from=*marker-adv::Point{0,1100};
+            post.spawn(from,0);reference.spawn(from,0);
+            for(int t=0;t<45 && post.position().z<marker->z+350;++t){
+                post.step(0x10,{},nullptr,&scenery);reference.step(0x10);
+                if(adv::distance(post.position(),reference.position())>.01 ||
+                   post.vehicle().body.word(0x4a)!=reference.vehicle().body.word(0x4a))
+                    throw std::runtime_error("Roadside post changed travel or speed");
+            }
+            if(post.position().z<marker->z+350 || !post.fallen().contains(adv::tree_key(*marker)))
+                throw std::runtime_error("Failed to drive through a rendered post");
+        }
         // Compress the suspension into the public road, away from any imported course.
         drive.spawn(home,adv::garage_heading);
         const auto& vehicle=drive.vehicle();
@@ -518,7 +604,7 @@ int wmain(int argc,wchar_t** argv) try {
         race_camera.view=RaceCamera::chase;
         const auto standing=draw(drive.origin(),"tree-standing");
         drive.spawn(start,0);
-        for(int k=0;k<75 && drive.fallen().empty();++k)drive.step(0x10,{},nullptr,&scenery);
+        for(int k=0;k<75 && !drive.fallen().contains(adv::tree_key(*tree));++k)drive.step(0x10,{},nullptr,&scenery);
         if(!drive.fallen().contains(adv::tree_key(*tree)))throw std::runtime_error("Missed a rendered tree");
         drive.spawn(start,0);
         for(unsigned i=0;i<adv::hz/2;++i)drive.step(0);
@@ -537,6 +623,14 @@ int wmain(int argc,wchar_t** argv) try {
             if(y<87 && pixel==0xff53bcff)++route;
         }
         if(route<60 || gps[74*208+78]!=0xffb6d370)throw std::runtime_error("Missing GPS route or player arrow");
+        adv::Profile cleared;
+        cleared.circuit_best.fill(100);cleared.best.fill(100);
+        adv::Session roaming{island,cleared,{},0,0,{}};
+        if(roaming.waypoint!=adv::no_destination || destination_title(roaming,roaming.waypoint)!=L"Free drive")
+            throw std::runtime_error("fully cleared profile has a stale GPS destination");
+        board.gps(roaming,drive,roaming.waypoint,{});
+        board.map(roaming,drive,roaming.waypoint);
+        if(board.guidance.length)throw std::runtime_error("GPS route left after final race");
         adv::Session race{island,{},std::nullopt,0,0,{}};
         drive.spawn(island.circuits[0].parking(),0);
         if(!race.enter_circuit(0,drive))throw std::runtime_error("Rival GPS fixture did not start");
@@ -550,6 +644,30 @@ int wmain(int argc,wchar_t** argv) try {
         const auto grid=check_field(L"Grid");
         for(unsigned t=0;t<10*adv::hz;++t)race.advance_race(drive,drive.position());
         if(check_field(L"Racing")==grid)throw std::runtime_error("GPS rival never moved");
+        const auto start=island.on_circuit(0,0.);
+        drive.spawn(start.p,start.yaw,int(start.y));
+        auto& field=*race.race;
+        const auto& easy=island.circuits[0];
+        field.rival_progress={15000.,21000.,0.};
+        field.rivals[2].lane=0;field.rivals[2].speed=325.;
+        for(unsigned t=0;t<24;++t){
+            const auto prior=drive.position();
+            drive.step(t<14?0x410:0x10,0,&easy);
+            field.advance_gates(island,prior,drive.position(),int(easy.datum));
+            field.rival_progress[2]=field.progress+1150.;
+            race.draft(drive);
+        }
+        if(!drive.drafting())throw std::runtime_error("no slipstream on starting straight");
+        const auto wake=board.gps(race,drive,adv::site_count,L"Race time   0:02");
+        if(wake[8*208+110]!=0xffb6d370)throw std::runtime_error("drafting boost meter did not light");
+        if(!output.empty()){
+            session.race=field;
+            draw(drive.origin(),"easy-ride-wake");
+            board.event_hud(renderer,session,{},0,drive.ticks(),0,true);
+            renderer.set_bonus_overlay(board.gps(session,drive,adv::site_count,L"Race time   0:02"),15,1,0,{});
+            renderer.render();renderer.screenshot(output/"easy-ride-draft.png");
+            session.race.reset();renderer.clear_bonus_overlay();renderer.pause_panel.clear();
+        }
     }
     if(!output.empty()){
         drive.spawn(island.sites[adv::garage],adv::garage_heading);

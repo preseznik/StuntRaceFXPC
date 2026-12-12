@@ -12,6 +12,14 @@
 namespace {
 using namespace srf::adventure;
 void check(bool value,const char* why){if(!value)throw std::runtime_error(why);}
+unsigned open_loopback(Party& host){
+    // Skip ports already bound by another test or reserved by Windows.
+    for(unsigned i=0;i<8;++i){
+        const unsigned port=30000+(GetCurrentProcessId()+i*997)%16000;
+        if(host.open(true,true,port))return port;
+    }
+    throw std::runtime_error("could not bind a LAN test port");
+}
 // Follow connected segment endpoints, including the public sections of each circuit.
 std::vector<Point> path_between(const Island& island,Point from,Point to){
     std::map<std::pair<long,long>,unsigned> keys;
@@ -267,6 +275,185 @@ void fleet(const srf::Rom& rom,const Island& island) {
     check(!old.fleet && !old.tank && old.credits==980 && old.selected==1 && old.bonus(boost_power)==25,"version 3 migration");
     std::filesystem::remove(path);
 }
+void air_rescue(const srf::Rom& rom,const Island& island){
+    Session a{island},b{island};
+    auto& p=a.profile;
+    p.credits=5000;
+    check(!p.purchase(helicopter),"early Airflap purchase");
+    p.xp=1150;p.best[ferry_dash]=230;p.found=5;p.circuit_best[0]=325;
+    const auto file=std::filesystem::temp_directory_path()/("dispatch-"+std::to_string(GetCurrentProcessId())+".sav");
+    const auto backup=file.string()+".v7.bak";
+    p.save(file);
+    const Profile original=p;
+    check(p.purchase(helicopter) && !p.purchase(helicopter) && p.credits==3900,"Airflap purchase");
+    p.save(file);
+    check(Profile::load(backup)==original && Profile::load(file)==p,"Airflap career migration");
+    Drive lead(rom,island,p);
+    check(lead.switch_to(helicopter) && lead.stopped(),"Airflap takeoff");
+    const auto start=lead.position();
+    const double height=lead.craft()->height;
+    for(unsigned i=0;i<5*hz;++i)lead.step(2);
+    check(distance(lead.position(),start)<1 && std::abs(lead.craft()->height-height)<1,"hover drift");
+    lead.step(0x400);
+    check(lead.craft()->height<height,"climb");
+    lead.step(srf::drift_button);
+    check(std::abs(lead.craft()->height-height)<1,"descent");
+    Party host,guest;
+    const auto fly=[&](Drive& d,Point goal){
+        for(int i=0;i<10000;++i){
+            const auto v=goal-d.position();
+            const auto turn=std::remainder(std::atan2(v.x,v.z)+d.heading(),6.28318530718);
+            const auto range=distance(goal,d.position());
+            if(range<800 && d.stopped())return;
+            const auto steer=std::int16_t(std::clamp(turn*8.,-1.,1.)*32767);
+            const double speed=d.craft()->speed;
+            d.step(std::abs(turn)<.1 && range>450+90*speed*speed/64?0x10:0,steer);
+        }
+        check(false,"Airflap missed approach");
+    };
+    for(unsigned i=0;i<rescue_count;++i)for(unsigned tier=0;tier<3;++tier){
+        check(a.start_job(Party::first_job+i,lead,host) && a.dispatch->tier==tier,"solo dispatch tier");
+        const auto job=*a.dispatch;
+        check(island.water(job.pickup)==(job.job==Job::fire) && !island.water(job.delivery),"dispatch surface");
+        if(job.job==Job::mountain)check(island.district(job.pickup)==whitecap && island.ground(job.pickup)<-1000,"mountain landing");
+        if(job.job==Job::tow){
+            check(island.road_clearance(job.pickup)<1,"stranded car off road");
+            for(const auto& shop:vendors)if(shop.type==Dealer::mechanic)
+                check(distance(job.pickup,job.delivery)<=distance(job.pickup,shop.bay),"wrong mechanic");
+        }
+        fly(lead,job.pickup);
+        for(unsigned t=0;t<job.duration();++t)check(!a.advance_job(lead,host),"paid while high");
+        check(!a.dispatch->hold,"winch reached from cruising height");
+        for(unsigned t=0;t<hz;++t)lead.step(srf::drift_button);
+        for(unsigned t=0;t<job.duration();++t)check(!a.advance_job(lead,host),"paid at pickup");
+        check(a.dispatch->loaded,"winch missed cargo");
+        fly(lead,job.delivery);
+        const auto before=p;
+        for(unsigned t=1;t<=job.duration();++t)check(a.advance_job(lead,host)==(t==job.duration()),"solo delivery");
+        check(!a.dispatch && p.jobs[i]==tier+1 && p.xp>before.xp && p.credits>before.credits,"solo rewards");
+        for(unsigned t=0;t<hz;++t)lead.step(0x400);
+    }
+    p.save(file);
+    check(Profile::load(file)==p && Profile::load(backup)==original,"dispatch records");
+    std::filesystem::remove(file);std::filesystem::remove(backup);
+    b.profile=original;
+    Drive follow(rom,island,b.profile);
+    const unsigned port=open_loopback(host);
+    check(guest.open(false,true,port),"air party");
+    unsigned commands=0,paid=0;
+    const auto exchange=[&](auto ready){
+        for(int i=0;i<400 && !ready();++i){
+            host.update(a.snapshot(lead));
+            if(auto cmd=guest.update(b.snapshot(follow))){
+                if(cmd->destination)check(b.start_job(cmd->destination,follow,guest),"guest dispatch");
+                else b.cancel();
+                ++commands;
+            }
+            paid+=b.advance_job(follow,guest);
+            Sleep(4);
+        }
+        check(ready(),"dispatch packet timeout");
+    };
+    exchange([&]{return guest.seat() && host.size()==2;});
+    check(!a.start_job(Party::first_job,lead,host) && !guest.start(Party::first_job),"unready crew");
+    check(b.profile.purchase(helicopter) && follow.switch_to(helicopter),"guest takeoff");
+    const auto seat=guest.seat();
+    const auto guest_file=file.string()+".guest";
+    exchange([&]{return host.drivers[seat].model==helicopter;});
+    for(unsigned i=0;i<rescue_count;++i){
+        const auto id=Party::first_job+i;
+        check(a.start_job(id,lead,host),"host dispatch");
+        exchange([&]{return b.dispatch && host.drivers[seat].event==int(id);});
+        check(b.dispatch->tier==2 && distance(a.dispatch->pickup,b.dispatch->pickup)<1,"guest route");
+        auto& carrier=i==1?lead:follow;
+        const auto deliver=[&](Point point){
+            fly(carrier,point);
+            for(unsigned t=0;t<hz;++t)carrier.step(srf::drift_button);
+            exchange([&]{return i==1 || distance(host.drivers[seat].pose().p,carrier.position())<2;});
+            unsigned awards=0;
+            for(unsigned t=0;t<5*hz;++t)awards+=a.advance_job(lead,host);
+            return awards;
+        };
+        check(!deliver(a.dispatch->pickup),"early party reward");
+        exchange([&]{return b.dispatch && b.dispatch->loaded;});
+        check(b.dispatch->pilot==(i==1?0:seat) && distance(a.dispatch->goal(),b.dispatch->goal())<1,"shared carrier");
+        const auto pa=p,pb=b.profile;
+        check(deliver(a.dispatch->delivery)==1,"host reward count");
+        exchange([&]{return !b.dispatch && !host.drivers[seat].event;});
+        check(paid==i+1 && commands==i+1 && p.credits==pa.credits+450 && b.profile.credits==pb.credits+450 &&
+              p.xp==pa.xp+225 && b.profile.xp==pb.xp+225 && b.profile.jobs[i]==1,"LAN reward divergence");
+        p.save(file);b.profile.save(guest_file);
+        check(Profile::load(file)==p && Profile::load(guest_file)==b.profile,"LAN career persistence");
+    }
+    std::filesystem::remove(file);std::filesystem::remove(guest_file);
+    check(a.start_job(Party::first_job,lead,host),"redispatch");
+    exchange([&]{return b.dispatch.has_value();});
+    a.cancel();check(host.start(0),"abort job");
+    exchange([&]{return !b.dispatch && !host.drivers[seat].event;});
+    check(a.start_job(Party::first_job,lead,host),"dispatch after cancellation");
+    exchange([&]{return b.dispatch.has_value();});
+    fly(follow,b.dispatch->pickup);
+    exchange([&]{return distance(host.drivers[seat].pose().p,follow.position())<2;});
+    for(unsigned t=0;t<5*hz;++t)a.advance_job(lead,host);
+    check(a.dispatch->loaded && a.dispatch->pilot==seat,"missing guest cargo");
+    guest.leave();
+    for(unsigned t=0;t<100 && host.size()>1;++t){host.update(a.snapshot(lead));Sleep(2);}
+    check(!a.advance_job(lead,host) && !a.dispatch->loaded && !a.dispatch->hold,"lost carrier kept cargo");
+    a.cancel();b.cancel();
+    check(paid==rescue_count && lead.switch_to(coupe) && follow.switch_to(coupe),"abort paid or locked wheel");
+    std::cout<<"Airflap: nine solo routes and three UDP jobs, both carriers, separate saves, cancel and disconnect passed\n";
+
+    host.leave();
+    p=original;p.xp=3900;b.profile=p;
+    constexpr auto invasion_id=Party::first_job+unsigned(Job::invasion);
+    check(p.purchase(tern) && lead.switch_to(tern) && !a.start_job(invasion_id,lead,host),"timed jet entered invasion");
+    check(p.purchase(solar_tern) && b.profile.purchase(solar_tern),"Solar Tern unlock");
+    const auto launch=[&](Drive& drive,unsigned vendor){
+        drive.spawn(vendors[vendor].bay,49152);
+        check(drive.switch_to(solar_tern),"Solar Tern launch");
+    };
+    const auto chase=[&]{
+        for(unsigned t=0;t<120*hz;++t){
+            const auto v=a.dispatch->goal()-lead.position();
+            const auto turn=std::remainder(std::atan2(v.x,v.z)+lead.heading(),6.28318530718);
+            lead.step(srf::drift_button,std::int16_t(std::clamp(turn*8.,-1.,1.)*32767));
+            if(a.advance_job(lead,host))return;
+        }
+        check(false,"invasion timeout");
+    };
+    for(unsigned vendor:{2u,5u,7u}){
+        launch(lead,vendor);
+        check(a.start_job(invasion_id,lead,host),"invasion start");
+        const auto before=p;
+        for(unsigned t=0;t<hz;++t){lead.step(0);check(!a.advance_job(lead,host),"early invasion payout");}
+        check(!a.dispatch->invasion->cleared,"flying through saucer counted as pulse");
+        chase();
+        check(!a.dispatch && p.jobs.back()==before.jobs.back()+1 && p.credits>before.credits,"missing invasion payout");
+    }
+    p.save(file);
+    check(Profile::load(file)==p && !p.owns(helicopter),"jet-only career");
+    std::filesystem::remove(file);
+    launch(lead,2);launch(follow,7);
+    check(host.open(true,true,port+1) && guest.open(false,true,port+1),"invasion loopback");
+    exchange([&]{return guest.seat() && host.size()==2;});
+    check(a.start_job(invasion_id,lead,host),"LAN invasion");
+    exchange([&]{return b.dispatch.has_value();});
+    follow.step(srf::drift_button);
+    exchange([&]{return host.drivers[guest.seat()].action;});
+    for(unsigned i=0;i<8 && !a.dispatch->invasion->cleared;++i)a.advance_job(lead,host);
+    check(a.dispatch->invasion->cleared==1 && a.dispatch->pilot==guest.seat(),"guest pulse missed");
+    exchange([&]{return b.dispatch->invasion->cleared==1;});
+    check(distance(a.dispatch->goal(),b.dispatch->goal())<1 && b.dispatch->invasion->fast(),"fast saucer diverged");
+    follow.step(0);
+    exchange([&]{return !host.drivers[guest.seat()].action;});
+    launch(lead,7);
+    const auto pa=p,pb=b.profile;
+    chase();
+    exchange([&]{return !b.dispatch && !host.drivers[guest.seat()].event;});
+    check(paid==job_count && p.credits==pa.credits+450 && b.profile.credits==pb.credits+450 &&
+          p.xp==pa.xp+225 && b.profile.xp==pb.xp+225,"invasion payout");
+    std::cout<<"Solar Tern: three solo tiers, shared slow/fast saucers and LAN rewards passed\n";
+}
 void career(const Island& island) {
     const auto fixture=std::filesystem::temp_directory_path()/("upgrade-"+std::to_string(GetCurrentProcessId())+".sav");
     {
@@ -294,11 +481,11 @@ void career(const Island& island) {
     converted.save(fixture);
     auto v6=fixture;v6+=".v6.bak";
     check(Profile::load(v6)==converted && Profile::load(fixture)==converted,"version 6 backup or reload");
-    std::ofstream(fixture)<<"ADVENTURE8\n";
+    std::ofstream(fixture)<<"ADVENTURE9\n";
     bool protected_save=false;
     try{converted.save(fixture);}catch(const std::runtime_error&){protected_save=true;}
     std::string header;std::ifstream(fixture)>>header;
-    check(protected_save && header=="ADVENTURE8","newer save overwritten");
+    check(protected_save && header=="ADVENTURE9","newer save overwritten");
     std::filesystem::remove(fixture);std::filesystem::remove(v6);
     Session s{island,{},std::nullopt,0,0,{}};
     check(!s.start(star_run) && !s.start(downhill) && !s.start(island_run),"skill events open on a fresh save");
@@ -322,10 +509,22 @@ void career(const Island& island) {
     exploring.profile.xp=650;
     check(exploring.profile.unlocked(downhill) && !exploring.profile.unlocked(island_run),"XP alternate unlock or finale prerequisite failed");
     check(!s.start(island_run),"Island Run unlocked early");
+    {
+        Profile p;
+        check(p.next_race()==site_count,"new driver must start with Easy Ride");
+        p.circuit_best[0]=p.circuit_best[1]=p.circuit_best[2]=100;
+        check(p.next_race()==sound_start,"GPS recommended a locked circuit");
+        p.best[sound_sprint]=100;
+        check(p.next_race()==ferry,"GPS skipped a remaining challenge");
+        p.circuit_best.fill(100);p.best.fill(100);
+        check(p.next_race()==no_destination,"GPS still routes to a completed race");
+    }
     for(auto e:{ferry_dash,star_run,downhill,island_run}) {
+        s.waypoint=ferry+unsigned(e);
         check(s.start(e),"failed to start");
         for(const auto point:island.gates[e])s.tick(point);
         check(!s.active && s.profile.best[e],"missing record");
+        check(s.waypoint==s.profile.next_race() && s.waypoint==site_count,"stale time trial GPS");
         if(e!=island_run)check(s.unlock_ticks && !s.unlock_notice.empty(),"event unlock was silent");
         if(e==star_run){check(s.profile.credits==600,"first-clear balance");check(s.profile.purchase(1),"4WD purchase");}
     }
@@ -564,6 +763,7 @@ void circuits(const srf::Rom& rom,const Island& island){
         Profile licensed;licensed.xp=3900;
         Drive probe(rom,island,licensed);
         Session timed{island,licensed,{},0,0,{}};
+        timed.waypoint=site_count+i;
         probe.spawn(c.parking()+Point{150,-120},0);
         const auto start_spot=probe.position();
         check(timed.enter_circuit(i,probe),"licensed driver could not enter");
@@ -573,6 +773,9 @@ void circuits(const srf::Rom& rom,const Island& island){
         for(unsigned gate=timed.race->passed;gate<2*c.count && timed.race;++gate){
             const auto& road=island.roads[c.first+gate%c.count];
             const double end=road.chainage+distance(road.a,road.b);
+            const auto arriving=island.on_circuit(i,end-.01,90,true);
+            const auto leaving=island.on_circuit(i,end+.01,90,true);
+            check(std::abs(int(std::int16_t(leaving.yaw-arriving.yaw)))<32,"AI heading jumped at gate");
             // The final Easy Ride straight narrows to half width. A wide line
             // on the grass is still inside its continuous painted walls.
             const double outside=!i && gate%c.count>=56 && gate%c.count<=60?(gate<c.count?1620.:-1620.):0.;
@@ -590,6 +793,7 @@ void circuits(const srf::Rom& rom,const Island& island){
             check(!timed.advance_race(probe,probe.position()),"duplicate finish");
         }
         check(!timed.race && timed.profile==paid,"finish did not release driver or paid twice");
+        check(timed.waypoint==site_count+(i==0) && timed.waypoint==timed.profile.next_race(),"stale circuit GPS");
         check(island.parking_at(probe.position())==i && distance(probe.position(),start_spot)<1.,
               "did not return to the parked start position");
     }
@@ -704,6 +908,7 @@ void circuits(const srf::Rom& rom,const Island& island){
     check(session.enter_circuit(0,driver),"could not re-enter");
     for(unsigned i=0;i<3*hz;++i)session.advance_race(driver,driver.position());
     // Drive both laps using the same fixed-step physics and event state as the game.
+    std::array<unsigned,3> rival_finish{};
     bool reset=false;
     for(unsigned i=0;i<12*60*hz && session.race;++i){
         const auto previous=driver.position();
@@ -731,6 +936,8 @@ void circuits(const srf::Rom& rom,const Island& island){
         if(driver.recovered)std::cerr<<"Crash at "<<race.passed<<" xy "<<previous.x<<","<<previous.z<<"\n";
         check(!driver.recovered,"circuit driver crashed");
         session.advance_race(driver,previous);
+        for(unsigned slot=0;slot<3;++slot)
+            if(!rival_finish[slot] && race.rival_progress[slot]>=2*c.length)rival_finish[slot]=race.ticks;
     }
     if(session.race){
         const auto& g=island.roads[c.first+session.race->passed%c.count];
@@ -740,6 +947,8 @@ void circuits(const srf::Rom& rom,const Island& island){
     if(session.race)std::cerr<<"Stalled at gate "<<session.race->passed<<" of "<<2*c.count<<" progress "<<session.race->progress<<" car "<<driver.position().x<<","<<driver.position().z<<"\n";
     check(reset && !session.race && session.profile.circuit_best[0] && session.profile.xp>=200,"two-lap native race failed");
     std::cout<<"Easy Ride: two native laps in "<<session.profile.circuit_best[0]/double(hz)<<" s, "<<session.notice<<"\n";
+    for(unsigned i=0;i<3;++i)if(rival_finish[i])
+        std::cout<<"Easy Ride rival "<<i+1<<" finished in "<<rival_finish[i]/double(hz)<<" s\n";
     session.profile.xp=3900;
     check(session.start(star_run),"start quarry");
     session.tick(island.gates[star_run].front());
@@ -750,13 +959,198 @@ void circuits(const srf::Rom& rom,const Island& island){
     std::cout<<circuit_count<<" source layouts, "<<std::accumulate(island.circuits.begin(),island.circuits.end(),0u,[](unsigned n,const auto& circuit){return n+unsigned(circuit.ramps.size());})<<" public ramps, eight XP levels, and both prior save formats verified\n";
     std::cout<<"Easy Ride re-entry, below-deck rescue, lap two reset and timed checkpoint reset passed\n";
 }
+void driving_boost(const srf::Rom& rom,const Island& island){
+    const auto& easy=island.circuits[0];
+    for(bool circuit:{false,true}){
+        Session s{island,{}};
+        Drive car(rom,island,s.profile);
+        const auto* course=circuit?&easy:nullptr;
+        if(circuit){
+            check(s.grid_party(0,car),"draft grid");
+            s.race->countdown=0;
+        }else car.spawn({0,-4900},0);
+        for(int i=0;i<14;++i)car.step(0x410,0,course);
+        for(int i=0;i<12;++i)car.step(0x10|srf::drift_button,11000,course);
+        const auto reserve=car.boost_left();
+        check(car.vehicle().drift_charge_ticks==12 && !car.drift_reward(),"drift charged without release");
+        car.step(0x10,0,course);
+        check(car.drift_reward() && car.boost_left()==reserve+18,"missing or duplicate powerslide refill");
+        const auto paid=car.boost_left();
+        car.step(0x10,0,course);
+        check(car.boost_left()<=paid+1,"drift paid twice");
+    }
+    Session s{island,{}};
+    Drive car(rom,island,s.profile);
+    // Even on Bonus Trax, Adventure cars must be able to spend and earn fuel.
+    for(const auto& course:island.circuits){
+        const auto& start=course.grid.front();
+        car.spawn(start.p,start.yaw,int(start.y));
+        for(unsigned t=0;t<hz;++t)car.step(0x410,0,&course);
+        check(car.boost_left()<384,"Adventure car inherited unlimited boost");
+    }
+    check(s.grid_party(0,car),"slipstream grid");
+    auto& r=*s.race;
+    r.countdown=0;r.ticks=1;
+    const auto center=island.on_circuit(0,0.);
+    car.spawn(center.p,center.yaw,int(center.y));
+    for(int i=0;i<14;++i)car.step(0x410,0,&easy);
+    // Keep an AI car just ahead on the Easy Ride starting straight.
+    r.rivals[2].speed=325.;r.rivals[2].lane=0;
+    for(unsigned i=1;i<=srf::draft_required_ticks;++i){
+        const auto previous=car.position();
+        car.step(0x10,0,&easy);
+        r.advance_gates(island,previous,car.position(),int(easy.datum));
+        r.rival_progress[2]=r.progress+950.;
+        const auto before=car.boost_left();
+        s.draft(car);
+        const bool ready=i==srf::draft_required_ticks;
+        check(car.drafting()==ready && car.boost_left()==before+(ready?3:0),"AI drafting threshold or refill");
+    }
+    car.step(0x410,0,&easy);
+    const auto spent=car.boost_left();s.draft(car);
+    check(car.drafting() && car.boost_left()==spent,"drafting cancelled boost cost");
+    r.rivals[2].speed=0;s.draft(car);
+    check(!car.vehicle().draft_ticks,"parked rival gave draft");
+    auto& front=r.guests[2];
+    const auto reject=[&](int side,int dy,int forward,int yaw){
+        front=s.snapshot(car);front.x+=side;front.z+=forward;front.y+=dy;front.yaw+=yaw;
+        s.draft(car);
+        check(!car.vehicle().draft_ticks,"invalid slipstream");
+    };
+    reject(440,0,900,0);reject(0,300,900,0);reject(0,0,900,32768);
+    reject(0,0,65536+900,0);reject(0,0,-900,0);
+    std::cout<<"Drafting behind AI, rebased coordinates, boost cost and drift refills passed\n";
+}
+void passing(const srf::Rom& rom,const Island& island){
+    for(bool circuit:{true,false}){
+        Session s{island,{}};Drive d(rom,island,s.profile);
+        if(circuit){check(s.grid_party(0,d),"passing grid");s.race->countdown=0;}
+        else check(s.start(sound_sprint),"passing sprint");
+        auto& along=circuit?s.race->rival_progress:s.sprint->rival_progress;
+        auto& cars=circuit?s.race->rivals:s.sprint->rivals;
+        const auto at=[&](double progress){return circuit?island.on_circuit(0,progress):island.on_sprint(sound_sprint,progress,0);};
+        const auto lead=at(7200.);
+        d.spawn(lead.p,lead.yaw,int(lead.y));
+        along={14500.,21000.,4400.};cars[2].lane=0;cars[2].speed=315.;
+        bool clear=false;
+        for(unsigned t=0;t<3*hz;++t){
+            const int last=cars[2].lane;
+            if(circuit)s.advance_race(d,d.position());else s.tick(d.position(),&d);
+            check(std::abs(cars[2].lane-last)<=55,"instantaneous passing move");
+            if(std::abs(along[2]-7200.)<270)clear=std::abs(cars[2].lane)>=250;
+        }
+        check(clear && along[2]>9500 && std::abs(cars[2].lane)<100,"AI did not clear the player and merge");
+        // A slower AI ahead and a third car alongside occupy two lanes.
+        // Wait when the player fills the remaining one, then take that gap.
+        const auto block=circuit?island.on_circuit(0,6000.,-390.):island.on_sprint(sound_sprint,6000.,390.);
+        d.spawn(block.p,block.yaw,int(block.y));
+        cars={};along={6750.,6000.,6000.};
+        cars[0].speed=80.;cars[1].lane=-390;cars[1].speed=cars[2].speed=420.;
+        const auto step=[&]{if(circuit)s.advance_race(d,d.position());else s.tick(d.position(),&d);};
+        step();
+        check(cars[2].speed<400 && !cars[2].lane && along[2]<along[0],"AI forced a blocked pass");
+        const auto start=at(0.);
+        d.spawn(start.p,start.yaw,int(start.y));
+        for(unsigned t=0;t<2*hz && along[2]<along[0];++t)step();
+        check(along[2]>along[0] && cars[2].lane>=250,"AI failed to pass a slower rival on the open side");
+    }
+    std::cout<<"Circuit and sprint AI waited for a gap, passed the player and other AI, and merged\n";
+}
+void opponent_pace(const srf::Rom& rom,const Island& island){
+    Profile stock,veteran;
+    veteran.xp=3900;
+    auto tuned=veteran;tuned.tiers.fill(3);
+    // Measure the actual race update, keeping the local car on its grid slot.
+    const auto finish=[&](unsigned track,const Profile& profile){
+        Session session{island,profile};
+        Drive car(rom,island,session.profile);
+        const bool circuit=track<circuit_count;
+        if(circuit)check(session.grid_party(track,car),"pace test circuit locked");
+        else check(session.start(Event(sound_sprint+track-circuit_count)),"pace test sprint locked");
+        const double length=circuit?2*island.circuits[track].length:island.sprints[track-circuit_count].length();
+        while(session.countdown())session.advance_race(car,car.position());
+        std::array<unsigned,3> times{};
+        for(unsigned t=1;t<=300*hz;++t){
+            if(circuit)session.advance_race(car,car.position());
+            else session.tick(car.position());
+            for(unsigned i=0;i<times.size();++i){
+                const double along=circuit?session.race->rival_progress[i]:session.sprint_distance(i);
+                if(!times[i] && along>=length)times[i]=t;
+            }
+            if(std::ranges::all_of(times,[](unsigned n){return n!=0;}))return times;
+        }
+        for(unsigned i=0;i<3;++i){
+            const auto& car=circuit?session.race->rivals[i]:session.sprint->rivals[i];
+            std::cerr<<"rival "<<i<<" along "<<(circuit?session.race->rival_progress[i]:session.sprint_distance(i))
+                     <<" / "<<length<<" lane "<<car.lane<<" speed "<<car.speed<<"\n";
+        }
+        throw std::runtime_error("opponent never finished on course "+std::to_string(track));
+    };
+    const auto first=finish(0,stock);
+    check(first[2]>55*hz && first[2]<75*hz && first[2]<first[1] && first[1]<first[0],"Easy Ride starter field");
+    // Test Run has a long gap in the steering data. Check all three lanes
+    // between gates, where a straight interpolation used to cross the infield.
+    const auto& practice=island.circuits[test_run];
+    const auto& gap=island.roads[practice.first+1];
+    for(double d=0;d<distance(gap.a,gap.b);d+=200.)for(double lane:{270.,-230.,90.}){
+        const auto pose=island.on_circuit(test_run,gap.chainage+d,lane,true);
+        check(practice.pavement(pose.p,pose.y).has_value(),"Test Run rival left the road");
+    }
+    for(unsigned track=0;track<circuit_count+island.sprints.size();++track){
+        const auto experienced=finish(track,veteran),upgraded=finish(track,tuned);
+        for(unsigned i=0;i<3;++i)check(upgraded[i]<experienced[i],"upgrades did not improve opponent pace");
+        if(track==0){
+            check(experienced[2]<first[2] && upgraded[2]>47*hz,"level scaling or unreachable pace");
+            std::cout<<"Easy Ride leader, stock level 1 / 8 and tuned 8: "<<first[2]/double(hz)<<" / "
+                     <<experienced[2]/double(hz)<<" / "<<upgraded[2]/double(hz)<<" s\n";
+        }else if(track==unsigned(srf::CourseId::big_ravine)){
+            check(std::ranges::min(upgraded)>93*hz,"Big Ravine leader beat the reference drive");
+        }else if(track==unsigned(srf::CourseId::kasumi_loop)){
+            check(std::ranges::min(upgraded)>81*hz,"Kasumi leader beat the reference drive");
+        }else if(track>=circuit_count){
+            // Clean, fully upgraded Coupé runs in physics ticks, in sprint order.
+            constexpr unsigned clean[]{344,407,396};
+            static_assert(std::size(clean)==event_count-sound_sprint);
+            check(std::ranges::min(upgraded)>clean[track-circuit_count],"sprint leader beat the reference drive");
+        }
+    }
+    // Isolate each line so a faster engine cannot hide an ineffective tire or boost tier.
+    const auto measure=[](const Profile& p){
+        RivalDriver r;
+        const auto setup=p.rival_setup();
+        const auto straight=[&](RivalDriver::Leg leg){return r.advance(setup,2,leg,0.,0.);};
+        double peak=0;
+        for(unsigned t=0;t<45*hz;++t)peak=std::max(peak,straight(RivalDriver::opening_lap));
+        const double cruise=r.speed;
+        const auto spent=r.boost_used;
+        for(unsigned t=0;t<45*hz;++t)straight(RivalDriver::final_lap);
+        check(spent && r.boost_used>=spent*2 && r.speed==cruise,"boost did not last into lap two or never ran out");
+        const auto total=r.boost_used;
+        for(unsigned t=0;t<2*hz;++t)r.advance(setup,2,RivalDriver::final_lap,.25,.25);
+        check(r.speed<cruise && r.boost_used==total,"failed to slow for corner");
+        return std::array<double,upgrade_count>{double(total),peak,r.speed,cruise};
+    };
+    const auto base=measure(stock);
+    for(auto line:{engine,tires,boost_duration,boost_power}){
+        auto p=stock;
+        for(unsigned tier=1;tier<=3;++tier){
+            const auto prior=measure(p);
+            p.tiers[line]=tier;
+            const auto current=measure(p);
+            check(current[line]>prior[line],"rival upgrade tier had no effect");
+            if(line==engine)check(std::abs(current[engine]/base[engine]-1.-p.bonus(engine)/200.)<.001,
+                                  "rival matched more or less than half the engine bonus");
+        }
+    }
+}
 }
 int wmain() try {
     using namespace srf::adventure;
     const auto path=_wgetenv(L"SRF_ROM");
     if(!path)return 77;
     const auto rom=srf::Rom::load(path);
-    Island island(rom);career(island);properties(rom,island);reversing(rom,island);fleet(rom,island);drive_banks(rom,island);circuits(rom,island);shoulders(rom,island);
+    Island island(rom);air_rescue(rom,island);career(island);properties(rom,island);reversing(rom,island);fleet(rom,island);drive_banks(rom,island);circuits(rom,island);shoulders(rom,island);
+    driving_boost(rom,island);passing(rom,island);opponent_pace(rom,island);
     {
         const auto& easy=island.circuits[0];
         const auto pump=easy.origin+Point{-23808,10432};
@@ -848,8 +1242,8 @@ int wmain() try {
     }
     {
         Party host,guest,second;
-        const unsigned port=49000+GetCurrentProcessId()%12000;
-        check(host.open(true,true,port) && guest.open(false,true,port) && second.open(false,true,port),"party loopback");
+        const unsigned port=open_loopback(host);
+        check(guest.open(false,true,port) && second.open(false,true,port),"party loopback");
         Session a{island,{},std::nullopt,0,0,{}},b{island,{},std::nullopt,0,0,{}};
         Drive lead(rom,island,a.profile),follow(rom,island,b.profile);
         lead.sync_bridge(15*hz);
@@ -861,18 +1255,64 @@ int wmain() try {
         const std::array players{lead.position(),follow.position(),inland};
         SharedWorld distant;
         auto away=b.snapshot(follow);away.x=int(inland.x);away.z=int(inland.z);
+        b.profile.xp=3900;b.profile.tiers.fill(3); // Mixed party: levels 1, 8 and 1.
         weather.traffic.step_near(island,players,lead.bridge_clock());
         unsigned starts=0,command=0;
         auto exchange=[&](auto ready){
             for(int n=0;n<100 && !ready();++n){
-                host.update(a.snapshot(lead),&weather);
-                if(auto next=guest.update(b.snapshot(follow),&remote)){++starts;command=next->destination;}
+                host.update(a.snapshot(lead),&weather,a.race_frame());
+                if(auto next=guest.update(b.snapshot(follow),&remote,b.race_frame())){++starts;command=next->destination;}
                 second.update(away,&distant);Sleep(10);
             }
             if(!ready())std::cerr<<"party sizes "<<host.size()<<" "<<guest.size()<<" "<<second.size()
                 <<" starts "<<starts<<" lead "<<lead.position().x<<","<<lead.position().z
                 <<" guest "<<follow.position().x<<","<<follow.position().z<<"\n";
             check(ready(),"party message timeout");
+        };
+        const auto check_wake_and_pass=[&]{
+            const bool circuit=a.race.has_value();
+            const auto pose=[&](double along){
+                return circuit?island.on_circuit(0,along):island.on_sprint(sound_sprint,along,0);
+            };
+            const auto spawn=[](Drive& d,TrackPose at){d.spawn(at.p,at.yaw,int(at.y));};
+            // Swap which peer is in the wake. Use matched cars and wait for
+            // each distinct position to traverse both loopback sockets.
+            const auto tiers=b.profile.tiers;
+            b.profile.tiers.fill(0);
+            spawn(lead,pose(circuit?950.:0.));spawn(follow,pose(circuit?0.:950.));
+            const auto* road=circuit?&island.circuits[0]:nullptr;
+            const auto sync=[&]{
+                exchange([&]{return distance(guest.drivers[0].pose().p,lead.position())<2 &&
+                    distance(host.drivers[guest.seat()].pose().p,follow.position())<2;});
+                a.peers(host);b.peers(guest);
+            };
+            for(unsigned t=0;t<14+srf::draft_required_ticks;++t){
+                const auto input=t<14?0x410:0x10;
+                lead.step(input,0,road);follow.step(input,0,road);
+                if(t<14)continue;
+                sync();
+                auto& behind=circuit?follow:lead;
+                const auto fuel=behind.boost_left();
+                a.draft(lead,&host);b.draft(follow,&guest);
+                if(t+1==14+srf::draft_required_ticks)
+                    check(behind.drafting() && behind.boost_left()==fuel+3,"missing LAN slipstream refill");
+            }
+            b.profile.tiers=tiers;
+            if(!circuit && !a.sprint)return; // Only the two human drivers in free roam.
+            // Put a guest on the racing line and let the host steer a CPU past.
+            spawn(lead,pose(0));spawn(follow,pose(7200));sync();
+            auto& along=circuit?a.race->rival_progress:a.sprint->rival_progress;
+            auto& cars=circuit?a.race->rivals:a.sprint->rivals;
+            along[2]=4400.;cars[2]={};cars[2].speed=315.;
+            for(unsigned t=0;t<9;++t){
+                if(circuit)a.advance_race(lead,lead.position());else a.tick(lead.position(),&lead);
+            }
+            exchange([&]{return guest.field.cars[2].progress==a.race_frame().cars[2].progress;});
+            b.peers(guest);
+            const auto x=circuit?a.race->opponent(island,2):a.sprint_opponent(2);
+            const auto y=circuit?b.race->opponent(island,2):b.sprint_opponent(2);
+            check(along[2]>7200 && std::abs(cars[2].lane)>=250 && distance(x.p,y.p)<2,
+                  "host and guest did not see the same overtake");
         };
         exchange([&]{return guest.size()==3 && second.size()==3;});
         check(guest.seat()!=second.seat() && guest.seat() && host.size()==3,"duplicate seats");
@@ -903,7 +1343,9 @@ int wmain() try {
         check(host.start(site_count),"group start");
         exchange([&]{return starts==1;});
         check(remote.traffic.cars().empty(),"stale visible traffic on group entry");
-        check(command==site_count && a.grid_party(0,lead,0) && b.grid_party(0,follow,guest.seat()),"party grid");
+        check(command==site_count && a.grid_party(0,lead,&host) && b.grid_party(0,follow,&guest),"party grid");
+        const RivalSetup mixed{3,{25,18,10,10}};
+        check(a.race->setup==mixed && b.race->setup==mixed,"LAN field did not use the same averaged upgrades");
         exchange([&]{return host.drivers[guest.seat()].event==site_count && guest.drivers[0].event==site_count;});
         a.peers(host);b.peers(guest);
         check(distance(lead.position(),follow.position())>100 && starts==1,"duplicate spawn or repeat start");
@@ -913,7 +1355,13 @@ int wmain() try {
             a.advance_race(lead,lead.position());
             b.advance_race(follow,follow.position());
         }
+        exchange([&]{return guest.field.cars[2].progress==a.race_frame().cars[2].progress;});
+        b.peers(guest);
+        b.advance_race(follow,follow.position());
         check(a.race->place<b.race->place,"stationary host and guest shared a position");
+        check(b.race->remote && a.race->rival_progress[2]>0 && std::abs(a.race->rival_progress[2]-b.race->rival_progress[2])<1. &&
+              a.race->rivals[2].boost_used==b.race->rivals[2].boost_used,"LAN circuit pace diverged");
+        check_wake_and_pass();
         b.reset(follow);check(distance(follow.position(),island.circuits[0].grid[guest.seat()].p)<2,"reset to host");
         const auto& circuit=island.circuits[0];
         const auto finish=[&](Session& session,Drive& car){
@@ -931,11 +1379,13 @@ int wmain() try {
             for(unsigned tick=0;tick<CircuitRace::celebration;++tick)
                 check(!session.advance_race(car,car.position()),"duplicate LAN circuit payout");
             check(!session.race && session.profile==paid && island.parking_at(car.position())==0,"LAN bay return");
+            check(session.waypoint==site_count+1,"LAN driver still routed to Easy Ride");
         };
         finish(b,follow);
         exchange([&]{return host.drivers[guest.seat()].finished==site_count && !host.drivers[guest.seat()].event;});
         a.peers(host);
         check(a.race->rival_progress[guest.seat()-1]>2*circuit.length,"lost guest finish");
+        check(a.race->setup==mixed,"guest finish changed the host's competitors");
         check(distance(a.race->opponent(island,guest.seat()-1).p,follow.position())<2,"racing host lost returning guest");
         finish(a,lead);
         check(distance(lead.position(),follow.position())>200,"LAN finishers returned on top of each other");
@@ -945,13 +1395,30 @@ int wmain() try {
         exchange([&]{return host.drivers[guest.seat()].event==0;});
         check(host.start(sound_start),"host failed to book sprint");
         exchange([&]{return starts==3;});
-        check(command==sound_start && a.start(sound_sprint) && b.start(sound_sprint,guest.seat()),"sprint start command");
+        check(command==sound_start && a.start(sound_sprint,&host) && b.start(sound_sprint,&guest),"sprint start command");
+        check(a.sprint->setup==b.sprint->setup && a.sprint->setup.bonus==mixed.bonus,"LAN sprint pace mismatch");
         a.reset(lead);b.reset(follow);
         exchange([&]{return host.drivers[guest.seat()].event==sound_start && guest.drivers[0].event==sound_start;});
         a.peers(host);b.peers(guest);
         check(distance(lead.position(),follow.position())>300 &&
               distance(a.sprint_opponent(guest.seat()-1).p,follow.position())<2,"LAN sprint lost guest grid spot");
+        for(unsigned t=0;t<10*hz;++t){a.tick(lead.position());b.tick(follow.position());}
+        exchange([&]{return guest.field.cars[2].progress==a.race_frame().cars[2].progress;});
+        b.peers(guest);
+        check(b.sprint->remote && a.sprint_distance(2)>0 && std::abs(a.sprint_distance(2)-b.sprint_distance(2))<1. &&
+              a.sprint->rivals[2].boost_used>0 && a.sprint->rivals[2].boost_used==b.sprint->rivals[2].boost_used,
+              "LAN sprint opponents diverged");
+        check_wake_and_pass();
+        for(auto p:island.gates[sound_sprint])a.tick(p,&lead);
+        check(a.sprint->finished,"host did not finish sprint");
+        exchange([&]{return guest.field.owner==guest.seat() && second.field.owner==guest.seat();});
+        b.peers(guest);
+        const auto last=b.sprint_distance(2);
+        b.tick(follow.position(),&follow);
+        check(!b.sprint->remote && b.sprint_distance(2)>last,"AI stalled after LAN host finished");
+        std::cout<<"LAN host and guest drafted, passed and handed off the field after the finish\n";
         a.cancel();b.cancel();
+        check_wake_and_pass();
         guest.leave();second.leave();exchange([&]{return host.size()==1;});
         std::cout<<"LAN loopback: three drivers, near and distant traffic, storm and tornado, bridge, unlocks, grid, finish and leave passed\n";
     }
@@ -1151,6 +1618,26 @@ int wmain() try {
         if(lower==0)check(island.surface(center,-100,lower,false).y>500,"raised bridge blocks river");
         jump.step(0);
     }
+    for(int dir:{-1,1}){
+        const double hinge=dir>0?river_south:river_north;
+        Drive crossing(rom,island,session.profile);
+        crossing.spawn({0,hinge-dir*2100},dir>0?0:32768);
+        crossing.sync_bridge(14*hz);
+        bool reached=false,bounced=false;
+        for(unsigned t=0;t<5*hz;++t){
+            crossing.step(0x410);
+            const auto gap=dir*(hinge-crossing.position().z);
+            reached|=gap<260;
+            bounced|=reached && dir*std::int16_t(crossing.vehicle().body.word(0x32))<0;
+            check(gap>0 && !crossing.rescue() && !crossing.recovered,"crossed a raised drawbridge");
+        }
+        check(reached && bounced,"no raised drawbridge impact");
+        for(unsigned t=0;t<8*hz && dir*(crossing.position().z-hinge)<1500;++t){
+            crossing.step(0x10);
+            check(!crossing.rescue() && !crossing.recovered,"fell through lowering bridge");
+        }
+        check(dir*(crossing.position().z-hinge)>=1500,"drawbridge stayed blocked after lowering");
+    }
     jump.spawn({3200,6300},0);
     bool splashed=false;
     for(unsigned t=0;t<3*hz && !splashed;++t){jump.step(0x10);splashed=jump.rescue().has_value();}
@@ -1209,6 +1696,7 @@ int wmain() try {
         Drive d(rom,island,run.profile);
         check(run.profile.unlocked(e)==(e==sound_sprint),"incorrect sprint lock");
         run.profile.xp=650;
+        run.waypoint=ferry+unsigned(e);
         check(run.start(e),"sprint locked");
         run.reset(d);
         const auto& road=island.sprints[e-sound_sprint];
@@ -1218,6 +1706,7 @@ int wmain() try {
         for(unsigned i=0;i<3*hz;++i)run.tick(d.position());
         tour(island,d,road.path,&run);
         check(run.sprint && run.sprint->finished && run.profile.best[e] && run.profile.credits==300,"sprint did not finish");
+        check(run.waypoint==site_count,"stale sprint GPS");
         check(distance(run.sprint_opponent(0).p,rival)>10000 && run.sprint->place<=4,"sprint opponents stalled");
         const auto paid=run.profile;
         for(unsigned i=0;i<CircuitRace::celebration;++i)run.tick(d.position());

@@ -8,7 +8,7 @@ namespace srf::adventure {
 namespace {
 // Windows LAN peers use the same little-endian, fixed-width protocol. A fresh
 // random cookie separates reconnects. Do not accept arbitrary internet senders.
-constexpr unsigned protocol=0x33585441; // ATX3 adds sprint destinations.
+constexpr unsigned protocol=0x36585441; // ATX6 shares drafting speed and CPU passing moves.
 // Quantized world-space contacts fit a full local traffic view in one UDP datagram.
 // Clients send only the driver header and cannot author the environment.
 struct Motor {
@@ -21,12 +21,14 @@ struct Motor {
 struct Packet {
     unsigned version=protocol,cookie{},sequence{},seat{},serial{},destination{},age{},leaving{};
     std::array<DriverState,Party::slots> drivers{};
+    RivalSetup rivals{};
+    RaceFrame field{};
     unsigned tick{},count{};
     int funnel_x{},funnel_z{};
     std::array<Motor,40> cars{};
 };
 constexpr int header_bytes=offsetof(Packet,tick);
-static_assert(sizeof(Packet)<=1200 && header_bytes==208);
+static_assert(sizeof(Packet)<=1200 && header_bytes==224);
 void sample_world(Packet& p,const SharedWorld& world,Point eye){
     p.tick=world.tick;p.funnel_x=int(world.front.center.x);p.funnel_z=int(world.front.center.z);
     p.count=0;
@@ -62,21 +64,34 @@ bool local(unsigned ip){
 bool same(sockaddr_in a,sockaddr_in b){
     return a.sin_addr.s_addr==b.sin_addr.s_addr && a.sin_port==b.sin_port;
 }
+bool valid_bonuses(const std::array<std::uint8_t,upgrade_count>& bonus){
+    for(unsigned i=0;i<upgrade_count;++i)if(bonus[i]>upgrades[i].percent.back())return false;
+    return true;
+}
 bool valid(const DriverState& d){
     return d.x>=-1600000 && d.x<=1600000 && d.z>=-650000 && d.z<=2100000 &&
-        d.y>=-60000 && d.y<=32000 && d.yaw>=0 && d.yaw<=65535 &&
-        d.model>=0 && d.model<int(item_count) && d.model!=boost_kit && d.model!=endurance &&
-        d.level>=0 && d.level<=8 && d.progress>=0 && d.progress<=10000000 &&
-        d.bridge>=0 && d.bridge<int(21*hz) && d.finished>=0 && d.finished<int(Party::first_arena) &&
-        d.event>=0 && d.event<int(Party::first_arena+4);
+        d.y>=-60000 && d.y<=32000 && d.speed<=1024 &&
+        d.model<item_count && d.model!=boost_kit && d.model!=endurance &&
+        d.level<=8 && valid_bonuses(d.bonus) && d.progress>=0 && d.progress<=10000000 &&
+        d.bridge<21*hz && d.finished<Party::first_job+job_count &&
+        d.event<Party::first_job+job_count && d.tier<=2 && d.pilot<Party::slots &&
+        d.action<=1 && (d.event<int(Party::first_job) ||
+            (d.event==int(Party::first_job+unsigned(Job::invasion))?d.model==solar_tern && d.stage<3+d.tier:
+             d.model==helicopter && d.stage<=1 && d.progress<=4*int(hz)));
+}
+bool valid_field(const RaceFrame& frame){
+    return frame.owner<Party::slots && std::ranges::all_of(frame.cars,[](const auto& m){
+        return m.progress>=-100000 && m.progress<=10000000 && std::abs(int(m.lane))<=600 &&
+               m.speed<=1024 && m.hold<=2*hz && m.spent<=9*hz && m.burst<=2*hz && m.cooldown<=5*hz;
+    });
 }
 bool valid_destination(unsigned id){
-    return (id>=ferry && id<=last_event_site) || (id>=site_count && id<Party::first_arena+4);
+    return (id>=ferry && id<=last_event_site) || (id>=site_count && id<Party::first_job+job_count);
 }
 }
 struct Party::Link {
     SOCKET socket=INVALID_SOCKET;
-    struct Peer {sockaddr_in address{};unsigned cookie{},sequence{};ULONGLONG seen{};};
+    struct Peer {sockaddr_in address{};unsigned cookie{},sequence{};ULONGLONG seen{};RaceFrame field{};};
     std::array<Peer,slots> peers{};
     bool host{};
     unsigned slot{},sequence{},serial{},destination{};
@@ -94,6 +109,9 @@ Party::Party()=default;
 Party::~Party(){leave();}
 bool Party::leader()const{return link && link->host;}
 unsigned Party::seat()const{return link?link->slot:0;}
+bool Party::fresh(unsigned seat)const{
+    return leader() && seat<slots && link->peers[seat].cookie && GetTickCount64()-link->peers[seat].seen<750;
+}
 unsigned Party::size()const{
     return unsigned(std::ranges::count_if(drivers,[](const auto& d){return d.level!=0;}));
 }
@@ -130,22 +148,38 @@ void Party::leave(){
     if(leader()){
         for(unsigned i=1;i<slots;++i)if(link->peers[i].cookie){bye.seat=i;link->send(link->peers[i],bye);}
     }else if(seat())link->send(link->peers[0],bye);
-    link.reset();drivers={};
+    link.reset();drivers={};rivals={};field={};
 }
 bool Party::start(unsigned dest){
     if(!leader() || (dest && !valid_destination(dest)))return false;
     if(dest)for(const auto& d:drivers)if(d.level){
         if(d.event)return false;
+        if(dest>=first_job && d.model!=int(job_vehicle(Job(dest-first_job))))return false;
         if(dest<site_count && !(d.challenges&(1<<(dest-ferry))))return false;
         if(dest>=site_count && dest<first_arena && unsigned(d.level)<1+(dest-site_count)/3)return false;
     }
+    // Freeze before sending the start command. Late packets, disconnects and
+    // early finish payouts must not change the remaining drivers' opponents.
+    if((dest>=sound_start && dest<=last_event_site) || (dest>=site_count && dest<first_arena)){
+        unsigned count=0,levels=0;
+        std::array<unsigned,upgrade_count> total{};
+        for(const auto& d:drivers)if(d.level){
+            ++count;levels+=d.level;
+            for(unsigned i=0;i<upgrade_count;++i)total[i]+=d.bonus[i];
+        }
+        if(!count)return false;
+        rivals.level=std::uint8_t((levels+count/2)/count);
+        for(unsigned i=0;i<upgrade_count;++i)rivals.bonus[i]=std::uint8_t((total[i]+count/2)/count);
+    }
+    field={};
+    for(auto& peer:link->peers)peer.field={};
     ++link->serial;link->destination=dest;link->started=GetTickCount64();link->next_send=0;
     return true;
 }
 double Party::traffic_alpha() const{
     return link?std::min(1.,double(GetTickCount64()-link->received)*hz/1000.):1.;
 }
-std::optional<Party::Command> Party::update(DriverState self,SharedWorld* world){
+std::optional<Party::Command> Party::update(DriverState self,SharedWorld* world,RaceFrame local_field){
     if(!link)return {};
     auto& l=*link;
     const auto now=GetTickCount64();
@@ -155,7 +189,8 @@ std::optional<Party::Command> Party::update(DriverState self,SharedWorld* world)
         Packet p{};sockaddr_in from{};int len=sizeof(from);
         const int bytes=recvfrom(l.socket,reinterpret_cast<char*>(&p),sizeof(p),0,reinterpret_cast<sockaddr*>(&from),&len);
         if(bytes==SOCKET_ERROR)break;
-        if(bytes!=(l.host?header_bytes:int(sizeof(p))) || !local(from.sin_addr.s_addr) || p.version!=protocol || !p.cookie)continue;
+        if(bytes!=(l.host?header_bytes:int(sizeof(p))) || !local(from.sin_addr.s_addr) ||
+           p.version!=protocol || !p.cookie || !valid_field(p.field))continue;
         if(leader()){
             if(!valid(p.drivers[0]) || (!p.leaving && !p.drivers[0].level))continue;
             unsigned i=1;
@@ -171,15 +206,17 @@ std::optional<Party::Command> Party::update(DriverState self,SharedWorld* world)
             if(p.leaving){peer={};drivers[i]={};continue;}
             peer.seen=now;peer.sequence=p.sequence;
             drivers[i]=p.drivers[0];
+            peer.field=p.serial==l.serial && p.field.owner==i && p.field.event==drivers[i].event?p.field:RaceFrame{};
         }else{
             auto& server=l.peers[0];
             if(server.cookie!=p.cookie || p.sequence<=server.sequence || !p.seat || p.seat>=slots ||
                (l.slot && (l.slot!=p.seat || !same(server.address,from))))continue;
             if(p.leaving){leave();return {};}
             if(!p.drivers[0].level || !std::ranges::all_of(p.drivers,valid) || !valid_world(p) ||
+               !p.rivals.level || p.rivals.level>8 || !valid_bonuses(p.rivals.bonus) ||
                (p.destination && !valid_destination(p.destination)))continue;
             server.address=from;server.seen=now;server.sequence=p.sequence;
-            drivers=p.drivers;l.slot=p.seat;
+            drivers=p.drivers;l.slot=p.seat;field=p.field;
             if(world && (!l.received || l.last_tick!=p.tick)){
                 world->tick=l.last_tick=p.tick;l.received=now;
                 // All intensities and wind use the same phase. Only the funnel position depends on the host.
@@ -200,28 +237,40 @@ std::optional<Party::Command> Party::update(DriverState self,SharedWorld* world)
                 cars.swap(l.incoming);
             }
             if(l.serial!=p.serial){
-                l.serial=p.serial;l.destination=p.destination;
-                if(!p.destination || p.age<5000)command=Command{p.destination,p.age};
+                l.serial=p.serial;l.destination=p.destination;rivals=p.rivals;
+                if(!p.destination || p.age<5000 || (p.destination>=first_job && p.drivers[0].event==int(p.destination)))
+                    command=Command{p.destination,p.age};
             }
         }
     }
-    const auto timeout=l.destination>=first_arena?300000u:15000u;
+    const auto timeout=l.destination>=first_arena && l.destination<first_job?300000u:15000u;
     if(leader()){
         for(unsigned i=1;i<slots;++i)if(l.peers[i].cookie && now-l.peers[i].seen>timeout){
             l.peers[i]={};drivers[i]={};
         }
+        // After the host finishes, relay the first remaining racer's field.
+        // Guests cannot replace a live host's cars or send a previous race.
+        field=local_field;
+        for(unsigned i=1;i<slots;++i){
+            if(!fresh(i)){drivers[i].speed=0;continue;}
+            if(!field.event && l.peers[i].field.event==l.destination)field=l.peers[i].field;
+        }
     }else if(now-l.peers[0].seen>timeout){leave();return {};}
+    else if(now-l.peers[0].seen>750){
+        field={};
+        for(auto& driver:drivers)driver.speed=0;
+    }
     if(now>=l.next_send){
         Packet p{};p.sequence=++l.sequence;
         if(leader()){
-            p.drivers=drivers;p.serial=l.serial;p.destination=l.destination;
+            p.drivers=drivers;p.serial=l.serial;p.destination=l.destination;p.rivals=rivals;p.field=field;
             p.age=unsigned(std::min<ULONGLONG>(now-l.started,60000));
             for(unsigned i=1;i<slots;++i)if(l.peers[i].cookie){
                 if(world)sample_world(p,*world,drivers[i].pose().p);
                 p.seat=i;l.send(l.peers[i],p);
             }
         }else{
-            p.drivers[0]=self;l.send(l.peers[0],p);
+            p.drivers[0]=self;p.serial=l.serial;p.field=local_field;l.send(l.peers[0],p);
         }
         l.next_send=now+(!l.host && !l.slot?500:50);
     }

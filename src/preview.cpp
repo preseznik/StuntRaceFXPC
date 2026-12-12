@@ -569,7 +569,7 @@ class Renderer {
     struct UiImage {
         ComPtr<ID3D11Texture2D> texture;
         ComPtr<ID3D11ShaderResourceView> view;
-    } hd_panel,hd_nav;
+    } hd_panel,hd_nav,wide_panel;
     ComPtr<ID3D11PixelShader> hd_ui_ps;
     ComPtr<ID3D11SamplerState> hd_sampler;
     bool hd_nav_visible=false;
@@ -2570,7 +2570,8 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                                                  : std::vector<forest_roadside::Edge>{};
             if(blue_lake_style)n64::level_terrain(landscape,8,-24,grass);
             else if(forest_style || (island_field && forest_course)) {
-                n64::level_terrain(landscape,8,-3,grass,{1,.60f,0},edges);
+                const auto tint=enhanced_scene?std::array{1.f,.60f,0.f}:std::array{.32f,.51f,.18f};
+                n64::level_terrain(landscape,8,-3,grass,tint,edges);
                 if(course_scenery_detail)for(const auto& instance:world.instances)
                     if(instance.visual_descriptor==0xa104 || instance.visual_descriptor==0xa0cc)
                         forest_roadside::tree(landscape,instance,float(foliage_layer),grass);
@@ -2583,7 +2584,8 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
             // Harbor's two water crossings bottom out at Y=-160.
             else if(harbor_style)n64::level_terrain(landscape,-152,-10,grass);
             else if(sea_style)n64::level_terrain(landscape,8,-10,grass);
-            else if(!lunar_course && !models.contains(srf::mesa_land) && !models.contains(srf::city_land) && !stunt_style && !aqua_style && !sunset_style && !night_style && !ravine_style && !sky_ramp_style)n64::coastal_terrain(landscape,world,models,normalize,grass,edges,foliage_layer,native_island_course);
+            else if(!lunar_course && !models.contains(srf::mesa_land) && !models.contains(srf::city_land) && !stunt_style && !aqua_style && !sunset_style && !night_style && !ravine_style && !sky_ramp_style)
+                n64::coastal_terrain(landscape,world,models,normalize,grass,edges,foliage_layer,native_island_course,!enhanced_scene);
         }
         if(!landscape_buffer && snow_course && (native_island_course || (enhanced_scene && high_detail_scenery && island_vertices.empty()))){
             for(const auto& instance:world.instances){
@@ -4038,15 +4040,17 @@ float4 main(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         sync_size();
         const auto& [width,height,color,rtv,dsv,depth_srv]=desktop;
         constexpr UINT columns=256,rows=224;
-        if(pixels.size()==1024*896){
-            upload_ui(hd_panel,pixels,1024,896);
-            const float ratio=over_scene?8.f/7:4.f/3;
+        const bool wide=pixels.size()==1024*576;
+        if(wide || pixels.size()==1024*896){
+            auto& panel=wide?wide_panel:hd_panel;
+            upload_ui(panel,pixels,1024,wide?576:896);
+            const float ratio=wide?16.f/9:over_scene?8.f/7:4.f/3;
             const float w=std::min(float(width),height*ratio),h=w/ratio;
             if(!over_scene){
                 constexpr float bg[]{.035f,.063f,.094f,1};
                 context->ClearRenderTargetView(rtv.Get(),bg);
             }
-            draw_ui(hd_panel,{(width-w)*.5f,(height-h)*.5f,w,h,0,1});
+            draw_ui(panel,{(width-w)*.5f,(height-h)*.5f,w,h,0,1});
             present(over_scene?std::span<const uint32_t>{}:pixels);return;
         }
         if(pixels.size()!=columns*rows)throw std::invalid_argument("Invalid course map size");

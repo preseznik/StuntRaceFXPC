@@ -1,13 +1,56 @@
+void flight_hud(Renderer& renderer,const adv::Session& session,unsigned index,bool can_start){
+    bitmap.clear();
+    const auto& job=session.dispatch;
+    if(job)index=unsigned(job->job);
+    const unsigned tier=job?job->tier:std::min(2u,session.profile.jobs[index]);
+    constexpr auto ink=RGB(15,33,43);
+    if(index==unsigned(adv::Job::invasion)){
+        if(bitmap.scale>1)bitmap.panel(45,7,166,30,4,ink);
+        else bar(45,7,166,30,ink);
+        std::wstring title=L"Alien invasion   /   "+std::to_wstring(tier+1);
+        if(job)title+=L"    "+std::to_wstring(job->invasion->cleared)+L"/"+std::to_wstring(3+tier);
+        small(title,46,9,210,gold,DT_CENTER);
+        small(job?L"Shift / RB   Pulse":can_start?L"Enter / D-down   Start":L"Host starts the event",46,22,210,mint,DT_CENTER);
+        bitmap.overlay(renderer.pause_panel);
+        return;
+    }
+    if(bitmap.scale>1)bitmap.panel(30,7,196,42,5,ink);
+    else bar(30,7,196,42,ink);
+    auto title=island_text(adv::job_names[index])+L"   /   "+std::to_wstring(tier+1);
+    if(!can_start && !job)title=L"LAN  /  Awaiting dispatch";
+    if(job && party->online() && (job->loaded || job->hold))title+=L"   P"+std::to_wstring(job->pilot+1);
+    small(title,33,9,223,gold,DT_CENTER);
+    std::wstring prompt=can_start?L"Tab / D-up  Next     Enter / D-down  Start":L"Host selects the rescue";
+    if(job){
+        prompt=job->loaded && job->pilot!=party->seat()?L"Escort P"+std::to_wstring(job->pilot+1):
+            job->hold?job->loaded?L"Delivering":L"Loading":L"Hover in ring below 22 m";
+        const int width=int(job->hold*188/job->duration());
+        bar(34,46,188,2,RGB(44,76,87));
+        if(width)bar(34,46,width,2,mint);
+    }
+    small(prompt,32,21,224,cream,DT_CENTER);
+    small(L"Space / X  Climb     Shift / RB  Descend",32,33,224,mint,DT_CENTER);
+    bitmap.overlay(renderer.pause_panel);
+}
 // The briefing, grid lights and free-drive prompt share the pause overlay.
 void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsigned> ready,
-               double briefing,unsigned tick,unsigned go_ticks){
+               double briefing,unsigned tick,unsigned go_ticks,bool drafting=false){
     auto& layer=renderer.pause_panel;
     const unsigned remaining=session.countdown();
-    if(!session.race && !session.sprint && !ready && !remaining && !go_ticks){layer.clear();return;}
+    if(!session.race && !session.sprint && !ready && !remaining && !go_ticks && !drafting){layer.clear();return;}
     constexpr auto ink=RGB(15,33,43),dark=RGB(27,54,62),red=RGB(255,88,73);
     constexpr UINT center=DT_CENTER|DT_SINGLELINE;
     quality(renderer.modern_ui());
     bitmap.clear();
+    if(drafting && !remaining && !go_ticks){
+        // Short airflow streaks at the edges, clear of the road and GPS.
+        for(int side:{-1,1})for(int i=0;i<3;++i){
+            const int phase=(tick+5*i)%12;
+            const int x=128+side*(87+3*phase),y=76+10*i+phase;
+            line(x,y,x+side*9,y+3+i,i==1?mint:cream);
+        }
+        if(!session.race && !session.sprint && !ready){bitmap.overlay(layer);return;}
+    }
     if(session.race || session.sprint){
         const auto& race=session.race;
         const auto counter=[&](int x,const wchar_t* label,unsigned value,unsigned total,COLORREF color){

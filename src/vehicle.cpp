@@ -766,21 +766,20 @@ static void update_drift_boost(Vehicle& car,VehicleStepResult& step,bool held) {
     charge=0;
 }
 
+bool draft_eligible(const VehicleState& body) {
+    return signed_word(body.word(0x4a))>=70 && body.word(0x44)<3 &&
+        !(body.word(0x40)&1) && !(body.word(0x70)&0x80);
+}
 void update_draft_boost(Vehicle& car,std::span<const Vehicle> racers,const VehicleTuning& tuning) {
-    constexpr unsigned required_ticks=7; // Half a second at the 14 Hz race clock.
-    const auto eligible=[](const VehicleState& body) {
-        return signed_word(body.word(0x4a))>=70 && body.word(0x44)<3 &&
-            !(body.word(0x40)&1) && !(body.word(0x70)&0x80);
-    };
     const auto& body=car.body;
-    if((body.word(0x64)&8) || !eligible(body)) {
+    if((body.word(0x64)&8) || !draft_eligible(body)) {
         car.draft_ticks=0;
         return;
     }
     const auto orientation=vehicle_orientation(body,tuning);
     const bool slipstream=std::ranges::any_of(racers,[&](const Vehicle& rival) {
         const auto& lead=rival.body;
-        if(&car==&rival || !eligible(lead) || (lead.word(0x16)&0x400) ||
+        if(&car==&rival || !draft_eligible(lead) || (lead.word(0x16)&0x400) ||
            std::abs(signed_word(sub(lead.word(0x24),body.word(0x24))))>4096 ||
            std::abs(signed_word(sub(lead.word(0x20),body.word(0x20))))>140)return false;
         const auto dx=sub(lead.word(0x1e),body.word(0x1e)),dz=sub(lead.word(0x22),body.word(0x22));
@@ -788,8 +787,8 @@ void update_draft_boost(Vehicle& car,std::span<const Vehicle> racers,const Vehic
         const int side=signed_word(product_q15(dx,orientation[0]))+signed_word(product_q15(dz,orientation[2]));
         return forward>=420 && forward<=1800 && std::abs(side)<=180+forward/12;
     });
-    car.draft_ticks=slipstream?std::min(required_ticks,unsigned(car.draft_ticks)+1):0;
-    if(car.draft_ticks>=required_ticks && !(body.word(0x42)&0x400))apply_race_pickup(car.body,RacePickup::boost,1);
+    car.draft_ticks=slipstream?std::min(draft_required_ticks,unsigned(car.draft_ticks)+1):0;
+    if(car.draft_ticks>=draft_required_ticks && !(body.word(0x42)&0x400))apply_race_pickup(car.body,RacePickup::boost,1);
 }
 
 VehicleStepResult update_vehicle(Vehicle& vehicle,const VehicleTuning& tuning,

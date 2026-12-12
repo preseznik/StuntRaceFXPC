@@ -160,7 +160,7 @@ void level_terrain(std::vector<GpuVertex>& mesh,float ground_y,float material,co
 template<class Normalize,class Ground>
 void coastal_terrain(std::vector<GpuVertex>& mesh,const srf::World& world,
                     const std::map<unsigned,const srf::WorldModel*>& models,const Normalize& normalize,const Ground& ground_normalize,
-                    std::span<const forest_roadside::Edge> verges,unsigned foliage_layer,bool island=false) {
+                    std::span<const forest_roadside::Edge> verges,unsigned foliage_layer,bool island,bool classic) {
     const auto coast=srf::coastal_grid(world,models);
     if(coast.samples.empty())return;
     const auto cols=coast.cols,rows=coast.rows;
@@ -173,7 +173,13 @@ void coastal_terrain(std::vector<GpuVertex>& mesh,const srf::World& world,
     grid.reserve(coast.samples.size());
     for(const auto& [x,y,z,shade,sand]:coast.samples){
         auto ground=vertex(x,y,z,shade,sand,-9);
-        if(!verges.empty()) {
+        // The enhanced shader decodes shade and sand from RG. Classic draws RGB directly.
+        if(classic){
+            ground.r=shade*std::lerp(.43f,.85f,sand);
+            ground.g=shade*std::lerp(.59f,.78f,sand);
+            ground.b=shade*std::lerp(.18f,.54f,sand);
+            ground.texture=0;
+        }else if(!verges.empty()) {
             ground.texture=-40;ground.b=forest_roadside::verge_distance(verges,{x,y,z});
         }
         grid.push_back(ground);

@@ -107,6 +107,7 @@ struct CourseWall {
     Vertex a,b; // bottom edge
     int top_a,top_b;
     int shape=-1,frame=0;
+    double restitution=.2;
 };
 std::optional<CourseWall> course_wall_from_face(std::span<const Vertex>);
 void add_visible_course_walls(std::vector<CourseWall>& walls,const Rom&,const Scene&);

@@ -220,14 +220,23 @@ void Run::approach_grid() {
     craft_.position=position;
 }
 
+float Pulse::contact(Vec from,Vec to,Vec movement,float radius) const {
+    return sphere_hit(head-from,movement-(to-from),radius);
+}
+std::array<Pulse,2> wing_pulses(const Craft& craft){
+    const auto direction=forward(craft.yaw,craft.pitch);
+    const Vec side{std::cos(craft.yaw),0,-std::sin(craft.yaw)};
+    const auto right=side*std::cos(craft.bank)+cross(direction,side)*std::sin(craft.bank);
+    const auto wing=[&](float sign){
+        return Pulse{craft.position+direction*9.f+right*(4.4f*sign),direction,right,Run::pulse_lifetime};
+    };
+    return {wing(-1.f),wing(1.f)};
+}
 void Run::fire_volley() {
-    const auto direction=forward(craft_.yaw,craft_.pitch);
-    const Vec side{std::cos(craft_.yaw),0,-std::sin(craft_.yaw)};
-    const auto right=side*std::cos(craft_.bank)+cross(direction,side)*std::sin(craft_.bank);
-    for(float wing:{-1.f,1.f}) {
+    for(auto pulse:wing_pulses(craft_)) {
         const auto slot=std::ranges::find(pulses_,0u,&Pulse::ticks_left);
         if(slot==pulses_.end())break;
-        *slot={craft_.position+direction*9.f+right*(4.4f*wing),direction,right,pulse_lifetime};
+        *slot=pulse;
     }
     fire_cooldown_=fire_interval;
 }
@@ -236,7 +245,7 @@ void Run::trace_pulses(std::span<const Target> targets,unsigned seat,std::span<u
     for(auto& impact:impacts_)if(impact.ticks_left)--impact.ticks_left;
     for(auto& pulse:pulses_) {
         if(!pulse.ticks_left)continue;
-        const auto movement=pulse.direction*6.4f;
+        const auto movement=pulse.travel();
         float contact=2;
         unsigned victim=unsigned(targets.size());
         if(course_.solid(pulse.head,0))contact=0;
@@ -253,7 +262,7 @@ void Run::trace_pulses(std::span<const Target> targets,unsigned seat,std::span<u
         }
         for(unsigned i=0;i<targets.size();++i) {
             if(i==seat || !targets[i].active)continue;
-            const auto t=sphere_hit(pulse.head-targets[i].from,movement-(targets[i].to-targets[i].from),14.f);
+            const auto t=pulse.contact(targets[i].from,targets[i].to,movement,14.f);
             if(t<contact){contact=t;victim=i;}
         }
         if(contact<=1) {

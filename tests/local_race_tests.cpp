@@ -210,7 +210,9 @@ void check_racer_contacts(const srf::Rom& rom) {
     const auto drive=[&](bool chase) {
         lan.reset();
         for(unsigned phase=0;phase<37;++phase) {
-            const std::uint16_t host=phase<9?0x10:0x40;
+            // Release the brake at rest. Keeping it held now backs the host off the grid.
+            const auto speed=std::int16_t(lan.car(0).body.word(0x4a));
+            const std::uint16_t host=phase<9?0x10:speed>1?0x40:0;
             const std::uint16_t guest=chase && phase>=18?(phase<28?0x12:0x10):0;
             lan.step({host,guest});
         }

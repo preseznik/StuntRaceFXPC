@@ -40,6 +40,7 @@ class IslandScenery {
         unsigned seed;
         bool pine;
         std::size_t first,count;
+        enum Kind { tree,post,stone } kind=tree;
     };
     std::map<adv::TreeKey,Tree> trees;
     std::vector<GpuVertex> landscape;
@@ -338,7 +339,7 @@ class IslandScenery {
             if(leaf){
                 for(int bank:{-1,1}){
                     const double hinge=bank<0?adv::river_south:adv::river_north;
-                    const double angle=(1.-lowered)*1.20,half=(adv::river_north-adv::river_south)*.5;
+                    const double angle=adv::leaf_angle(lowered),half=adv::leaf_length;
                     const double tip=hinge-bank*half*std::cos(angle),y=-30.-half*std::sin(angle);
                     for(int j=0;j<8;++j){
                         const double x=-s.width+j*s.width/4.,end=x+s.width/4.;
@@ -445,7 +446,7 @@ class IslandScenery {
                     const double z=d.z*home.facing();
                     return std::abs(d.x)<620 && z>-650 && z<std::abs(home.approach)+160;
                 });
-                if(!driveway && !island.water(post))box(post,island.ground(post)+10,16,16,100,0xeee0bf,0xe29b52);
+                if(!driveway && !island.water(post))road_marker(post,false);
             }
         }
     }
@@ -474,6 +475,19 @@ class IslandScenery {
             tri(rim[i],rim[j],{p+Point{w*.12,0},base-h},mix(color,rock?0xedcc9a:0xaaae69,.25));
         }
     }
+    void marker_mesh(Point p,double base,bool stone){
+        if(stone){
+            box(p,base,58,58,180,0x999384,0xc0ad8e,false);
+            box(p,base-180,65,65,42,0xd4b477,0xf5cc81,false);
+        }else box(p,base,16,16,100,0xeee0bf,0xe29b52,false);
+    }
+    void road_marker(Point p,bool stone){
+        const auto first=vertices.size();
+        const double base=island.ground(p)+(stone?0:10),height=stone?222.:100.;
+        marker_mesh(p,base,stone);
+        trees.emplace(adv::tree_key(p),Tree{p,base,height,0,false,first,vertices.size()-first,stone?Tree::stone:Tree::post});
+        contacts_.tree({p,base,stone?58.:16.,height,true});
+    }
     void tree(Point p,double y,double h,unsigned seed,bool pine) {
         const auto first=vertices.size();
         tree_mesh(p,y,h,seed,pine);
@@ -494,12 +508,14 @@ class IslandScenery {
             if(it==trees.end())continue;
             const auto& t=it->second;
             const auto first=vertices.size();
-            tree_mesh(t.p,t.base,t.height,t.seed,t.pine);
+            if(t.kind!=Tree::tree)marker_mesh(t.p,t.base,t.kind==Tree::stone);
+            else tree_mesh(t.p,t.base,t.height,t.seed,t.pine);
             // Rotate the intact trunk and canopy about their root, settling
             // the crown on the local slope. World Y points down.
             const double phase=std::min(1.,(drive.ticks()-fall.tick+1)/double(adv::hz/2));
             const auto dir=fall.direction;
-            const double slope=island.land_height(t.p+dir*(t.height*.72))-t.base;
+            const auto tip=t.p+dir*(t.height*.72);
+            const double slope=t.kind==Tree::tree?island.land_height(tip)-t.base:island.ground(tip)-island.ground(t.p);
             const double angle=(1.32+std::atan2(slope,t.height*.72))*phase*phase;
             const auto root=t.p-origin;
             const auto c=std::cos(angle),s=std::sin(angle);
@@ -1149,9 +1165,7 @@ class IslandScenery {
             for(int j:{-1,1}){
                 if(j==1 && (i==adv::pass_view || i==adv::ember_view))continue;
                 const auto marker=p+side*(j*(road.width+240.));
-                const auto y=island.ground(marker);
-                box(marker,y,58,58,180,0x999384,0xc0ad8e);
-                box(marker,y-180,65,65,42,0xd4b477,0xf5cc81);
+                road_marker(marker,true);
             }
             const auto verge=p+side*(road.width+440.);
             const auto facing=p-verge;
@@ -1278,6 +1292,10 @@ public:
     // origin and datum as the roads even while a new chunk is loading.
     std::span<const GpuVertex> with_craft(std::size_t base,const adv::Craft& c,unsigned tick){
         vertices.resize(base);
+        if(c.item==adv::helicopter){
+            rotorcraft(c.p,c.height,tick,float(std::sin(c.yaw)),float(std::cos(c.yaw)),c.pitch,c.bank);
+            return vertices;
+        }
         if(c.flying()){
             srf::flight::Craft jet{};
             jet.yaw=float(c.yaw);jet.pitch=float(c.pitch);jet.bank=float(c.bank);

@@ -346,6 +346,28 @@ void Island::add_venues(const Rom& rom){
         }
         c.count=unsigned(roads.size())-c.first;
         c.length=finish_ribbon(roads,c.first,true);
+        // The ideal line misses the cost of the ravine jumps and Kasumi's
+        // hairpins. Calibrate these two against clean Coupé laps.
+        if(i==unsigned(CourseId::big_ravine))c.rival_pace=.91;
+        if(i==unsigned(CourseId::kasumi_loop))c.rival_pace=.72;
+        if(i==test_run){
+            // Test Run has no steering nodes between gates 1 and 2. Follow the
+            // paved S instead of crossing the infield. Keep both timing lines.
+            const auto& gap=roads[c.first+1];
+            const Point line[]{gap.a,c.origin+Point{-9900,1792},c.origin+Point{-7700,900},
+                c.origin+Point{-6900,-1200},c.origin+Point{-6900,-4600},c.origin+Point{-5100,-6350},
+                c.origin+Point{-800,-6800},c.origin+Point{1200,-8200},c.origin+Point{1792,-10300},gap.b};
+            for(unsigned j=1;j<std::size(line);++j){
+                auto& leg=practice_line_.emplace_back(line[j-1],line[j],circuit_road,gap.width);
+                leg.venue=int(i);
+            }
+            const double paved=finish_ribbon(practice_line_,0,false);
+            const double direct=distance(gap.a,gap.b);
+            practice_scale_=paved/direct;
+            c.rival_pace=c.length/(c.length+paved-direct);
+            practice_line_.front().side_a=gap.side_a;
+            practice_line_.back().side_b=gap.side_b;
+        }
         // The waypoint is an AI target. A timing gate spans the road on both sides.
         for(unsigned j=0;j<c.count;++j){
             auto& leg=roads[c.first+j];
@@ -480,22 +502,30 @@ void Island::add_venues(const Rom& rom){
         };
         if(kind==bridge){
             build({start,p[1],p[2],{0,-9500},{0,-4900},{0,river_south}},quay);
-            roads.push_back({{0,river_south},{0,river_north},bridge,width});
+            roads.push_back({{0,river_south},{0,river_north},bridge,bridge_width});
             finish_ribbon(roads,roads.size()-1,false);
             build({{0,river_north},{0,10100},{0,15500},p[p.size()-2],finish},quay);
         }else build(p,kind);
     });
 }
-TrackPose Island::on_circuit(unsigned index,double along,double lateral) const {
+TrackPose Island::on_circuit(unsigned index,double along,double lateral,bool smooth_heading) const {
     const auto& c=circuits.at(index);
     along=std::fmod(along,c.length);
     if(along<0)along+=c.length;
-    const auto first=roads.begin()+c.first,end=first+c.count;
+    auto first=roads.begin()+c.first,end=first+c.count;
+    if(index==test_run && along>=first[1].chainage && along<first[2].chainage){
+        along=(along-first[1].chainage)*practice_scale_;
+        first=practice_line_.begin();end=practice_line_.end();
+    }
     const auto& s=*std::prev(std::upper_bound(first,end,along,[](double d,const Segment& seg){return d<seg.chainage;}));
     const auto v=s.b-s.a;
     const double t=(along-s.chainage)/distance(s.a,s.b);
-    const auto p=s.a+v*t+(s.side_a+(s.side_b-s.side_a)*t)*lateral;
-    return {p,deck(p,s,1),std::uint16_t(int(-std::atan2(v.x,v.z)*65536./6.28318530718))};
+    const auto side=s.side_a+(s.side_b-s.side_a)*t;
+    const auto p=s.a+v*t+side*lateral;
+    // Adjacent legs share their end normals. Turn the visible car continuously
+    // through the join while speed planning still measures the actual bend.
+    const auto dir=smooth_heading?Point{side.z,-side.x}:v;
+    return {p,deck(p,s,1),std::uint16_t(int(-std::atan2(dir.x,dir.z)*65536./6.28318530718))};
 }
 std::optional<unsigned> Island::parking_at(Point p) const {
     for(unsigned i=0;i<circuits.size();++i)if(distance(circuits[i].parking(),p)<=640)return i;
@@ -691,8 +721,7 @@ std::optional<unsigned> Island::arena_at(Point p) const {
     return {};
 }
 bool Island::gap(Point p,double lowered) const {
-    const double half=(river_north-river_south)*.5;
-    return std::abs(p.z-(river_south+half))<half*(1.-std::cos((1.-lowered)*1.20));
+    return std::abs(p.z-(river_south+leaf_length))<leaf_length*(1.-std::cos(leaf_angle(lowered)));
 }
 // Grade the recreated grass along the public approaches. The native road and
 // landmark meshes retain their exact vertices and placement.
@@ -717,7 +746,7 @@ double Island::approach_ground(Point p,double native_y) const {
 double Island::deck(Point p,Road road,double lowered) const {
     if(road==bridge){
         const double hinge=std::max(0.,std::min(p.z-river_south,river_north-p.z));
-        return -28.-hinge*std::tan((1.-lowered)*1.20);
+        return -28.-hinge*std::tan(leaf_angle(lowered));
     }
     // A continuous foundation carries the road through tidal flats and across the reservoir.
     double base=land_height(p)-road_rise(p,road);

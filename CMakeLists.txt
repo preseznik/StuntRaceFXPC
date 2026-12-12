@@ -175,7 +175,9 @@ if(SRF_GENERATED_DATA)
     add_library(srf_openxr STATIC src/openxr_drive.cpp)
     target_include_directories(srf_openxr PRIVATE "${SRF_XR_ROOT}/include")
     target_link_libraries(srf_openxr PUBLIC "${SRF_XR_ROOT}/lib/libopenxr_loader.a" d3d11 dxgi gdi32 advapi32 cfgmgr32 shlwapi)
-    set(SRF_PREVIEW_SOURCES src/preview.cpp src/audio_device.cpp src/gamepad.cpp src/game_frontend.cpp src/dlss_driver.cpp)
+    enable_language(RC)
+    set_source_files_properties(src/adventure_pause.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/adventure_pause.png")
+    set(SRF_PREVIEW_SOURCES src/preview.cpp src/audio_device.cpp src/gamepad.cpp src/game_frontend.cpp src/dlss_driver.cpp src/adventure_pause.rc)
     add_executable(srf_preview ${SRF_PREVIEW_SOURCES})
     target_include_directories(srf_preview PRIVATE "${SRF_GENERATED_DATA}")
     target_link_libraries(srf_preview PRIVATE srf_core srf_openxr SDL3::SDL3 d3d11 dxgi d3dcompiler windowscodecs ole32)
@@ -227,6 +229,13 @@ if(SRF_GENERATED_DATA)
                 --fleet --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
                 --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/fleet-runs")
             set_tests_properties(adventure_dealers PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 120)
+            add_test(NAME adventure_dispatch COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --dispatch --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/dispatch-runs")
+            add_test(NAME adventure_dispatch_party COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --dispatch --party --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/dispatch-runs")
+            set_tests_properties(adventure_dispatch adventure_dispatch_party PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 150)
             add_test(NAME adventure_garages COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
                 --homes --style n64 --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
                 --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/garage-runs")
@@ -278,6 +287,7 @@ if(SRF_GENERATED_DATA)
             endif()
             set_tests_properties(${check} PROPERTIES SKIP_RETURN_CODE 77)
         endforeach()
+        target_sources(srf_adventure_scenery_tests PRIVATE src/adventure_pause.rc)
         add_test(NAME adventure_ramps COMMAND srf_adventure_scenery_tests --ramps)
         set_tests_properties(adventure_ramps PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME night_owl_vr COMMAND srf_sunset_vr_tests --night-owl)

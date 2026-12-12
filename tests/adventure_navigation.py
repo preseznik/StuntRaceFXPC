@@ -32,7 +32,7 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
         env.update(xr_navigation_environment(directory, args.xrsim, small_views=True))
     command = [args.preview.resolve(), "--world", args.world.resolve(), "--rom", args.rom.resolve(),
                "--progress-file", run / "progress.sav", "--game", "--custom-content",
-               "--width", "800", "--height", "600"]
+               "--width", "1280" if args.pause else "800", "--height", "720" if args.pause else "600"]
     if args.style != "classic":
         command.append("--"+args.style)
     if vr:
@@ -85,6 +85,9 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                 capture("saved")
             else:
                 flow.key(hwnd, ord("P"))
+                capture("pause-home")
+                flow.key(hwnd, 0x28)
+                flow.key(hwnd, START)
                 def check_resolution(prefix):
                     high = capture(prefix + "normal")
                     flow.key(hwnd, ord("V"))
@@ -150,6 +153,33 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
             first = capture("shop")
             assert any(ImageChops.difference(first, capture("talk")).getbbox()
                        for _ in range(5)), "dealer never animated"
+            if args.dispatch:
+                flow.key(hwnd, 0x25)  # Wrap to the Airflap.
+                capture("airflap")
+                flow.key(hwnd, START)
+                flow.window(BOOT, "Stunt Island")
+                capture("hover")
+                save = run / "adventure-trax.sav"
+                lines = save.read_text().splitlines()
+                assert lines[0] == "ADVENTURE8" and lines[3] == "512 0" and lines[1].startswith("3900 "), lines
+                assert Path(str(save)+".v7.bak").read_text().startswith("ADVENTURE7")
+                for name in ("tow", "mountain", "fire"):
+                    flow.key(hwnd, START)
+                    capture(name)
+                    flow.key(hwnd, 0x1b)
+                    flow.window(BOOT, "Leave event")
+                    flow.key(hwnd, START)
+                    flow.window(BOOT, "Stunt Island")
+                    time.sleep(.35)
+                    flow.key(hwnd, 0x09)
+                flow.key(hwnd, 0x1b)
+                flow.window(BOOT, "Leave island")
+                flow.key(hwnd, START)
+                flow.window(BOOT, "Game Selection")
+                user.PostMessageW(hwnd, 0x10, 0, 0)
+                assert process.wait(12) == 0
+                assert save.read_text().splitlines()[7].split() == ["0"]*4
+                return
             flow.key(hwnd, START)
             flow.window(BOOT, "Stunt Island")
             capture("ride")
@@ -159,6 +189,8 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
             assert int(data[3].split()[0]) == (16 if vendor == 1 else 80)
             flow.key(hwnd, ord("P"))
             capture("pause")
+            flow.key(hwnd, 0x28)
+            flow.key(hwnd, START)
             for _ in range(2):
                 flow.key(hwnd, 0x28)
             flow.key(hwnd, START)
@@ -194,6 +226,17 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                 saved = (run / "adventure-trax.sav").read_text().splitlines()
                 assert list(map(int, saved[3].split())) == [336, 2]
                 assert int(saved[1].split()[0]) == 550
+                flow.key(hwnd, START)
+                capture("invasion")
+                user.PostMessageW(hwnd, 0x100, 0x10, 1)
+                try:
+                    capture("pulses")
+                finally:
+                    user.PostMessageW(hwnd, 0x101, 0x10, 0xc0000001)
+                flow.key(hwnd, 0x1b)
+                flow.window(BOOT, "Leave event")
+                flow.key(hwnd, START)
+                flow.window(BOOT, "Stunt Island")
                 flow.key(hwnd, ord("R"))
                 time.sleep(.4)
             flow.key(hwnd, ord("M"))
@@ -234,6 +277,8 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                 shot = flow.frame(hwnd).convert("RGB")
                 shot.save(directory / (name+".png"))
                 return shot
+            # Wait for the suspension to settle before sending the race button.
+            time.sleep(1.5)
             bay = capture("parked")
             flow.key(hwnd, START)
             time.sleep(.8)
@@ -276,6 +321,10 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                 return Image.open(directory / "capture" / f"{label}_{side}.png").convert("RGB")
             assert ImageChops.difference(eye("harbor", "left"), eye("harbor", "right")).getbbox()
             flow.key(hwnd, ord("P"))
+            time.sleep(.4)
+            headset_capture(directory, "pause-home", ["projection", "quad"])
+            flow.key(hwnd, 0x28)
+            flow.key(hwnd, START)
             for label, key in (("paused", None), ("previous-style", 0x25), ("restored", 0x27)):
                 if key:
                     flow.key(hwnd, key)
@@ -302,6 +351,43 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
             flow.frame(hwnd).save(directory / "harbor.png")
             if not returning:
                 flow.key(hwnd, ord("P"))
+                def panel(name):
+                    time.sleep(.4)
+                    image = flow.frame(hwnd).convert("RGB")
+                    image.save(directory / ("pause-" + name + ".png"))
+                    return image
+                home_screen = panel("home")
+                flow.key(hwnd, START)
+                recommended = panel("recommended")
+                flow.key(hwnd, 0x27)
+                history = panel("completed")
+                assert ImageChops.difference(home_screen, recommended).getbbox()
+                assert ImageChops.difference(recommended, history).getbbox()
+                flow.key(hwnd, 0x1b)
+                flow.key(hwnd, 0x25)
+                flow.key(hwnd, START)
+                stats = panel("profile")
+                assert ImageChops.difference(stats, home_screen).getbbox()
+                if args.pause:
+                    flow.key(hwnd, START)
+                    completed = panel("records")
+                    assert not ImageChops.difference(history, completed).getbbox()
+                    flow.key(hwnd, 0x25)
+                    flow.key(hwnd, 0x28)
+                    panel("selection")
+                    flow.key(hwnd, START)
+                    gps = panel("gps")
+                    assert ImageChops.difference(gps, home_screen).getbbox()
+                    flow.key(hwnd, 0x1b)
+                    flow.window(BOOT, "Leave island")
+                    flow.key(hwnd, START)
+                    flow.window(BOOT, "Game Selection")
+                    user.PostMessageW(hwnd, 0x10, 0, 0)
+                    assert process.wait(12)==0
+                    return
+                flow.key(hwnd, 0x1b)
+                flow.key(hwnd, 0x28)
+                flow.key(hwnd, START)
                 styles = ["classic", "n64", "remastered"]
                 start = styles.index(args.style)
                 frames = []
@@ -336,6 +422,7 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
                 flow.window(BOOT, "Island map")
                 flow.key(hwnd, 0x1b)
                 flow.window(BOOT, "Stunt Island")
+                flow.key(hwnd, 0x1b)
                 flow.key(hwnd, 0x1b)
         flow.key(hwnd, ord("M"))
         flow.window(BOOT, "Island map")
@@ -415,14 +502,20 @@ def visit(args, run, vr, returning=False, race_bay=False, arena=False, vendor=No
 
 
 def party(args, run):
-    # Each process has its own career. Only the host is parked at Easy Ride.
+    from PIL import Image, ImageChops
+    # Each process has its own career. Air crews start above the same pickup.
     clients = []
     try:
         for joining in (False, True):
             folder = run / ("guest" if joining else "host")
             folder.mkdir()
             env = dict(os.environ, SRF_TEST_ISLAND_PARTY_LOCAL="1")
-            env["SRF_TEST_ISLAND_ARENA" if joining else "SRF_TEST_ISLAND_RACE_BAY"] = "1"
+            if args.dispatch:
+                env["SRF_TEST_ISLAND_DISPATCH"] = str(int(joining))
+                (folder / "adventure-trax.sav").write_text("ADVENTURE8\n3900 1 0 0 1 1150\n" + "0 "*30 +
+                                                          "\n512 0\n1 0\n0\n0 0 0 0\n0 0 0 0\nEND\n")
+            else:
+                env["SRF_TEST_ISLAND_ARENA" if joining else "SRF_TEST_ISLAND_RACE_BAY"] = "1"
             cmd = [args.preview.resolve(), "--world", args.world.resolve(), "--rom", args.rom.resolve(),
                    "--progress-file", folder / "progress.sav", "--game", "--custom-content", "--remastered",
                    "--width", "800", "--height", "600"]
@@ -465,13 +558,43 @@ def party(args, run):
         capture("connected")
         host, guest = (f for _, f in clients)
         hwnd = host.window(BOOT, "Stunt Island")
+        if args.dispatch:
+            # Start the first Airflap mission from Events while already flying.
+            host.key(hwnd, ord("P"))
+            time.sleep(.4)
+            host.key(hwnd, START)
+            time.sleep(.4)
+            host.key(hwnd, 0x28)
+            time.sleep(.4)
+            host.frame(hwnd).save(host.directory / "mission-menu.png")
         host.key(hwnd, START)
         time.sleep(.5)
-        capture("briefing")
-        time.sleep(2.1)
-        capture("grid")
-        time.sleep(3.8)
-        capture("racing")
+        if args.dispatch:
+            capture("pickup")
+            other = guest.window(BOOT, "Stunt Island")
+            user.PostMessageW(other, 0x100, 0x10, 1)
+            try:
+                time.sleep(2)
+                capture("winch")
+            finally:
+                user.PostMessageW(other, 0x101, 0x10, 0xc0000001)
+            time.sleep(3)
+            capture("loaded")
+            for _, flow in clients:
+                # P2 carrying the car is shown in the same gold title on both clients.
+                title = (200, 21, 600, 51)
+                before = Image.open(flow.directory / "pickup.png").convert("RGB").crop(title)
+                after = Image.open(flow.directory / "loaded.png").convert("RGB").crop(title)
+                assert ImageChops.difference(before, after).getbbox(), "pickup never reached the HUD"
+                assert (flow.directory / "adventure-trax.sav").read_text().splitlines()[7].split() == ["0"]*4
+        else:
+            capture("briefing")
+            time.sleep(2.1)
+            capture("grid")
+            # Wait through the countdown and both CPU passes. Capturing midway
+            # through the overtakes can catch each stationary car in third.
+            time.sleep(6.8)
+            capture("racing")
         host.key(hwnd, 0x1b)
         host.window(BOOT, "Leave event")
         host.key(hwnd, START)
@@ -501,8 +624,10 @@ if __name__ == "__main__":
     parser.add_argument("--xrsim", type=Path)
     parser.add_argument("--style", choices=("remastered","classic","n64"), default="remastered")
     parser.add_argument("--fleet", action="store_true")
+    parser.add_argument("--dispatch", action="store_true")
     parser.add_argument("--homes", action="store_true")
     parser.add_argument("--party", action="store_true")
+    parser.add_argument("--pause", action="store_true")
     args = parser.parse_args()
     if args.rom is None:
         sys.exit(77)
@@ -510,6 +635,11 @@ if __name__ == "__main__":
     args.output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="island-", dir=args.output.resolve()))
     print(run, flush=True)
+    if args.pause:
+        (run / "adventure-trax.sav").write_text("ADVENTURE8\n2850 3 0 0 31 1475\n" +
+            "150 1005 1140 0 0 0 0 1785 1612 0 " + "0 "*20 + "\n528 0\n3 0\n7\n0 0 0 0\n1 0 0 0\nEND\n")
+        visit(args, run, False)
+        sys.exit(0)
     if args.party:
         party(args, run)
         sys.exit(0)
@@ -517,6 +647,11 @@ if __name__ == "__main__":
         (run / "adventure-trax.sav").write_text("ADVENTURE4\n1200 7 0 0 1 3900\n" + "0 "*27 + "\n80 1\nEND\n")
         visit(args, run, False, home="purchase")
         visit(args, run, False, home="restart")
+        sys.exit(0)
+    if args.dispatch:
+        (run / "adventure-trax.sav").write_text("ADVENTURE7\n5000 1 0 0 1 1150\n" + "0 "*30 +
+                                                "\n0 0\n1 0\n0\n0 0 0 0\nEND\n")
+        visit(args, run, False, vendor=2)
         sys.exit(0)
     if args.fleet:
         # Two sessions share a pre-fleet career. Exercise the real vendor and pause inputs.

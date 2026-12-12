@@ -1,0 +1,14 @@
+Stunt Race FX PC — Build 154
+
+Adventure Trax
+
+- Draft and pass. Follow a moving rival closely for half a second with boost off to refill your meter. Look for Draft on the GPS. Release a powerslide when Drift ready appears for a burst of speed and a refill.
+- Tougher rivals. Opponents brake later, carry more speed through corners and use boost on straights as you level up and upgrade your car. They look for a gap to overtake, wait when boxed in and merge back when clear.
+- LAN racing. Draft other players in races and free roam. Everyone sees the same AI overtakes, and opponents keep racing after the host finishes.
+- Fly the Airflap. At level 4, buy a helicopter at Vale Airport for 1,100 Trax Bux. Take on vehicle recoveries, mountain rescues and firefighting solo or with your LAN party. At level 8, fly the Solar Tern to take on alien invasions.
+- A new pause menu. Check your profile, completed events and recommended races. Finishing a race now routes your GPS to the next suggestion.
+- Around the island. Raised drawbridges bounce cars back, roadside markers break away without slowing you down, and the red terrain around Easy Ride in SNES mode is fixed. Adventure cars use the regular boost meter on Bonus Trax roads.
+
+After updating, choose Rebuild game with Custom content enabled. Update and rebuild on every PC before joining a LAN party.
+
+Save compatibility. Your career carries forward. Buying the Airflap or completing an alien invasion upgrades a Build 153 save to version 8 and keeps the previous save as adventure-trax.sav.v7.bak. Build 153 cannot read version 8. If you downgrade, restore a copy of the backup. Progress made since that backup stays in the newer save.

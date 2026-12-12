@@ -15,7 +15,11 @@ public:
         const auto& island=s.island;
         const auto& path=guidance.route(s,d,dest);
         const auto goal=island_goal(s,dest);
-        const auto region=adv::region_names[island.district(p)];
+        const bool sliding=d.vehicle().drift_charge_ticks>=srf::drift_boost_min_ticks;
+        const bool drafting=d.drafting() && !d.craft();
+        const bool reward=d.drift_reward() && !d.craft();
+        const auto region=reward?L"Drift +":sliding && !d.craft()?L"Drift ready":
+                          drafting?L"Draft":adv::region_names[island.district(p)];
         SIZE size{};GetTextExtentPoint32W(bitmap.dc,region,int(wcslen(region)),&size);
         const double yaw=d.heading();
         const adv::Point right{std::cos(yaw),std::sin(yaw)},forward{-right.z,right.x};
@@ -99,8 +103,8 @@ public:
             std::array<POINT,3> pins{};
             for(unsigned i=0;i<pins.size();++i){
                 const auto q=xy(s.race?s.race->opponent(island,i).p:s.sprint_opponent(i).p);
-                const int top=q.x<size.cx+21?21:9;
-                const auto pin=[&](int x,int y){return POINT{std::clamp(x,7,152),std::clamp(y,top,82)};};
+                // The region and boost strip span the full width above the map.
+                const auto pin=[](int x,int y){return POINT{std::clamp(x,7,152),std::clamp(y,23,82)};};
                 const auto clear=[&](POINT a){
                     if(std::abs(a.x-cx)<12 && std::abs(a.y-cy)<12)return false;
                     for(unsigned j=0;j<i;++j)
@@ -155,7 +159,7 @@ public:
                 if(!inside(q)){flag=q;break;}
             }
             const int x=std::clamp(int(flag.x),9,143),y=std::clamp(int(flag.y),top(x),83);
-            if(std::abs(x-cx)>9 || std::abs(y-cy)>10){
+            if(guiding(s,dest) && (std::abs(x-cx)>9 || std::abs(y-cy)>10)){
                 bar(x-2,y-15,4,16,ink);bar(x-1,y-14,2,14,cream);bar(x+1,y-14,13,10,ink);
                 for(int j=0;j<3;++j)for(int i=0;i<4;++i)if(!((i+j)%2))bar(x+1+i*3,y-13+j*3,3,3,cream);
             }
@@ -190,7 +194,7 @@ public:
         }
         if(!d.craft()){
             const auto fuel=std::min(384u,d.boost_left());
-            const auto color=fuel<=76?RGB(255,101,79):gold;
+            const auto color=reward || drafting?mint:fuel<=76?RGB(255,101,79):gold;
             bar(91,3,67,13,ink);
             if(modern){
                 POINT bolt[]{{98,4},{93,10},{96,10},{95,15},{101,8},{98,8}};
@@ -214,12 +218,12 @@ public:
         POINT arrow[]{tip(0,-9),tip(7,-2),tip(2,-2),tip(2,8),tip(-2,8),tip(-2,-2),tip(-7,-2)};
         SelectObject(bitmap.dc,GetStockObject(DC_BRUSH));SetDCBrushColor(bitmap.dc,gold);
         SelectObject(bitmap.dc,GetStockObject(DC_PEN));SetDCPenColor(bitmap.dc,gold);
-        if(!s.race && guidance.length<1450.){
+        if(guiding(s,dest) && !s.race && guidance.length<1450.){
             bar(6,95,2,17,gold);
             for(int j=0;j<3;++j)for(int i=0;i<4;++i)if(!((i+j)%2))bar(8+i*3,95+j*3,3,3,cream);
-        }else Polygon(bitmap.dc,arrow,7);
+        }else if(guiding(s,dest))Polygon(bitmap.dc,arrow,7);
         const unsigned metres=unsigned(std::lround(guidance.length/90.)),tenths=(metres+50)/100;
-        const auto distance=metres<1000?std::to_wstring(metres)+L" m":
+        const auto distance=!guiding(s,dest)?L"":metres<1000?std::to_wstring(metres)+L" m":
             std::to_wstring(tenths/10)+L"."+std::to_wstring(tenths%10)+L" km";
         const auto title=destination_title(s,dest);
         const auto fit=[&](const std::wstring& str,int y,int end,COLORREF color){

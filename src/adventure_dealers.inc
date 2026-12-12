@@ -83,6 +83,7 @@ private:
         centered(stat(profile,item),98,88,136,mint);
         std::wstring detail;
         if(item==adv::tern)detail=std::to_wstring(adv::flight_seconds[profile.tank])+L" s per flight";
+        else if(item==adv::helicopter)detail=L"Helicopter  /  Rescue jobs";
         else if(item==adv::solar_tern)detail=L"Unlimited flight";
         else if(item==adv::endurance)detail=L"Tern-7 flight time";
         else if(offer.dealer==adv::Dealer::docks)detail=item==adv::skimmer?L"Sit-down watercraft":L"Stand-up watercraft";
@@ -132,7 +133,7 @@ private:
         centered(prompt,20,161,216,gold);
         small(L"Up / Down   Choose       Esc / B   Back",20,186,236,cream,DT_CENTER);
     }
-    static constexpr std::array<unsigned,7> rides{adv::coupe,adv::four_wd,adv::f_type,adv::skimmer,adv::switchback,adv::tern,adv::solar_tern};
+    static constexpr std::array<unsigned,8> rides{adv::coupe,adv::four_wd,adv::f_type,adv::skimmer,adv::switchback,adv::tern,adv::solar_tern,adv::helicopter};
     void wheel(const adv::Profile& profile,const adv::Drive& drive,unsigned item){
         if(bitmap.scale>1)bitmap.panel(21,8,214,208,7,ink);
         else {bar(21,8,214,208,ink);bar(24,8,208,2,mint);}
@@ -155,13 +156,13 @@ private:
             Polygon(bitmap.dc,sector,16);
             const auto q=at(i*step,59);
             glyph(model.dealer,q.x-9,q.y-10,2,item==id?ink:profile.owns(id)?color:muted);
-            constexpr const wchar_t* tags[]{L"Coupe",L"4WD",L"F-Type",L"Skim",L"Switch",L"Tern-7",L"Solar"};
+            constexpr const wchar_t* tags[]{L"Coupe",L"4WD",L"F-Type",L"Skim",L"Switch",L"Tern-7",L"Solar",L"Heli"};
             small(tags[i],q.x-19,q.y+5,q.x+19,item==id?ink:cream,DT_CENTER);
             if(!profile.owns(id)){bar(q.x+6,q.y-12,6,5,ink);bar(q.x+7,q.y-14,4,4,cream);bar(q.x+6,q.y-12,6,4,muted);}
         }
         const auto& offer=adv::offers[item];
         centered(island_text(offer.name),88,91,80,accent(offer.dealer));
-        std::wstring detail=offer.dealer==adv::Dealer::motors?L"Road":offer.dealer==adv::Dealer::docks?L"Water":item==adv::solar_tern?
+        std::wstring detail=offer.dealer==adv::Dealer::motors?L"Road":offer.dealer==adv::Dealer::docks?L"Water":item==adv::helicopter?L"Rescue jobs":item==adv::solar_tern?
             L"Unlimited":std::to_wstring(adv::flight_seconds[profile.tank])+L" s flight";
         small(detail,88,110,168,cream,DT_CENTER);
         const std::wstring action=!profile.owns(item)?

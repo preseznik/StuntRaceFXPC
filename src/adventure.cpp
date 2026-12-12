@@ -28,15 +28,26 @@ constexpr unsigned xp_cap=1000000000;
 unsigned Profile::level() const {
     return unsigned(std::upper_bound(thresholds.begin(),thresholds.end(),xp)-thresholds.begin());
 }
+unsigned Profile::level_base_xp() const {return thresholds[level()-1];}
+RivalSetup Profile::rival_setup() const {
+    RivalSetup setup;
+    setup.level=std::uint8_t(level());
+    for(unsigned i=0;i<upgrade_count;++i)setup.bonus[i]=std::uint8_t(bonus(Upgrade(i)));
+    return setup;
+}
 unsigned Profile::next_level_xp() const {
     return level()<thresholds.size()?thresholds[level()]:0;
+}
+Prize Profile::circuit_prize(unsigned id,unsigned place) const {
+    const unsigned earned=(circuit_best.at(id)?80:200)+25*(4-place);
+    return {int(earned),earned};
 }
 void Profile::finish_circuit(unsigned id,unsigned ticks,unsigned place){
     if(id>=circuit_count || !ticks || ticks>max_ticks || place<1 || place>4 || level()<1+id/3)return;
     auto& best_time=circuit_best[id];
-    const unsigned earned=(best_time?80:200)+25*(4-place);
-    xp=std::min(xp_cap,xp+earned);
-    credits=std::min(1000000000,credits+int(earned));
+    const auto prize=circuit_prize(id,place);
+    xp=std::min(xp_cap,xp+prize.xp);
+    credits=std::min(1000000000,credits+prize.bux);
     if(!best_time || ticks<best_time)best_time=ticks;
 }
 bool Profile::unlocked(Event e) const {
@@ -50,6 +61,16 @@ bool Profile::unlocked(Event e) const {
     default:return false;
     }
 }
+unsigned Profile::next_race() const {
+    for(unsigned i=0;i<circuit_count;++i)
+        if(!circuit_best[i] && level()>=1+i/3)return site_count+i;
+    // Prefer a race with opponents over a solo challenge.
+    for(unsigned i=sound_sprint;i<event_count;++i)
+        if(!best[i] && unlocked(Event(i)))return ferry+i;
+    for(unsigned i=0;i<sound_sprint;++i)
+        if(!best[i] && unlocked(Event(i)))return ferry+i;
+    return no_destination;
+}
 std::string Profile::requirement(Event e) const {
     if(unlocked(e))return {};
     if(e>=sound_sprint)return "Race opens at level "+std::to_string(1+e-sound_sprint);
@@ -58,10 +79,13 @@ std::string Profile::requirement(Event e) const {
     for(auto lead:{ferry_dash,star_run,downhill})if(!best[lead])return std::string("Finish ")+event_names[lead];
     return {};
 }
+Prize Profile::event_prize(Event e) const {
+    return {(best.at(e)?repeat_prize:first_prize)*(e==island_run?2:1),best[e]?80u:200u};
+}
 int Profile::reward(Event e,unsigned ticks) {
     if(!ticks || ticks>max_ticks || !unlocked(e))return 0;
-    const int amount=(best[e]?repeat_prize:first_prize)*(e==island_run?2:1);
-    xp=std::min(xp_cap,xp+(best[e]?80u:200u));
+    const auto [amount,earned]=event_prize(e);
+    xp=std::min(xp_cap,xp+earned);
     if(!best[e] || ticks<best[e])best[e]=ticks;
     credits=std::min(credits,1000000000-amount)+amount;
     return amount;
@@ -128,17 +152,19 @@ ProfileLock::ProfileLock(const std::filesystem::path& file) {
     if(handle_==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot open the Adventure Trax save for exclusive play.");
 }
 ProfileLock::~ProfileLock(){CloseHandle(handle_);}
-// V7 stores records and owned items by slot. Geometry and region edits are safe.
+// V8 appends the helicopter and dispatch records to V7's slots.
 // Changing these slots requires a versioned migration before writing a career.
 static_assert(main_circuit_count==15 && circuit_count==23 && event_count==7 && site_count==16 &&
-              homes.size()==6 && pickups.size()==14 && item_count==9 && upgrade_count==4 &&
+              homes.size()==6 && pickups.size()==14 && item_count==10 && upgrade_count==4 &&
               ferry_dash==0 && star_run==1 && downhill==2 && island_run==3 &&
               sound_sprint==4 && orchard_sprint==5 && cinder_sprint==6 &&
               garage==0 && ferry==1 && quarry==2 && ridge==3 && lighthouse==4 && sound_start==5 &&
               orchard_start==6 && cinder_start==7 && terminal==8 && booth==9 && marina==10 &&
               harbor_view==11 && lake_view==12 && pass_view==13 && ember_view==14 && falls_view==15 &&
               coupe==0 && four_wd==1 && f_type==2 && boost_kit==3 && skimmer==4 &&
-              switchback==5 && tern==6 && endurance==7 && solar_tern==8 &&
+              switchback==5 && tern==6 && endurance==7 && solar_tern==8 && helicopter==9 &&
+              job_count==4 && unsigned(Job::tow)==0 && unsigned(Job::mountain)==1 && unsigned(Job::fire)==2 &&
+              unsigned(Job::invasion)==3 &&
               boost_duration==0 && boost_power==1 && tires==2 && engine==3,
               "Adventure Trax save layout changed. Preserve old slots or migrate existing careers.");
 Profile Profile::load(const std::filesystem::path& file) {
@@ -146,7 +172,7 @@ Profile Profile::load(const std::filesystem::path& file) {
     std::ifstream in(file);
     Profile p;
     std::string tag;
-    if(!(in>>tag) || tag.size()!=10 || !tag.starts_with("ADVENTURE") || tag.back()<'1' || tag.back()>'7')
+    if(!(in>>tag) || tag.size()!=10 || !tag.starts_with("ADVENTURE") || tag.back()<'1' || tag.back()>'8')
         throw std::runtime_error("Unsupported Adventure Trax save. Progress was not changed. Use the matching or a newer game build.");
     const int version=tag.back()-'0';
     const bool legacy=tag=="ADVENTURE1";
@@ -171,10 +197,10 @@ Profile Profile::load(const std::filesystem::path& file) {
         records(circuit_times);
     }
     if(version>=4){
-        constexpr unsigned valid=(1u<<skimmer)|(1u<<switchback)|(1u<<tern)|(1u<<solar_tern);
+        const unsigned valid=(1u<<skimmer)|(1u<<switchback)|(1u<<tern)|(1u<<solar_tern)|(version>=8?1u<<helicopter:0);
         if(!(in>>p.fleet>>p.tank) || (p.fleet&~valid) || p.tank>=flight_seconds.size() || (p.tank && !p.owns(tern)))
             throw std::runtime_error("Invalid Adventure Trax fleet.");
-        for(auto item:{skimmer,switchback,tern,solar_tern})
+        for(auto item:{skimmer,switchback,tern,solar_tern,helicopter})
             if(p.owns(item) && !p.available(item))throw std::runtime_error("Locked Adventure Trax vehicle.");
     }
     if(version>=5 && (!(in>>p.garages>>p.home) || !(p.garages&1) ||
@@ -186,18 +212,27 @@ Profile Profile::load(const std::filesystem::path& file) {
         for(auto& tier:p.tiers)if(!(in>>tier) || tier>3)throw std::runtime_error("Invalid upgrade tier.");
         if(kit!=p.owns(boost_kit))throw std::runtime_error("Invalid boost kit.");
     }
+    if(version>=8){
+        for(unsigned i=0;i<job_count;++i){
+            auto& count=p.jobs[i];
+            if(!(in>>count) || count>xp_cap || (count && !p.owns(job_vehicle(Job(i)))))
+                throw std::runtime_error("Invalid dispatch record.");
+        }
+    }
     if(!(in>>tag) || tag!="END" || (in>>tag))throw std::runtime_error("Incomplete Adventure Trax save.");
     return p;
 }
 void Profile::save(const std::filesystem::path& file) const {
     create_parent(file);
+    const bool dispatch_records=owns(helicopter) || jobs[unsigned(Job::invasion)];
+    const auto format=dispatch_records?"ADVENTURE8":"ADVENTURE7";
     // Preserve the original bytes once, before the first autosave from a newer game.
     // Never replace an unreadable or future-version career with a new one.
     if(std::filesystem::exists(file)){
         std::ifstream previous(file);
         std::string tag;
         previous>>tag;
-        if(tag!="ADVENTURE7"){
+        if(tag!=format){
             Profile::load(file);
             auto backup=file;backup+=std::string(".v")+tag.back()+".bak";
             std::filesystem::copy_file(file,backup,std::filesystem::copy_options::skip_existing);
@@ -205,11 +240,15 @@ void Profile::save(const std::filesystem::path& file) const {
     }
     auto temp=file;temp+=L".tmp";
     std::ofstream out(temp,std::ios::trunc);
-    out<<"ADVENTURE7\n"<<credits<<' '<<owned<<' '<<selected<<' '<<owns(boost_kit)<<' '<<discovered<<' '<<xp<<'\n';
+    out<<format<<'\n'<<credits<<' '<<owned<<' '<<selected<<' '<<owns(boost_kit)<<' '<<discovered<<' '<<xp<<'\n';
     for(auto t:best)out<<t<<' ';
     for(auto t:circuit_best)out<<t<<' ';
     out<<'\n'<<fleet<<' '<<tank<<'\n'<<garages<<' '<<home<<'\n'<<found<<'\n';
     for(auto tier:tiers)out<<tier<<' ';
+    if(dispatch_records){
+        out<<'\n';
+        for(auto count:jobs)out<<count<<' ';
+    }
     out<<"\nEND\n";out.close();
     if(!out || !MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
         throw std::runtime_error("Could not save Adventure Trax progress.");
@@ -257,6 +296,7 @@ void Drive::strike_trees(Point previous,std::span<const Trunk> trees){
         if(y>tree.base+60 || y<tree.base-tree.height-80 ||
            distance(tree.p,previous+direction*along)>tree.radius+90.)continue;
         if(!fallen_.try_emplace(tree_key(tree.p),TreeFall{direction,ticks_}).second)continue;
+        if(tree.marker)continue;
         for(int word:{0x2e,0x32,0x4a})body.word(word)=std::uint16_t(std::int16_t(body.word(word))*92/100);
     }
 }
@@ -274,7 +314,7 @@ void Drive::spawn(Point p,std::uint16_t yaw,std::optional<int> safe_height) {
     const auto height=safe_height?*safe_height:island_.surface(p,island_.land_height(p)-160,bridge_position(),false).y;
     vehicle_=make_car(rom_,unsigned(profile_.selected),{0,std::int16_t(height-72),0},yaw);
     apply_upgrades();
-    fuel_fraction_=0;
+    fuel_fraction_=drift_reward_=0;
     wheels_=extract_wheel_contact_tuning(rom_,tuning_.contact_parameters);
     context_={};input_={};safe_=p;safe_yaw_=yaw;safe_height_=height;
 }
@@ -337,8 +377,8 @@ bool Drive::switch_to(unsigned item) {
     Craft next{};
     next.item=item;next.p=position();next.yaw=-heading();
     if(next.flying()){
-        next.speed=48;
-        next.height=std::min(island_.land_height(next.p),0.)-5200;
+        next.speed=item==helicopter?0:48;
+        next.height=item==helicopter?flight_ground(island_,next.p)-3000.:std::min(island_.land_height(next.p),0.)-5200;
         if(craft_ && craft_->flying())next.height=craft_->height;
         if(item==tern)next.remaining=flight_seconds[profile_.tank]*hz;
     }else{
@@ -443,16 +483,29 @@ void Drive::move_craft(std::uint16_t input,std::optional<std::int16_t> steering)
     const bool air=c.flying(),gas=input&0x10,brake=input&0x40,boost=input&0x400;
     const double steer=steering?*steering/32768.:double(bool(input&2))-double(bool(input&1));
     const double maximum=offers[c.item].speed/3.6;
-    const double target=air?(brake?32.:gas||boost?maximum:maximum*.68):
+    const bool rotor=c.item==helicopter;
+    c.pulse=c.item==solar_tern && (input&drift_button);
+    const double target=rotor?(brake?-9.:gas?maximum:0.):air?(brake?32.:gas||boost?maximum:maximum*.68):
         brake?-6.:gas||boost?maximum:0.;
-    const double accel=brake?22.:boost?19.:air?14.:9.;
+    const double accel=rotor?(gas?18.:32.):brake?22.:boost?19.:air?14.:9.;
     c.speed+=std::clamp(target-c.speed,-accel/hz,accel/hz);
-    c.bank+=(-steer*(air?.70:.34)-c.bank)*.28;
-    c.yaw+=steer*(air?1.05:c.item==switchback?2.1:1.75)/hz*(c.speed<0?-1.:1.);
+    const double lean=rotor?.35*std::clamp(std::abs(c.speed)/18.,0.,1.):air?-.70:-.34;
+    c.bank+=(steer*lean-c.bank)*.28;
+    c.yaw+=steer*(rotor?1.55:air?1.05:c.item==switchback?2.1:1.75)/hz*(c.speed<0 && !rotor?-1.:1.);
     const Point nose{std::sin(c.yaw),std::cos(c.yaw)};
     const auto travel=nose*(c.speed*90./hz);
     const auto uv=to_atlas(c.p+travel);
-    if(uv.x<0 || uv.x>1536 || uv.z<0 || uv.z>1024)c.speed=0;
+    const bool outside=uv.x<0 || uv.x>1536 || uv.z<0 || uv.z>1024;
+    if(rotor){
+        // Collective is independent of forward motion. Hold clearance over rising ground.
+        const auto ground=flight_ground(island_,c.p);
+        const double lift=double(boost)-double(bool(input&drift_button));
+        const double clearance=std::clamp(ground-c.height+lift*135.,1080.,12600.);
+        if(outside)c.speed=0;
+        else c.p=c.p+travel;
+        c.height=flight_ground(island_,c.p)-clearance;
+        c.pitch+=(-.22*c.speed/maximum-c.pitch)*.2;
+    }else if(outside)c.speed=0;
     else if(air){
         c.p=c.p+travel;
         const double terrain=std::min(island_.land_height(c.p),0.);
@@ -498,8 +551,9 @@ void Drive::select_native(const Circuit* course){
         shapes_=native_->shapes;bridges_=CourseBridges(rom_,scene,shapes_,streaming_);bridges_.reset(shapes_);
         course_flags_=scene.surface_flags;
     }else course_flags_=0;
+    // Keep the road surface flags. The unlimited boost option on Bonus
+    // Trax belongs to the standalone trailer, not Adventure cars.
     vehicle_.body.word(0x8a)=course_flags_;
-    context_.boost_options=course_flags_;
 }
 void Drive::add_course_walls(const Circuit& course,Point p,bool event,bool world_frame){
     const auto local=p-course.origin;
@@ -600,6 +654,7 @@ bool Drive::advance_native(const Circuit& course,VehicleStepEnvironment& env,boo
 void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,const Circuit* event,
                  const Roadside* scenery,std::span<const Motorist> traffic) {
     recovered=false;
+    if(drift_reward_)--drift_reward_;
     if(rescue_){++ticks_;++rescue_->tick;tow();return;}
     if(craft_){++ticks_;move_craft(requested,steering);return;}
     auto& body=vehicle_.body;
@@ -609,6 +664,7 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
     ++context_.update_phase;++ticks_;
     if(!(requested&0x400) && ticks_%4==0 && body.word(0x6a)<384)++body.word(0x6a);
     const auto fuel=boost_left();
+    const auto charge=vehicle_.drift_charge_ticks;
     VehicleStepEnvironment env{};
     // Free roam and circuit events share this step, including after a recovery.
     env.physics=DrivingPhysics::enhanced;
@@ -617,6 +673,21 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
     const auto previous=position();
     const auto* cell=scenery?scenery->near_car(previous):nullptr;
     nearby_walls_.clear();
+    // At steep angles a wheel can cross the entire projected leaf in one
+    // step. Sweep the bumper against the raised face at the hinge instead.
+    // Shallow leaves remain ramps, and the river is still open on both sides.
+    if(std::abs(previous.x)<bridge_width+1000 && previous.z>river_south-1000 && previous.z<river_north+1000){
+        const auto angle=leaf_angle(bridge_position());
+        if(angle>0.7853981634){
+            const int top=-30-int(leaf_length*std::sin(angle));
+            for(double hinge:{river_south,river_north}){
+                const int z=int(hinge-origin_.z);
+                CourseWall face{{-bridge_width-int(origin_.x),8,z},{bridge_width-int(origin_.x),8,z},top,top};
+                face.restitution=.65;
+                nearby_walls_.push_back(face);
+            }
+        }
+    }
     if(event)for(const auto& ramp:event->ramps){
         if(distance(previous,ramp.public_end)>distance(ramp.barrier(),ramp.public_end)+ramp.barrier_half_width()+1000.)continue;
         for(auto wall:island_.exit_barriers(ramp)){
@@ -680,6 +751,8 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
         context_.damage_mode=half;
         update_player_vehicle(vehicle_,tuning_,wheels_,directions_,context_,env);
     }
+    // The shared vehicle physics awards the impulse and fuel on release.
+    if(charge>=drift_boost_min_ticks && !env.drift_held && fuel<boost_left())drift_reward_=hz;
     // Scale spent fuel only, keeping the stock 384-unit meter and drift refills.
     if(fuel>boost_left() && profile_.tiers[boost_duration]){
         const auto capacity=100+profile_.bonus(boost_duration);
@@ -721,35 +794,209 @@ void Drive::step(std::uint16_t requested,std::optional<std::int16_t> steering,co
         if(!surface.dirt){safe_=p;safe_yaw_=body.word(0x24);safe_height_=surface.y;}
     }
 }
-bool Session::start(Event e,unsigned seat) {
-    if(active || race || e>=event_count || seat>=Party::slots)return false;
+bool Session::start(Event e,const Party* party) {
+    const unsigned seat=party?party->seat():0;
+    if(active || race || dispatch || e>=event_count || seat>=Party::slots)return false;
     if(!profile.unlocked(e)){notice=profile.requirement(e);return false;}
-    if(e>=sound_sprint){sprint.emplace();sprint->seat=seat;sprint->place=seat+1;finished_circuit=0;}
+    if(e>=sound_sprint){
+        sprint.emplace();sprint->seat=seat;sprint->place=seat+1;finished_circuit=0;
+        for(int i=0;i<3;++i)sprint->rivals[i].lane=i*330-165;
+        sprint->setup=party?party->rivals:profile.rival_setup();
+    }
     active=e;elapsed=gate=0;notice=event_names[e];return true;
 }
 bool Session::enter_circuit(unsigned id,Drive& drive) {
     if(active || race || island.parking_at(drive.position())!=id)return false;
     if(!drive.stopped()){notice="Park in the marked bay to race";return false;}
     const auto parked=drive.position();
-    if(!grid_party(id,drive,0))return false;
+    if(!grid_party(id,drive))return false;
     race->parked_at=parked;
     return true;
 }
-bool Session::grid_party(unsigned id,Drive& drive,unsigned seat){
-    if(active || race || id>=circuit_count || seat>=Party::slots)return false;
+bool Session::grid_party(unsigned id,Drive& drive,const Party* party){
+    const unsigned seat=party?party->seat():0;
+    if(active || race || dispatch || id>=circuit_count || seat>=Party::slots)return false;
     const auto& c=island.circuits[id];
     if(profile.level()<c.required_level()){notice="Race unlocks at level "+std::to_string(c.required_level());return false;}
     const auto grid=c.grid[seat];
     drive.spawn(grid.p,grid.yaw,int(std::round(grid.y)));
     drive.recovered=false;
     finished_circuit=0;
-    race.emplace(island,c,seat);race->place=seat+1;notice.clear();return true;
+    race.emplace(island,c,seat);race->place=seat+1;
+    race->setup=party?party->rivals:profile.rival_setup();
+    notice.clear();return true;
+}
+double flight_ground(const Island& island,Point p){
+    if(island.water(p))return island.ocean(p)?525.:140.;
+    return island.ground(p);
+}
+Point Invasion::position(unsigned tier) const{
+    const Point bases[]{vendors[2].bay,vendors[5].bay,vendors[7].bay};
+    const double speed=(fast()?48.:22.)+tier*7.;
+    const double angle=cleared*2.4+tick*speed*90/(hz*13500.);
+    return bases[tier]+Point{24000.-13500.*std::cos(angle),13500.*std::sin(angle)};
+}
+bool Dispatch::advance_invasion(const Island& island,const Party& party,const DriverState& self){
+    auto& wave=*invasion;
+    const bool guest=party.seat()!=0;
+    const auto& host=party.drivers[0];
+    if(guest){
+        // Only visuals are predicted. A missed UDP update cannot advance a guest's score.
+        if(wave.cleared!=host.stage || unsigned(host.progress)>wave.tick+hz){
+            wave.trails.clear();wave.cleared=host.stage;wave.tick=unsigned(host.progress);
+        }
+        if(wave.tick>=unsigned(host.progress))return false;
+    }
+    const auto target=[&]{
+        const auto p=goal();
+        return flight::Vec{float(p.x/90.),float((6800.-flight_ground(island,p))/90.),float(p.z/90.)};
+    };
+    const auto from=target();
+    const unsigned frame=wave.tick*flight::Run::rate/hz;
+    ++wave.tick;
+    const unsigned next=wave.tick*flight::Run::rate/hz;
+    const auto to=target();
+    if(frame/flight::Run::fire_interval!=next/flight::Run::fire_interval){
+        for(unsigned seat=0;seat<Party::slots;++seat){
+            const auto& d=seat==party.seat()?self:party.drivers[seat];
+            if(!d.level || !d.action || d.event!=int(destination()) || (!guest && seat && !party.fresh(seat)))continue;
+            flight::Craft jet;
+            jet.position={d.x/90.f,-d.y/90.f,d.z/90.f};
+            jet.yaw=float(-d.yaw*6.28318530718/65536.);
+            for(const auto& pulse:flight::wing_pulses(jet))wave.trails.push_back({pulse,seat});
+        }
+    }
+    for(auto& trail:wave.trails){
+        auto& pulse=trail.pulse;
+        const auto ticks=std::min(next-frame,pulse.ticks_left);
+        const auto movement=pulse.travel(ticks);
+        if(!guest && pulse.contact(from,to,movement,21.f)<=1){
+            pilot=trail.pilot;
+            wave.trails.clear();
+            return ++wave.cleared==3+tier;
+        }
+        pulse.head=pulse.head+movement;pulse.ticks_left-=ticks;
+    }
+    std::erase_if(wave.trails,[](const auto& t){return !t.pulse.ticks_left;});
+    return false;
+}
+Dispatch::Dispatch(const Island& island,Job type,unsigned difficulty):job(type),tier(difficulty){
+    if(job==Job::tow){
+        const auto route=Event(sound_sprint+tier);
+        pickup=island.on_sprint(route,island.sprints[tier].length()*.43,0).p;
+        double best=std::numeric_limits<double>::max();
+        for(const auto& shop:vendors)if(shop.type==Dealer::mechanic && distance(shop.bay,pickup)<best){
+            best=distance(shop.bay,pickup);delivery=shop.bay;drop_name=shop.name;
+        }
+    }else if(job==Job::mountain){
+        // Find an exposed high point around Whitecap, away from imported circuit buildings.
+        constexpr Point ridges[]{{574,242},{513,227},{568,185}};
+        pickup=island.sites[pass_view];
+        double highest=std::numeric_limits<double>::max();
+        for(int x=-5;x<=5;++x)for(int z=-5;z<=5;++z){
+            const auto p=from_atlas(ridges[tier]+Point{x*4.,z*4.});
+            if(island.district(p)!=whitecap || island.water(p) || island.venue_at(p,4000))continue;
+            const auto y=island.ground(p);
+            if(y<highest){highest=y;pickup=p;}
+        }
+        delivery=vendors[2].bay;drop_name="Vale Airport";
+    }else if(job==Job::fire){
+        pickup=vendors[tier==1?4:1].launch();
+        constexpr Point fires[]{{214,778},{1226,722},{386,346}};
+        delivery=from_atlas(fires[tier]);drop_name="Drop water";
+    }else invasion.emplace();
+}
+const char* Dispatch::objective() const{
+    if(invasion)return invasion->fast()?"Fast saucer":"Scout saucer";
+    if(loaded)return drop_name;
+    return job==Job::tow?"Lift car":job==Job::mountain?"Lift climber":"Fill bucket";
+}
+bool Session::start_job(unsigned id,const Drive& drive,Party& party){
+    if(id<Party::first_job || id>=Party::first_job+job_count || dispatch || race || active || !drive.craft())return false;
+    const unsigned index=id-Party::first_job;
+    const auto model=job_vehicle(Job(index));
+    if(drive.craft()->item!=model || !profile.owns(model))return false;
+    unsigned tier=std::min(2u,profile.jobs[index]);
+    if(party.online()){
+        if(party.leader()){
+            if(!party.start(id)){notice=model==helicopter?"All need an Airflap":"All need Solar Terns";return false;}
+        }else{
+            const auto& host=party.drivers[0];
+            if(host.event!=int(id))return false;
+            tier=host.tier;
+        }
+    }
+    dispatch.emplace(island,Job(index),tier);
+    finished_circuit=0;notice.clear();
+    return true;
+}
+bool Session::advance_job(const Drive& drive,const Party& party){
+    if(!dispatch)return false;
+    auto& job=*dispatch;
+    const int id=int(job.destination());
+    if(!drive.craft() || drive.craft()->item!=job_vehicle(job.job)){cancel();return false;}
+    if(party.seat()){
+        // Guests mirror the winch. Only a host completion for this live dispatch pays out.
+        const auto& host=party.drivers[0];
+        if(host.finished!=id){
+            if(host.event!=id){cancel();return false;}
+            job.pilot=host.pilot;
+            if(job.invasion)job.advance_invasion(island,party,snapshot(drive));
+            else{job.loaded=host.stage!=0;job.hold=unsigned(host.progress);}
+            return false;
+        }
+    }else if(job.invasion){
+        if(!job.advance_invasion(island,party,snapshot(drive)))return false;
+    }else{
+        const auto self=snapshot(drive);
+        const auto pilot=[&](unsigned seat)->const DriverState& {return seat?party.drivers[seat]:self;};
+        const auto eligible=[&](unsigned seat){
+            const auto& d=pilot(seat);
+            return d.level && d.event==id && d.model==helicopter;
+        };
+        if(job.loaded && !eligible(job.pilot)){
+            job.loaded=false;job.hold=0;notice="Load returned to pickup";
+        }
+        const auto hovering=[&](unsigned seat){
+            const auto& d=pilot(seat);
+            const auto p=d.pose().p;
+            if(!eligible(seat) || !d.action || (seat && !party.fresh(seat)) || distance(job.goal(),p)>job.radius())return false;
+            if(job.job==Job::fire && !job.loaded && !island.water(p))return false;
+            const auto height=flight_ground(island,p)-d.y;
+            return height>0 && height<=1980.;
+        };
+        if(!hovering(job.pilot)){
+            job.hold=0;
+            if(job.loaded)return false;
+            unsigned seat=0;
+            while(seat<Party::slots && !hovering(seat))++seat;
+            if(seat==Party::slots)return false;
+            job.pilot=seat;
+        }
+        if(++job.hold<job.duration())return false;
+        if(!job.loaded){job.loaded=true;job.hold=0;return false;}
+    }
+    const Profile before=profile;
+    const auto index=unsigned(job.job);
+    const auto [bux,xp]=job_prize(job.tier);
+    profile.xp=std::min(xp_cap,profile.xp+xp);
+    profile.credits=std::min(1000000000,profile.credits+bux);
+    profile.jobs[index]=std::min(xp_cap,profile.jobs[index]+1);
+    notice="+"+std::to_string(bux)+" Bux  +"+std::to_string(xp)+" XP";
+    announce_unlocks(before);
+    finished_circuit=unsigned(id);
+    dispatch.reset();
+    return true;
 }
 DriverState Session::snapshot(const Drive& d) const{
     const auto p=d.position();
     const auto& body=d.vehicle().body;
     // rival() expects the road height under the chassis.
-    DriverState state{int(p.x),int(std::int16_t(body.word(0x20)))+70,int(p.z),int(body.word(0x24)),profile.selected};
+    DriverState state{};
+    state.x=int(p.x);state.z=int(p.z);state.y=int(std::int16_t(body.word(0x20)))+70;
+    state.yaw=body.word(0x24);state.model=std::uint16_t(profile.selected);
+    if(!d.craft() && !d.rescue() && !countdown() && draft_eligible(body) && !(body.word(0x64)&8))
+        state.speed=body.word(0x4a);
     if(d.craft()){
         state.y=int(d.craft()->height);state.model=int(d.craft()->item);
         state.yaw=std::uint16_t(int(-std::remainder(d.craft()->yaw,6.28318530718)*65536./6.28318530718));
@@ -757,12 +1004,94 @@ DriverState Session::snapshot(const Drive& d) const{
     if(race){state.event=int(site_count+race->id);state.progress=std::max(0,int(race->progress));}
     if(active)state.event=int(ferry)+int(*active);
     if(sprint)state.progress=std::max(0,int(sprint->progress));
-    state.level=int(profile.level());
+    const auto setup=profile.rival_setup();
+    state.level=setup.level;state.bonus=setup.bonus;
     state.bridge=int(d.bridge_clock());state.finished=int(finished_circuit);
+    if(dispatch){
+        state.event=int(dispatch->destination());
+        state.tier=std::uint8_t(dispatch->tier);
+        state.pilot=std::uint8_t(dispatch->pilot);
+        if(const auto& wave=dispatch->invasion){
+            state.stage=std::uint8_t(wave->cleared);
+            state.progress=int(wave->tick);
+            state.action=d.craft() && d.craft()->pulse;
+        }else{
+            state.stage=dispatch->loaded;
+            state.progress=int(dispatch->hold);
+            state.action=d.stopped();
+        }
+    }
     for(unsigned i=0;i<event_count;++i)if(profile.unlocked(Event(i)))state.challenges|=1<<i;
     return state;
 }
+RaceFrame Session::race_frame() const{
+    RaceFrame frame{};
+    if((!race && !sprint) || (race?race->finished:sprint->finished))return frame;
+    frame.event=race?site_count+race->id:ferry+unsigned(*active);
+    frame.owner=race?race->seat:sprint->seat;
+    const auto& field=race?race->rivals:sprint->rivals;
+    const auto& along=race?race->rival_progress:sprint->rival_progress;
+    for(unsigned i=0;i<field.size();++i){
+        const auto& r=field[i];
+        frame.cars[i]={int(std::round(along[i])),std::int16_t(r.lane),std::uint16_t(std::round(r.speed)),
+                       std::uint8_t(r.hold),std::uint8_t(r.boost_used),std::uint8_t(r.burst),std::uint8_t(r.cooldown)};
+    }
+    return frame;
+}
+void Session::draft(Drive& drive,const Party* party) const{
+    std::array<Vehicle,3> leads{};
+    unsigned count=0;
+    const auto add=[&](TrackPose pose,double speed){
+        // Filter in island coordinates before narrowing to rebased vehicle words.
+        if(speed<70 || distance(pose.p,drive.position())>2000.)return;
+        const auto local=pose.p-drive.origin();
+        auto& body=leads[count++].body;
+        body.word(0x1e)=std::uint16_t(std::lround(local.x));
+        body.word(0x22)=std::uint16_t(std::lround(local.z));
+        body.word(0x20)=std::uint16_t(std::lround(pose.y)-70);
+        body.word(0x24)=pose.yaw;body.word(0x4a)=std::uint16_t(speed);
+    };
+    if(!countdown() && !drive.craft() && !drive.rescue() && !drive.recovered){
+        if((race && !race->finished) || (sprint && !sprint->finished)){
+            const auto& guests=race?race->guests:sprint->guests;
+            const auto& rivals=race?race->rivals:sprint->rivals;
+            const auto& along=race?race->rival_progress:sprint->rival_progress;
+            const double finish=race?2*island.circuits[race->id].length:island.sprints[*active-sound_sprint].length();
+            for(unsigned i=0;i<3;++i){
+                if(along[i]>=finish)continue;
+                if(guests[i].level)add(guests[i].pose(),guests[i].speed);
+                else add(race?race->opponent(island,i):sprint_opponent(i),rivals[i].speed);
+            }
+        }else if(!race && !active && !dispatch && party && party->online()){
+            for(unsigned i=0;i<Party::slots;++i){
+                const auto& d=party->drivers[i];
+                if(i!=party->seat() && d.level && !d.event && d.model<3)add(d.pose(),d.speed);
+            }
+        }
+    }
+    drive.draft(std::span(leads).first(count));
+}
 void Session::peers(const Party& party){
+    if(race || sprint){
+        const auto& frame=party.field;
+        auto& remote=race?race->remote:sprint->remote;
+        remote=frame.owner!=party.seat() && frame.event==(race?site_count+race->id:ferry+unsigned(*active));
+        if(remote){
+            auto& field=race?race->rivals:sprint->rivals;
+            auto& along=race?race->rival_progress:sprint->rival_progress;
+            for(unsigned i=0;i<field.size();++i){
+                // Index i always describes CPU grid seat i+1. A human seat
+                // uses the original driver packet, including the host swap.
+                const auto& peer=party.drivers[i+1==party.seat()?0:i+1];
+                if(peer.event==frame.event || peer.finished==frame.event)continue;
+                const auto& m=frame.cars[i];
+                along[i]=m.progress;
+                auto& r=field[i];
+                r.speed=m.speed;r.lane=m.lane;r.hold=m.hold;
+                r.boost_used=m.spent;r.burst=m.burst;r.cooldown=m.cooldown;
+            }
+        }
+    }
     if(sprint){
         for(unsigned i=0;i<3;++i){
             const auto& other=party.drivers[i+1==sprint->seat?0:i+1];
@@ -771,6 +1100,8 @@ void Session::peers(const Party& party){
             if(other.level && other.finished==event && elapsed && peer.level)peer.progress=int(island.sprints[*active-sound_sprint].length())+1;
             else if(other.event==event)peer=other;
             else if(!other.level || elapsed)peer={};
+            // A departing driver's replacement continues from the last shared position.
+            if(peer.level)sprint->rival_progress[i]=peer.progress;
         }
     }
     if(!race)return;
@@ -788,7 +1119,8 @@ void Session::peers(const Party& party){
             race->rival_progress[i]=std::min(double(peer.progress),island.circuits[race->id].length*2.);
         }else if(!race->ticks){
             const auto at=island.circuits[race->id].grid[seat];
-            peer={int(at.p.x),int(at.y),int(at.p.z),int(at.yaw),other.model<3?other.model:0};
+            peer={};peer.x=int(at.p.x);peer.y=int(at.y);peer.z=int(at.p.z);peer.yaw=at.yaw;
+            peer.model=other.model<3?other.model:0;
             peer.level=other.level;
         }else peer={};
     }
@@ -822,16 +1154,19 @@ CircuitRace::CircuitRace(const Island& island,const Circuit& c,unsigned grid_sea
     while(passed+1<c.count && island.roads[c.first+passed+1].chainage<=progress)++passed;
     for(unsigned i=0;i<rival_start.size();++i)rival_start[i]=grid_progress(c.grid[i+1].p);
     rival_progress=rival_start;
+    rivals[0].lane=-270;rivals[1].lane=230;rivals[2].lane=-90;
 }
 TrackPose CircuitRace::opponent(const Island& island,unsigned slot) const {
     if(guests.at(slot).level)return guests[slot].pose();
-    constexpr double lanes[]{270,-230,90};
     const auto& c=island.circuits[id];
     if(!ticks)return c.grid.at(slot+1);
     const auto& start=c.grid.at(slot+1);
-    auto pose=island.on_circuit(id,rival_progress.at(slot),lanes[slot]);
+    // Circuit miters point left, while sprint offsets point right.
+    const double offset=-rivals[slot].lane;
+    auto pose=island.on_circuit(id,rival_progress.at(slot),offset,true);
     const double t=std::clamp((rival_progress[slot]-rival_start[slot])/1800.,0.,1.);
-    const auto lane=island.on_circuit(id,rival_start[slot],lanes[slot]);
+    if(t==1.)return pose;
+    const auto lane=island.on_circuit(id,rival_start[slot],offset);
     pose.p=pose.p+(start.p-lane.p)*(1.-t);
     pose.y+=(start.y-lane.y)*(1.-t);
     pose.yaw=start.yaw+std::int16_t(std::int16_t(pose.yaw-start.yaw)*t);
@@ -861,20 +1196,116 @@ void CircuitRace::advance_gates(const Island& island,Point previous,Point p,int 
         passed+=next-local+1;
     }
 }
+// Speeds are world units per 14 Hz tick. The two turn samples are fractions
+// of a U-turn. No player position, race place or wall clock enters the pace.
+double RivalDriver::advance(const RivalSetup& setup,unsigned slot,Leg leg,double near_turn,double far_turn,double pace){
+    const double skill=(setup.level-1)/7.;
+    const double motor=1.+setup.bonus[engine]/200.;
+    const double grip=1.+setup.bonus[tires]/200.;
+    const double base=leg==sprint?375.+slot*33.+skill*10.:365.+slot*40.+skill*24.;
+    const double cruise=base*motor;
+    // Experienced drivers brake later and carry more speed through the apex.
+    const double bend=std::max(near_turn,far_turn*(.65-.15*skill));
+    // Engine upgrades help on straights, but grip limits speed in tight turns.
+    double target=base/(1.+bend*(2.8-.55*skill)/grip)+(cruise-base)*std::max(0.,1.-7.*bend);
+    const double acceleration=(14.+slot+3.*skill)*motor;
+    const double braking=(24.+7.*skill)*grip;
+
+    // Save finite bursts for clear straights. Lift before a bend and keep
+    // any unused fuel for the next exit, including on the second lap.
+    const unsigned budget=(leg==opening_lap?3:6)*hz*(200+setup.bonus[boost_duration])/200;
+    if(cooldown)--cooldown;
+    const bool clear=near_turn<.045 && far_turn<.075;
+    if(!burst && !cooldown && clear && speed>=cruise*pace*.85 && boost_used<budget)
+        burst=std::min(budget-boost_used,hz+slot*4);
+    if(burst){
+        if(clear){
+            // Taper boost near the top speed attainable by a tuned Coupé.
+            target=cruise+std::min(cruise*.18,(580.-cruise)*.58)*(1.+setup.bonus[boost_power]/100.);
+            ++boost_used;--burst;
+        }else burst=0;
+        if(!burst)cooldown=(5-slot)*hz;
+    }
+    speed+=std::clamp(target*pace-speed,-braking,acceleration);
+    return speed;
+}
+namespace {
+struct Runner {TrackPose pose{};double speed=-1.;std::optional<int> lane{};};
+Runner runner(TrackPose pose,const DriverState& guest,const RivalDriver& car){
+    if(guest.level)return {pose,double(guest.speed)};
+    return {pose,car.speed,car.lane};
+}
+Runner player_car(const Drive& drive){
+    const auto& body=drive.vehicle().body;
+    return {{drive.position(),double(std::int16_t(body.word(0x20)))+70,body.word(0x24)},
+            std::max(0.,double(std::int16_t(body.word(0x4a))))};
+}
+// All drivers plan against the same pre-step field. A pass changes line, never
+// adds speed. If the escape lane is occupied, lift behind the slower car.
+void pass(RivalDriver& car,unsigned slot,const std::array<Runner,4>& field){
+    const auto& me=field[slot].pose;
+    const double yaw=me.yaw*6.28318530718/65536.;
+    const Point right{std::cos(yaw),std::sin(yaw)},forward{-right.z,right.x};
+    constexpr int outside=390,clearance=260;
+    bool left=true,right_open=true,center=true;
+    double gap=3200.,lead=0.;
+    for(unsigned i=0;i<field.size();++i){
+        if(i==slot || field[i].speed<0.)continue;
+        const auto& other=field[i];
+        const auto delta=other.pose.p-me.p;
+        if(std::abs(other.pose.y-me.y)>260 || std::abs(int(std::int16_t(other.pose.yaw-me.yaw)))>6500)continue;
+        // Project human drivers onto our heading. For AI use the actual road
+        // offset so a bend cannot make a rival appear to change lanes.
+        const double ahead=dot(delta,forward);
+        const double side=other.lane?*other.lane-car.lane:dot(delta,right);
+        if(ahead< -900. || ahead>3200. || std::abs(side)>1100.)continue;
+        const double lane=car.lane+side;
+        if(std::abs(lane+outside)<clearance)left=false;
+        if(std::abs(lane-outside)<clearance)right_open=false;
+        if(std::abs(lane)<clearance && ahead<1500.)center=false;
+        if(ahead>0 && ahead<gap && std::abs(side)<clearance && car.speed>other.speed+3.){
+            gap=ahead;lead=other.speed;
+        }
+    }
+    if(car.hold)--car.hold;
+    int target=car.lane;
+    if(gap<3200.){
+        if(!center && car.lane>=clearance)left=false;
+        if(!center && car.lane<=-clearance)right_open=false;
+        if(left || right_open){
+            const bool go_left=left && (!right_open || car.lane<0 || (!car.lane && slot%2==0));
+            target=go_left?-outside:outside;
+            car.hold=hz;
+        }else if(center)target=0; // A pair of wide grid slots can leave only the middle clear.
+        if(gap<550.+car.speed-lead)car.speed=std::min(car.speed,lead+std::max(0.,gap-500.));
+    }else if(!car.hold && center)target=0;
+    const int rate=target?55:24;
+    car.lane+=std::clamp(target-car.lane,-rate,rate);
+}
+}
 bool CircuitRace::step(Drive& drive,const Island& island,Point previous) {
     if(finished)return false;
     if(countdown){--countdown;return false;}
     const auto& c=island.circuits[id];
     ++ticks;
     const auto p=drive.position();
-    for(unsigned i=0;i<rival_progress.size();++i){
+    std::array<Runner,4> field{};
+    field.back()=player_car(drive);
+    if(!remote)for(unsigned i=0;i<3;++i)if(rival_progress[i]<2*c.length)
+        field[i]=runner(opponent(island,i),guests[i],rivals[i]);
+    for(unsigned i=0;!remote && i<rival_progress.size();++i){
         if(guests[i].level)continue;
-        const auto now=island.on_circuit(id,rival_progress[i]);
-        const auto ahead=island.on_circuit(id,rival_progress[i]+1200.);
-        const double turn=std::abs(int(std::int16_t(ahead.yaw-now.yaw)))/32768.;
-        const double target=(159.+i*32.+(c.required_level()-1)*13.)/(1.+turn*2.8);
-        rival_speed[i]+=std::clamp(target-rival_speed[i],-14.,8.);
-        rival_progress[i]=std::min(2*c.length+400.,rival_progress[i]+rival_speed[i]);
+        auto& along=rival_progress[i];
+        if(along>=2*c.length+400.)continue;
+        const auto now=island.on_circuit(id,along).yaw;
+        const auto near_yaw=island.on_circuit(id,along+1800.).yaw;
+        const auto far_yaw=island.on_circuit(id,along+4600.).yaw;
+        const auto lap=along<c.length?RivalDriver::opening_lap:RivalDriver::final_lap;
+        rivals[i].advance(setup,i,lap,
+            std::abs(int(std::int16_t(near_yaw-now)))/32768.,
+            std::abs(int(std::int16_t(far_yaw-near_yaw)))/32768.,c.rival_pace);
+        if(along-rival_start[i]>1800.)pass(rivals[i],i,field);
+        along=std::min(2*c.length+400.,along+rivals[i].speed);
     }
     for(const auto& r:c.ramps)if(crosses(previous,p,r.barrier(),r.outward(),r.barrier_half_width(),true) &&
             std::abs(island.deck(p,access_road,1.)-std::int16_t(drive.vehicle().body.word(0x20)))<320.){
@@ -928,6 +1359,7 @@ bool Session::advance_race(Drive& drive,Point previous) {
     const unsigned rank=race->place,xp=profile.xp;
     const int credits=profile.credits;
     profile.finish_circuit(race->id,race->ticks,rank);
+    waypoint=profile.next_race();
     finished_circuit=site_count+race->id;
     constexpr const char* places[]{"1st","2nd","3rd","4th"};
     notice=std::string(places[rank-1])+"   +"+std::to_string(profile.credits-credits)+" Bux   +"+
@@ -936,6 +1368,7 @@ bool Session::advance_race(Drive& drive,Point previous) {
     return true;
 }
 void Session::reset(Drive& drive){
+    if(dispatch)return;
     if(sprint && sprint->finished)return;
     if(race){
         if(race->finished)return;
@@ -968,20 +1401,16 @@ void Session::reset(Drive& drive){
     }
     drive.recovered=false;
 }
-void Session::cancel(){race.reset();sprint.reset();active.reset();gate=elapsed=restart_ticks=0;notice="Free drive";}
+void Session::cancel(){dispatch.reset();race.reset();sprint.reset();active.reset();gate=elapsed=restart_ticks=0;notice="Free drive";}
 double Session::sprint_distance(unsigned i) const {
     const auto& peer=sprint->guests[i];
-    if(peer.level)return peer.progress;
-    const auto seat=i+1==sprint->seat?0:i+1;
-    const double speed=230.+seat*36.+(*active-sound_sprint)*26.;
-    const double t=elapsed;
-    return speed*(t<24?t*t/48.:t-12.);
+    return peer.level?peer.progress:sprint->rival_progress[i];
 }
 TrackPose Session::sprint_opponent(unsigned i) const {
     if(sprint->guests[i].level)return sprint->guests[i].pose();
     const auto seat=i+1==sprint->seat?0:i+1;
     const auto& course=island.sprints[*active-sound_sprint];
-    return island.on_sprint(*active,std::min(sprint_distance(i),course.length()+400.+seat*500.),(seat-1.5)*330.);
+    return island.on_sprint(*active,std::min(sprint_distance(i),course.length()+400.+seat*500.),sprint->rivals[i].lane);
 }
 Point Session::target() const {return island.gates.at(active.value()).at(gate);}
 bool Session::collect(const Drive& drive,Point previous){
@@ -1006,7 +1435,7 @@ bool Session::collect(const Drive& drive,Point previous){
     }
     return false;
 }
-bool Session::tick(Point p) {
+bool Session::tick(Point p,const Drive* driver) {
     bool changed=false;
     if(unlock_ticks)--unlock_ticks;
     if(sprint && sprint->finished){
@@ -1033,14 +1462,34 @@ bool Session::tick(Point p) {
     }
     const auto left=distance(p,target());
     if(sprint){
-        const auto length=island.sprints[*active-sound_sprint].length();
+        const auto& course=island.sprints[*active-sound_sprint];
+        const auto length=course.length();
         const double leg=length/island.gates[*active].size();
         sprint->progress=leg*gate+std::max(0.,leg-left);
         if(left<=850 && gate+1==island.gates[*active].size())sprint->progress=length;
         sprint->place=1;
+        std::array<Runner,4> field{};
+        if(driver)field.back()=player_car(*driver);
+        if(!sprint->remote)for(unsigned i=0;i<3;++i)if(sprint->rival_progress[i]<length)
+            field[i]=runner(sprint_opponent(i),sprint->guests[i],sprint->rivals[i]);
         for(unsigned i=0;i<3;++i){
-            const auto other=sprint_distance(i);
             const auto seat=i+1==sprint->seat?0:i+1;
+            auto& along=sprint->rival_progress[i];
+            if(!sprint->remote && !sprint->guests[i].level && along<length+400.+seat*500.){
+                const auto direction=[&](double offset){
+                    const auto v=course.at(along+offset+220)-course.at(along+offset-220);
+                    return std::atan2(v.x,v.z);
+                };
+                const double now=direction(0),ahead=direction(1800),farther=direction(4600);
+                const auto turn=[](double a){return std::abs(std::remainder(a,6.28318530718))/3.14159265359;};
+                // Allow for the climbing time missing from the planar route.
+                const double pace=*active==cinder_sprint?.88:1.;
+                auto& car=sprint->rivals[i];
+                car.advance(sprint->setup,i,RivalDriver::sprint,turn(ahead-now),turn(farther-ahead),pace);
+                if(along>1800.)pass(car,i,field);
+                along+=car.speed;
+            }
+            const auto other=sprint_distance(i);
             if(other>sprint->progress || (seat<sprint->seat && int(other)==int(sprint->progress)))++sprint->place;
         }
     }
@@ -1049,6 +1498,7 @@ bool Session::tick(Point p) {
     const auto before=profile;
     const auto xp=profile.xp;
     const int prize=profile.reward(*active,elapsed);
+    waypoint=profile.next_race();
     notice="Finish  +"+std::to_string(prize)+" Bux   +"+std::to_string(profile.xp-xp)+" XP";
     announce_unlocks(before);
     if(sprint){

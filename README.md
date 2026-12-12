@@ -28,9 +28,9 @@ The portable launcher checks for stable GitHub releases at startup. Use **Settin
 
 ## Adventure Trax
 
-After installing Build 152, rebuild the game and enable **Custom content**. On Play, select **Adventure Trax** to start your island career on the selected Desktop or VR display. In Full Game you can also press **F3** or **right bumper** at Game Selection. Open the map with **M** or **left bumper** and select a destination to follow the GPS. Start an event while stopped in its checkered bay.
+After updating, choose **Rebuild game** with **Custom content** enabled. On Play, select **Adventure Trax** to start your island career on the selected Desktop or VR display. In Full Game you can also press **F3** or **right bumper** at Game Selection. Open the map with **M** or **left bumper** and select a destination to follow the GPS. Start an event while stopped in its checkered bay.
 
-For an Adventure Trax LAN party, open the pause menu and select **LAN party**. Host on one PC and join from the others. All players need the same rebuilt game on the same local network.
+For an Adventure Trax LAN party, open the pause menu and select **Settings** then **LAN party**. Host on one PC and join from the others. All players need the same rebuilt game on the same local network.
 
 ## Build from source
 

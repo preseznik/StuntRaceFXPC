@@ -85,7 +85,13 @@ struct Craft {
     bool operator==(const Craft&) const = default;
 };
 
-struct Pulse { Vec head, direction, right; unsigned ticks_left{}; };
+struct Pulse {
+    Vec head, direction, right;
+    unsigned ticks_left{};
+    Vec travel(unsigned ticks=1) const {return direction*(6.4f*ticks);}
+    float contact(Vec from,Vec to,Vec movement,float radius) const;
+};
+std::array<Pulse,2> wing_pulses(const Craft&);
 struct Impact { Vec point, normal; unsigned ticks_left{}; bool on_pilot{}; };
 struct WaterWake { Vec position, side; float strength{}; unsigned tick{}; };
 struct WaterImpact { Vec position; unsigned tick{}; };
@@ -100,6 +106,7 @@ public:
     static constexpr unsigned countdown_ticks=3*rate;
     static constexpr unsigned recovery_penalty=3*rate;
     static constexpr unsigned pulse_lifetime=60,impact_lifetime=32,slowdown_ticks=rate;
+    static constexpr unsigned fire_interval=14;
     static constexpr unsigned max_health=160,pulse_damage=9,max_shield=60,respawn_delay=rate,reset_protection=rate;
     static constexpr unsigned surge_duration=rate*2;
     explicit Run(const Course& course,unsigned seat=0,unsigned drivers=1,EventSpeed speed=EventSpeed::entry,
@@ -165,7 +172,6 @@ private:
     struct Stunt { Maneuver kind{}; unsigned age{}; float pitch{},bank{},side{}; } stunt_;
     struct Pickup { Vec position; bool collected{},pulling{}; };
     std::array<Pickup,std::tuple_size_v<decltype(Course::boost_pickups)>> pickups_{};
-    static constexpr unsigned fire_interval=14;
     std::array<Pulse,2*((pulse_lifetime+fire_interval-1)/fire_interval)> pulses_{};
     std::array<Impact,8> impacts_{};
     unsigned refill_ticks_{},fire_cooldown_{},slow_ticks_{};
