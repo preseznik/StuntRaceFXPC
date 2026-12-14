@@ -103,19 +103,39 @@ struct Circuit {
     Point parking() const;
     unsigned required_level() const {return 1+index/3;}
 };
-enum Site { garage, ferry, quarry, ridge, lighthouse, sound_start, orchard_start, cinder_start, terminal, booth, marina, harbor_view, lake_view, pass_view, ember_view, falls_view, site_count };
-enum Event { ferry_dash, star_run, downhill, island_run, sound_sprint, orchard_sprint, cinder_sprint, event_count };
-inline constexpr Site last_event_site=cinder_start;
+enum Site { garage, ferry, quarry, ridge, lighthouse, sound_start, orchard_start, cinder_start, train_start, jet_start, terminal, booth, marina, harbor_view, lake_view, pass_view, ember_view, falls_view, site_count };
+enum Event { ferry_dash, star_run, downhill, island_run, sound_sprint, orchard_sprint, cinder_sprint, train_dash, jet_dash, event_count };
+inline constexpr Site last_event_site=jet_start;
+inline constexpr unsigned sprint_count=cinder_sprint-sound_sprint+1;
+constexpr bool showcase(Event e){return e==ferry_dash || e==train_dash || e==jet_dash;}
+constexpr unsigned race_level(Event e){
+    return e==train_dash || e==orchard_sprint?2:e==jet_dash || e==cinder_sprint?3:1;
+}
 inline constexpr unsigned no_destination=~0u;
-inline constexpr std::array<const char*,site_count> site_names{"Harbor Motors","Ferry terminal","Quarry","Pine Ridge","Lighthouse","South Shore","Orchards","Basalt Ridge","North pier","Bridge booth","Marina","Gull Point","Mirror Lake Bluff","Whitecap Saddle","Mount Cinder","Split Rock Falls"};
-inline constexpr std::array<const char*,event_count> event_names{"Beat the Ferry","Quarry Stars","Timberline Sprint","Island Run","Sound Sprint","Orchard Express","Cinder Run"};
+inline constexpr std::array<const char*,site_count> site_names{"Harbor Motors","Ferry terminal","Quarry","Pine Ridge","Lighthouse","South Shore","Orchards","Basalt Ridge","Orchard Rail","Vale Runway","North pier","Bridge booth","Marina","Gull Point","Mirror Lake Bluff","Whitecap Saddle","Mount Cinder","Split Rock Falls"};
+inline constexpr std::array<const char*,event_count> event_names{"Beat the Ferry","Quarry Stars","Timberline Sprint","Island Run","Sound Sprint","Orchard Express","Cinder Run","Beat the Train","Beat the Jet"};
 inline constexpr std::array<const char*,3> car_names{"Coupe","4WD","F-Type"};
 inline constexpr unsigned hz=14;
 inline constexpr unsigned overlook_xp=75;
-inline constexpr unsigned ferry_seconds=15;
 inline constexpr double atlas_scale=1500;
+// All three opponents reach their finish on the same tick used for scoring.
+struct Showcase {
+    Event event;
+    Point start,finish;
+    unsigned duration;
+    Point forward() const {return (finish-start)*(1./distance(start,finish));}
+    Point right() const {const auto v=forward();return {v.z,-v.x};}
+    double progress(Point p) const;
+    Point rival(double ticks) const;
+};
 inline constexpr std::uint16_t garage_heading=4223;
 inline constexpr Point from_atlas(Point uv){return {(uv.z-790)*atlas_scale,(uv.x-257)*atlas_scale+7120};}
+inline constexpr Showcase ferry_course{ferry_dash,{0,-22200},{0,river_north},6*hz+10};
+inline constexpr Showcase train_course{train_dash,from_atlas({831,724}),from_atlas({860,714}),8*hz+7};
+inline constexpr Showcase jet_course{jet_dash,from_atlas({441,876.5}),from_atlas({477,876.5}),8*hz+12};
+inline constexpr const Showcase& challenge(Event e){
+    return e==train_dash?train_course:e==jet_dash?jet_course:ferry_course;
+}
 inline constexpr Point to_atlas(Point p){return {(p.z-7120)/atlas_scale+257,p.x/atlas_scale+790};}
 inline constexpr Point cinder_vent=from_atlas({1285,174}), falls_channel=from_atlas({1040,567});
 inline constexpr std::array<Point,site_count-harbor_view> sightlines{
@@ -159,7 +179,7 @@ struct Island {
     std::vector<Junction> junctions;
     std::vector<Point> route(Point from,Point to,std::optional<double> from_y={}) const;
     std::array<std::vector<Point>,event_count> gates;
-    std::array<SprintRoute,event_count-sound_sprint> sprints;
+    std::array<SprintRoute,sprint_count> sprints;
     TrackPose on_sprint(Event e,double along,double lateral) const;
     std::array<Arena,4> arenas;
     std::array<Circuit,circuit_count> circuits{};
@@ -463,8 +483,8 @@ private:
 // its own car and writes only its own career.
 struct DriverState {
     int x{},y{},z{},progress{};
-    std::uint16_t yaw{},model{},bridge{},speed{};
-    std::uint8_t event{},level{},challenges{},finished{};
+    std::uint16_t yaw{},bridge{},speed{},challenges{};
+    std::uint8_t model{},event{},level{},finished{};
     std::array<std::uint8_t,upgrade_count> bonus{};
     std::uint8_t tier{},pilot{},stage{},action{};
     TrackPose pose() const {return {{double(x),double(z)},double(y),std::uint16_t(yaw)};}
@@ -570,6 +590,14 @@ struct Session {
         bool finished{};
     };
     std::optional<Sprint> sprint{};
+    struct Pursuit {
+        unsigned seat{},finish_ticks{};
+        bool won{},online{};
+        Point previous{};
+    };
+    std::optional<Pursuit> pursuit{};
+    bool pursuit_finished() const {return pursuit && pursuit->finish_ticks;}
+    unsigned pursuit_ticks() const {return elapsed+(pursuit_finished()?pursuit->finish_ticks-1:0);}
     std::optional<Dispatch> dispatch{};
     unsigned waypoint=profile.next_race();
     bool start_job(unsigned destination,const Drive&,Party&);

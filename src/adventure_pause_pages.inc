@@ -110,7 +110,8 @@
             place=island_text(adv::site_names[e.destination]);
             constexpr const wchar_t* goals[]{L"Cross the bridge before the ferry.",L"Collect the quarry stars.",
                 L"Follow the gates down Pine Ridge.",L"Race back to Harbor Motors.",L"Race along the coast to the finish.",
-                L"Race through the orchards.",L"Race across Basalt Ridge."};
+                L"Race through the orchards.",L"Race across Basalt Ridge.",
+                L"Beat the train to the crossing.",L"Reach the line before takeoff."};
             description=goals[e.destination-adv::ferry];
         }
         if(history)description=e.flight()?L"Missions flown   "+number(e.record):L"Best   "+island_time(e.record)+(e.circuit()?L"   /   Win reward":L"");

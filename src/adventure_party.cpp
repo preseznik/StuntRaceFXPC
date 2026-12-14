@@ -8,7 +8,7 @@ namespace srf::adventure {
 namespace {
 // Windows LAN peers use the same little-endian, fixed-width protocol. A fresh
 // random cookie separates reconnects. Do not accept arbitrary internet senders.
-constexpr unsigned protocol=0x36585441; // ATX6 shares drafting speed and CPU passing moves.
+constexpr unsigned protocol=0x37585441; // ATX7 adds two event IDs and a wider unlock mask.
 // Quantized world-space contacts fit a full local traffic view in one UDP datagram.
 // Clients send only the driver header and cannot author the environment.
 struct Motor {
@@ -160,7 +160,7 @@ bool Party::start(unsigned dest){
     }
     // Freeze before sending the start command. Late packets, disconnects and
     // early finish payouts must not change the remaining drivers' opponents.
-    if((dest>=sound_start && dest<=last_event_site) || (dest>=site_count && dest<first_arena)){
+    if((dest>=sound_start && dest<=cinder_start) || (dest>=site_count && dest<first_arena)){
         unsigned count=0,levels=0;
         std::array<unsigned,upgrade_count> total{};
         for(const auto& d:drivers)if(d.level){

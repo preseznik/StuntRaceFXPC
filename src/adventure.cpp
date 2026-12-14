@@ -25,6 +25,25 @@ namespace {
 constexpr std::array<unsigned,8> thresholds{0,250,650,1150,1800,2450,3150,3900};
 constexpr unsigned xp_cap=1000000000;
 }
+double Showcase::progress(Point p) const {
+    const auto v=finish-start,d=p-start;
+    return (v.x*d.x+v.z*d.z)/(v.x*v.x+v.z*v.z);
+}
+Point Showcase::rival(double ticks) const {
+    const double t=ticks/duration;
+    if(event==ferry_dash){
+        // Arrive at the near pier as the bridge starts to lift, then glide under it.
+        const double after=std::max(0.,ticks-duration)/hz;
+        const double x=t<1?-9400.*(1.-t):780.*after*after;
+        return {x-bridge_width,(river_south+river_north)*.5};
+    }
+    // Rolling starts keep the train and jet in view from the grid.
+    if(event==jet_dash)return start+(finish-start)*(.18+t*(.49+.33*t))-right()*3290.;
+    const double along=.1+.9*t;
+    const double bend=std::max(0.,(along-.76)/.24);
+    const double offset=bend<1?1.-bend*bend:2.*(1.-bend);
+    return start+(finish-start)*along+right()*(2150.*offset);
+}
 unsigned Profile::level() const {
     return unsigned(std::upper_bound(thresholds.begin(),thresholds.end(),xp)-thresholds.begin());
 }
@@ -57,7 +76,8 @@ bool Profile::unlocked(Event e) const {
     case star_run:return best[ferry_dash] || level()>=2;
     case downhill:return best[star_run] || level()>=3;
     case island_run:return best[ferry_dash] && best[star_run] && best[downhill];
-    case sound_sprint:case orchard_sprint:case cinder_sprint:return level()>=1+unsigned(e-sound_sprint);
+    case sound_sprint:case orchard_sprint:case cinder_sprint:
+    case train_dash:case jet_dash:return level()>=race_level(e);
     default:return false;
     }
 }
@@ -73,7 +93,7 @@ unsigned Profile::next_race() const {
 }
 std::string Profile::requirement(Event e) const {
     if(unlocked(e))return {};
-    if(e>=sound_sprint)return "Race opens at level "+std::to_string(1+e-sound_sprint);
+    if(e>=sound_sprint)return "Race opens at level "+std::to_string(race_level(e));
     if(e==star_run)return "Finish the ferry or reach Lv 2";
     if(e==downhill)return "Finish Quarry Stars or reach Lv 3";
     for(auto lead:{ferry_dash,star_run,downhill})if(!best[lead])return std::string("Finish ")+event_names[lead];
@@ -153,14 +173,15 @@ ProfileLock::ProfileLock(const std::filesystem::path& file) {
 }
 ProfileLock::~ProfileLock(){CloseHandle(handle_);}
 // V8 appends the helicopter and dispatch records to V7's slots.
+// V9 adds train and jet records and inserts two starts before North Pier.
 // Changing these slots requires a versioned migration before writing a career.
-static_assert(main_circuit_count==15 && circuit_count==23 && event_count==7 && site_count==16 &&
+static_assert(main_circuit_count==15 && circuit_count==23 && event_count==9 && site_count==18 &&
               homes.size()==6 && pickups.size()==14 && item_count==10 && upgrade_count==4 &&
               ferry_dash==0 && star_run==1 && downhill==2 && island_run==3 &&
-              sound_sprint==4 && orchard_sprint==5 && cinder_sprint==6 &&
+              sound_sprint==4 && orchard_sprint==5 && cinder_sprint==6 && train_dash==7 && jet_dash==8 &&
               garage==0 && ferry==1 && quarry==2 && ridge==3 && lighthouse==4 && sound_start==5 &&
-              orchard_start==6 && cinder_start==7 && terminal==8 && booth==9 && marina==10 &&
-              harbor_view==11 && lake_view==12 && pass_view==13 && ember_view==14 && falls_view==15 &&
+              orchard_start==6 && cinder_start==7 && train_start==8 && jet_start==9 && terminal==10 && booth==11 && marina==12 &&
+              harbor_view==13 && lake_view==14 && pass_view==15 && ember_view==16 && falls_view==17 &&
               coupe==0 && four_wd==1 && f_type==2 && boost_kit==3 && skimmer==4 &&
               switchback==5 && tern==6 && endurance==7 && solar_tern==8 && helicopter==9 &&
               job_count==4 && unsigned(Job::tow)==0 && unsigned(Job::mountain)==1 && unsigned(Job::fire)==2 &&
@@ -172,7 +193,7 @@ Profile Profile::load(const std::filesystem::path& file) {
     std::ifstream in(file);
     Profile p;
     std::string tag;
-    if(!(in>>tag) || tag.size()!=10 || !tag.starts_with("ADVENTURE") || tag.back()<'1' || tag.back()>'8')
+    if(!(in>>tag) || tag.size()!=10 || !tag.starts_with("ADVENTURE") || tag.back()<'1' || tag.back()>'9')
         throw std::runtime_error("Unsupported Adventure Trax save. Progress was not changed. Use the matching or a newer game build.");
     const int version=tag.back()-'0';
     const bool legacy=tag=="ADVENTURE1";
@@ -181,15 +202,16 @@ Profile Profile::load(const std::filesystem::path& file) {
     if(!(in>>p.credits>>p.owned>>p.selected>>kit) || (legacy && !(in>>old_bridge)) ||
        !(in>>p.discovered) || (!legacy && !(in>>p.xp)) ||
        p.credits<0 || p.credits>1000000000 || p.owned<1 || p.owned>7 || p.selected<0 || p.selected>2 ||
-       !(p.owned&(1<<p.selected)) || p.discovered<1 || p.discovered>=(1<<(version<7?site_count-3:int(site_count))) || p.xp>xp_cap)
+       !(p.owned&(1<<p.selected)) || p.discovered<1 || p.discovered>=(1<<(version<7?13:version<9?16:int(site_count))) || p.xp>xp_cap)
         throw std::runtime_error("Invalid Adventure Trax save.");
     const auto records=[&](auto& times){
         for(auto& record:times)if(!(in>>record) || record>max_ticks)throw std::runtime_error("Invalid Adventure Trax record.");
     };
     // Three new starts precede the pier in the site list. Preserve older discovery bits.
     if(version<7)p.discovered=(p.discovered&31)|((p.discovered&~31)<<3);
+    if(version<9)p.discovered=(p.discovered&255)|((p.discovered&~255)<<2);
     p.tiers[boost_power]=kit;
-    auto event_times=std::span(p.best).first(version<7?4u:unsigned(event_count));
+    auto event_times=std::span(p.best).first(version<7?4u:version<9?7u:unsigned(event_count));
     records(event_times);
     if(legacy)p.xp=200*unsigned(std::ranges::count_if(p.best,[](unsigned t){return t!=0;}));
     else {
@@ -224,8 +246,10 @@ Profile Profile::load(const std::filesystem::path& file) {
 }
 void Profile::save(const std::filesystem::path& file) const {
     create_parent(file);
-    const bool dispatch_records=owns(helicopter) || jobs[unsigned(Job::invasion)];
-    const auto format=dispatch_records?"ADVENTURE8":"ADVENTURE7";
+    // A drive past an event sign must not force a save upgrade.
+    const bool new_records=best[train_dash] || best[jet_dash];
+    const bool dispatch_records=new_records || owns(helicopter) || jobs[unsigned(Job::invasion)];
+    const auto format=new_records?"ADVENTURE9":dispatch_records?"ADVENTURE8":"ADVENTURE7";
     // Preserve the original bytes once, before the first autosave from a newer game.
     // Never replace an unreadable or future-version career with a new one.
     if(std::filesystem::exists(file)){
@@ -240,8 +264,9 @@ void Profile::save(const std::filesystem::path& file) const {
     }
     auto temp=file;temp+=L".tmp";
     std::ofstream out(temp,std::ios::trunc);
-    out<<format<<'\n'<<credits<<' '<<owned<<' '<<selected<<' '<<owns(boost_kit)<<' '<<discovered<<' '<<xp<<'\n';
-    for(auto t:best)out<<t<<' ';
+    const int sites=new_records?discovered:(discovered&255)|((discovered>>2)&~255);
+    out<<format<<'\n'<<credits<<' '<<owned<<' '<<selected<<' '<<owns(boost_kit)<<' '<<sites<<' '<<xp<<'\n';
+    for(auto t:std::span(best).first(new_records?unsigned(event_count):7u))out<<t<<' ';
     for(auto t:circuit_best)out<<t<<' ';
     out<<'\n'<<fleet<<' '<<tank<<'\n'<<garages<<' '<<home<<'\n'<<found<<'\n';
     for(auto tier:tiers)out<<tier<<' ';
@@ -798,7 +823,10 @@ bool Session::start(Event e,const Party* party) {
     const unsigned seat=party?party->seat():0;
     if(active || race || dispatch || e>=event_count || seat>=Party::slots)return false;
     if(!profile.unlocked(e)){notice=profile.requirement(e);return false;}
-    if(e>=sound_sprint){
+    if(showcase(e)){
+        pursuit=Pursuit{seat,0,false,party && party->online(),challenge(e).start};
+        finished_circuit=0;
+    }else if(e>=sound_sprint){
         sprint.emplace();sprint->seat=seat;sprint->place=seat+1;finished_circuit=0;
         for(int i=0;i<3;++i)sprint->rivals[i].lane=i*330-165;
         sprint->setup=party?party->rivals:profile.rival_setup();
@@ -994,7 +1022,7 @@ DriverState Session::snapshot(const Drive& d) const{
     // rival() expects the road height under the chassis.
     DriverState state{};
     state.x=int(p.x);state.z=int(p.z);state.y=int(std::int16_t(body.word(0x20)))+70;
-    state.yaw=body.word(0x24);state.model=std::uint16_t(profile.selected);
+    state.yaw=body.word(0x24);state.model=std::uint8_t(profile.selected);
     if(!d.craft() && !d.rescue() && !countdown() && draft_eligible(body) && !(body.word(0x64)&8))
         state.speed=body.word(0x4a);
     if(d.craft()){
@@ -1003,6 +1031,7 @@ DriverState Session::snapshot(const Drive& d) const{
     }
     if(race){state.event=int(site_count+race->id);state.progress=std::max(0,int(race->progress));}
     if(active)state.event=int(ferry)+int(*active);
+    if(pursuit)state.progress=int(pursuit_ticks());
     if(sprint)state.progress=std::max(0,int(sprint->progress));
     const auto setup=profile.rival_setup();
     state.level=setup.level;state.bonus=setup.bonus;
@@ -1072,6 +1101,14 @@ void Session::draft(Drive& drive,const Party* party) const{
     drive.draft(std::span(leads).first(count));
 }
 void Session::peers(const Party& party){
+    if(pursuit && party.seat() && !pursuit_finished()){
+        const auto& host=party.drivers[0];
+        // Catch up after a missed packet or a menu pause. Never rewind a finish.
+        if(host.event==ferry+unsigned(*active) && host.progress>0){
+            restart_ticks=0;
+            elapsed=std::max(elapsed,std::min(unsigned(host.progress),challenge(*active).duration));
+        }
+    }
     if(race || sprint){
         const auto& frame=party.field;
         auto& remote=race?race->remote:sprint->remote;
@@ -1336,7 +1373,7 @@ void Session::announce_unlocks(const Profile& before){
         if(before.level()<4 && profile.level()>=4)message+=" + Airport";
         if(before.level()<8 && profile.level()>=8)message+=" + Solar Tern";
     }
-    for(auto e:{star_run,downhill,island_run,orchard_sprint,cinder_sprint})if(!before.unlocked(e) && profile.unlocked(e)){
+    for(auto e:{star_run,downhill,island_run,orchard_sprint,cinder_sprint,train_dash,jet_dash})if(!before.unlocked(e) && profile.unlocked(e)){
         message+=(message.empty()?"Unlocked: ":" + ");message+=event_names[e];
     }
     if(!message.empty()){unlock_notice=message;unlock_ticks=8*hz;}
@@ -1369,6 +1406,22 @@ bool Session::advance_race(Drive& drive,Point previous) {
 }
 void Session::reset(Drive& drive){
     if(dispatch)return;
+    if(pursuit){
+        if(pursuit_finished())return;
+        const auto& course=challenge(*active);
+        const auto dir=course.forward();
+        // Two rows keep all four cars on the paved section of the narrower approaches.
+        pursuit->previous=course.start;
+        if(pursuit->online)
+            pursuit->previous=pursuit->previous+course.right()*(pursuit->seat%2?155.:-155.)-dir*(420.*(pursuit->seat/2));
+        drive.recovered=false;
+        drive.spawn(pursuit->previous,std::uint16_t(int(-std::atan2(dir.x,dir.z)*65536./6.28318530718)));
+        if(!elapsed || !pursuit->online){
+            elapsed=0;restart_ticks=3*hz;
+            if(*active==ferry_dash)drive.sync_bridge(12*hz-course.duration);
+        }
+        return;
+    }
     if(sprint && sprint->finished)return;
     if(race){
         if(race->finished)return;
@@ -1401,7 +1454,7 @@ void Session::reset(Drive& drive){
     }
     drive.recovered=false;
 }
-void Session::cancel(){dispatch.reset();race.reset();sprint.reset();active.reset();gate=elapsed=restart_ticks=0;notice="Free drive";}
+void Session::cancel(){pursuit.reset();dispatch.reset();race.reset();sprint.reset();active.reset();gate=elapsed=restart_ticks=0;notice="Free drive";}
 double Session::sprint_distance(unsigned i) const {
     const auto& peer=sprint->guests[i];
     return peer.level?peer.progress:sprint->rival_progress[i];
@@ -1438,6 +1491,10 @@ bool Session::collect(const Drive& drive,Point previous){
 bool Session::tick(Point p,const Drive* driver) {
     bool changed=false;
     if(unlock_ticks)--unlock_ticks;
+    if(pursuit_finished()){
+        if(++pursuit->finish_ticks>=CircuitRace::celebration){active.reset();pursuit.reset();}
+        return false;
+    }
     if(sprint && sprint->finished){
         if(++sprint->finish_ticks>=CircuitRace::celebration){active.reset();sprint.reset();}
         return false;
@@ -1445,7 +1502,7 @@ bool Session::tick(Point p,const Drive* driver) {
     if(restart_ticks){--restart_ticks;return false;}
     if(const auto site=island.nearest_site(p,5800);site && !(profile.discovered&(1<<*site))){
         const bool overlook=*site>=harbor_view;
-        if(!overlook || (!race && !active && distance(p,island.sites[*site])<1500.)){
+        if(*site!=train_start && *site!=jet_start && (!overlook || (!race && !active && distance(p,island.sites[*site])<1500.))){
             const auto before=profile;
             profile.discovered|=1<<*site;changed=true;
             if(overlook){
@@ -1457,8 +1514,23 @@ bool Session::tick(Point p,const Drive* driver) {
     }
     if(!active)return changed;
     ++elapsed;
-    if(elapsed>=max_ticks || (*active==ferry_dash && elapsed>hz*ferry_seconds)){
+    if(elapsed>=max_ticks){
         cancel();notice="Time up - return to the start to retry";return changed;
+    }
+    if(pursuit){
+        const auto& course=challenge(*active);
+        const auto previous=pursuit->previous;
+        pursuit->previous=p;
+        if(elapsed>=course.duration){
+            pursuit->finish_ticks=1;
+            notice=std::string(event_names[*active])+" - too late!";
+            return changed;
+        }
+        // Count only a forward crossing of the road, not a nearby pass
+        // through a field, a recovery teleport or a jump from another road.
+        if(distance(previous,p)>1400. || !crosses(previous,p,course.finish,course.forward(),780.))return changed;
+        pursuit->won=true;pursuit->finish_ticks=1;
+        finished_circuit=ferry+unsigned(*active);
     }
     const auto left=distance(p,target());
     if(sprint){
@@ -1493,7 +1565,7 @@ bool Session::tick(Point p,const Drive* driver) {
             if(other>sprint->progress || (seat<sprint->seat && int(other)==int(sprint->progress)))++sprint->place;
         }
     }
-    if(left>(sprint?850.:1300.))return changed;
+    if(!pursuit && left>(sprint?850.:1300.))return changed;
     if(gate+1<island.gates[*active].size()){++gate;notice=*active==star_run?"Star collected":"Checkpoint";return changed;}
     const auto before=profile;
     const auto xp=profile.xp;
@@ -1505,7 +1577,7 @@ bool Session::tick(Point p,const Drive* driver) {
         constexpr const char* places[]{"1st","2nd","3rd","4th"};
         notice=std::string(places[sprint->place-1])+"  +"+std::to_string(prize)+" Bux   +"+std::to_string(profile.xp-xp)+" XP";
         sprint->finished=true;finished_circuit=ferry+unsigned(*active);
-    }else active.reset();
+    }else if(!pursuit)active.reset();
     return true;
 }
 }

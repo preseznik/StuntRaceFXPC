@@ -40,7 +40,7 @@ struct IslandPause {
         for(unsigned i=0;i<adv::event_count;++i){
             const auto e=adv::Event(i);
             add({adv::ferry+i,p.best[i],island_text(adv::event_names[i]),
-                 e>=adv::sound_sprint?L"Point to point":L"Time trial",p.event_prize(e)},p.unlocked(e));
+                 adv::showcase(e)?L"Showdown":e>=adv::sound_sprint?L"Point to point":L"Time trial",p.event_prize(e)},p.unlocked(e));
         }
         for(;next<adv::circuit_count;++next)circuit(next);
         const auto first=std::ranges::find(recommended,p.next_race(),&Entry::destination);

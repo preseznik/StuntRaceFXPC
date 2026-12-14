@@ -30,6 +30,10 @@ The portable launcher checks for stable GitHub releases at startup. Use **Settin
 
 After updating, choose **Rebuild game** with **Custom content** enabled. On Play, select **Adventure Trax** to start your island career on the selected Desktop or VR display. In Full Game you can also press **F3** or **right bumper** at Game Selection. Open the map with **M** or **left bumper** and select a destination to follow the GPS. Start an event while stopped in its checkered bay.
 
+**Showdowns** let you race a ferry to the drawbridge at level 1, a train to the orchard crossing at level 2 and a passenger jet taking off at Vale Airport at level 3. Select an event from the pause menu to set your GPS, then stop at the checkered arch and press **Enter / A**. Each first win pays 300 Trax Bux and 200 XP. Repeat wins pay 100 Trax Bux and 80 XP.
+
+**Save compatibility** — Your first train or jet win upgrades your career to version 9. Build 154 cannot read version 9. The game keeps the previous save as a versioned backup alongside `adventure-trax.sav`. If you downgrade, restore a copy of that backup.
+
 For an Adventure Trax LAN party, open the pause menu and select **Settings** then **LAN party**. Host on one PC and join from the others. All players need the same rebuilt game on the same local network.
 
 ## Build from source

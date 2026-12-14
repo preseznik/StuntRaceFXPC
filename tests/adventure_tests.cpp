@@ -288,6 +288,16 @@ void air_rescue(const srf::Rom& rom,const Island& island){
     check(p.purchase(helicopter) && !p.purchase(helicopter) && p.credits==3900,"Airflap purchase");
     p.save(file);
     check(Profile::load(backup)==original && Profile::load(file)==p,"Airflap career migration");
+    auto upgraded=p;
+    upgraded.discovered|=(1<<terminal)|(1<<falls_view);
+    upgraded.save(file);
+    const auto v8=upgraded;
+    upgraded.reward(train_dash,108);
+    upgraded.reward(jet_dash,115);
+    upgraded.save(file);
+    const auto archive=file.string()+".v8.bak";
+    check(Profile::load(archive)==v8 && Profile::load(file)==upgraded,"showdown career migration");
+    std::filesystem::remove(archive);
     Drive lead(rom,island,p);
     check(lead.switch_to(helicopter) && lead.stopped(),"Airflap takeoff");
     const auto start=lead.position();
@@ -476,16 +486,16 @@ void career(const Island& island) {
     check(converted.best[island_run]==1440 && !converted.best[sound_sprint] &&
           converted.circuit_best[0]==838 && converted.circuit_best[22]==860 &&
           converted.credits==1430 && converted.xp==3900 && converted.home==1 && converted.found==2048 &&
-          converted.discovered==1795 && converted.garages==3 && converted.fleet==80 &&
+          converted.discovered==(3|(1<<terminal)|(1<<booth)|(1<<marina)) && converted.garages==3 && converted.fleet==80 &&
           converted.owns(boost_kit) && converted.selected==2 && converted.tank==1,"version 6 record migration");
     converted.save(fixture);
     auto v6=fixture;v6+=".v6.bak";
     check(Profile::load(v6)==converted && Profile::load(fixture)==converted,"version 6 backup or reload");
-    std::ofstream(fixture)<<"ADVENTURE9\n";
+    std::ofstream(fixture)<<"ADVENTURE10\n";
     bool protected_save=false;
     try{converted.save(fixture);}catch(const std::runtime_error&){protected_save=true;}
     std::string header;std::ifstream(fixture)>>header;
-    check(protected_save && header=="ADVENTURE9","newer save overwritten");
+    check(protected_save && header=="ADVENTURE10","newer save overwritten");
     std::filesystem::remove(fixture);std::filesystem::remove(v6);
     Session s{island,{},std::nullopt,0,0,{}};
     check(!s.start(star_run) && !s.start(downhill) && !s.start(island_run),"skill events open on a fresh save");
@@ -511,6 +521,12 @@ void career(const Island& island) {
     check(!s.start(island_run),"Island Run unlocked early");
     {
         Profile p;
+        check(!p.unlocked(train_dash) && !p.unlocked(jet_dash),"early showdown");
+        p.xp=250;
+        check(p.unlocked(train_dash) && !p.unlocked(jet_dash),"railway unlock");
+        p.xp=650;
+        check(p.unlocked(jet_dash),"runway unlock");
+        p.xp=0;
         check(p.next_race()==site_count,"new driver must start with Easy Ride");
         p.circuit_best[0]=p.circuit_best[1]=p.circuit_best[2]=100;
         check(p.next_race()==sound_start,"GPS recommended a locked circuit");
@@ -522,7 +538,11 @@ void career(const Island& island) {
     for(auto e:{ferry_dash,star_run,downhill,island_run}) {
         s.waypoint=ferry+unsigned(e);
         check(s.start(e),"failed to start");
-        for(const auto point:island.gates[e])s.tick(point);
+        if(e==ferry_dash){
+            const auto finish=ferry_course.finish;
+            s.tick(finish-Point{0,180});s.tick(finish+Point{0,180});
+            for(unsigned t=0;t<CircuitRace::celebration;++t)s.tick(finish);
+        }else for(const auto point:island.gates[e])s.tick(point);
         check(!s.active && s.profile.best[e],"missing record");
         check(s.waypoint==s.profile.next_race() && s.waypoint==site_count,"stale time trial GPS");
         if(e!=island_run)check(s.unlock_ticks && !s.unlock_notice.empty(),"event unlock was silent");
@@ -532,7 +552,7 @@ void career(const Island& island) {
     check(s.profile.purchase(3),"boost purchase");
     const int credits=s.profile.credits;
     check(!s.profile.purchase(3) && s.profile.credits==credits,"duplicate purchase");
-    s.start(ferry_dash);s.tick(island.sites[terminal]);
+    s.start(ferry_dash);s.tick(ferry_course.finish-Point{0,180});s.tick(ferry_course.finish+Point{0,180});
     check(s.profile.credits==credits+100,"repeat reward");
     const auto path=std::filesystem::temp_directory_path()/("adventure-"+std::to_string(GetCurrentProcessId())+".sav");
     {
@@ -541,6 +561,13 @@ void career(const Island& island) {
         try{ProfileLock other(path);}catch(const std::runtime_error&){blocked=true;}
         check(blocked,"two writable sessions");
         s.profile.save(path);check(Profile::load(path)==s.profile,"profile reload");
+        const auto v7=s.profile;
+        auto railway=v7;
+        railway.reward(train_dash,109);
+        railway.save(path);
+        auto v7_backup=path;v7_backup+=".v7.bak";
+        check(Profile::load(v7_backup)==v7 && Profile::load(path)==railway,"direct v7 showdown upgrade");
+        std::filesystem::remove(v7_backup);
         std::ofstream(path)<<"ADVENTURE1\n945 3 1 1 1 65\n215 340 0 0 END\n";
         const auto old=Profile::load(path);
         check(old.credits==945 && old.owned==3 && old.selected==1 && old.bonus(boost_power)==25 && old.discovered==(1|(1<<booth)) &&
@@ -1110,7 +1137,7 @@ void opponent_pace(const srf::Rom& rom,const Island& island){
         }else if(track>=circuit_count){
             // Clean, fully upgraded Coupé runs in physics ticks, in sprint order.
             constexpr unsigned clean[]{344,407,396};
-            static_assert(std::size(clean)==event_count-sound_sprint);
+            static_assert(std::size(clean)==sprint_count);
             check(std::ranges::min(upgraded)>clean[track-circuit_count],"sprint leader beat the reference drive");
         }
     }
@@ -1419,7 +1446,39 @@ int wmain() try {
         std::cout<<"LAN host and guest drafted, passed and handed off the field after the finish\n";
         a.cancel();b.cancel();
         check_wake_and_pass();
-        guest.leave();second.leave();exchange([&]{return host.size()==1;});
+        second.leave();
+        exchange([&]{return host.size()==2 && !host.drivers[guest.seat()].event && !host.drivers[0].event;});
+        check(!host.start(jet_start),"low-level party admitted to runway");
+        a.profile.xp=3900;
+        exchange([&]{return (host.drivers[0].challenges & host.drivers[guest.seat()].challenges & (1<<jet_dash))!=0;});
+        for(auto e:{ferry_dash,train_dash,jet_dash}){
+            const auto dest=ferry+unsigned(e),serial=starts;
+            const auto host_bux=a.profile.credits,guest_bux=b.profile.credits;
+            check(host.start(dest),"LAN showdown start");
+            exchange([&]{return starts>serial;});
+            check(command==dest && a.start(e,&host) && b.start(e,&guest),"LAN showdown command");
+            a.reset(lead);b.reset(follow);
+            check(distance(lead.position(),follow.position())>300,"LAN showdown grid");
+            while(a.countdown())a.tick(lead.position(),&lead);
+            for(unsigned i=0;i<5;++i){
+                lead.step(0x410,0);a.tick(lead.position(),&lead);
+            }
+            exchange([&]{return guest.drivers[0].event==dest && guest.drivers[0].progress==5;});
+            b.peers(guest);
+            check(!b.countdown() && a.pursuit_ticks()==b.pursuit_ticks(),"LAN showdown clock");
+            for(unsigned t=0;t<challenge(e).duration;++t){
+                lead.step(0x410,0);follow.step(0x410,0);
+                a.tick(lead.position(),&lead);b.tick(follow.position(),&follow);
+            }
+            std::cout<<"LAN "<<event_names[e]<<" host "<<a.notice<<" guest "<<b.notice<<" "<<a.elapsed<<" "<<b.elapsed
+                     <<" progress "<<challenge(e).progress(lead.position())<<" "<<challenge(e).progress(follow.position())<<"\n";
+            check(a.pursuit_finished() && b.pursuit_finished() && a.pursuit->won && b.pursuit->won &&
+                  a.profile.credits==host_bux+300 && b.profile.credits==guest_bux+300,"LAN showdown prizes");
+            for(unsigned t=0;t<CircuitRace::celebration;++t){a.tick(lead.position());b.tick(follow.position());}
+            exchange([&]{return host.drivers[guest.seat()].finished==dest && guest.drivers[0].finished==dest &&
+                !host.drivers[guest.seat()].event && !host.drivers[0].event;});
+        }
+        guest.leave();exchange([&]{return host.size()==1;});
         std::cout<<"LAN loopback: three drivers, near and distant traffic, storm and tornado, bridge, unlocks, grid, finish and leave passed\n";
     }
     unsigned mouths=0;
@@ -1714,6 +1773,45 @@ int wmain() try {
               "sprint finish changed the payout or moved the driver");
         std::cout<<event_names[e]<<" driven to finish, "<<run.profile.best[e]/double(hz)<<" s\n";
     }
+    // A pass outside the gantry, a backwards crossing and a tie all lose.
+    for(const auto& course:{ferry_course,train_course,jet_course}){
+        Session run{island,{}};
+        run.profile.xp=3900;
+        const auto e=course.event;
+        check(island.nearest_site(course.start,1450)==ferry+unsigned(e) &&
+              !island.parking_at(course.start) && !island.arena_at(course.start) &&
+              !island.route(island.sites[garage],course.start).empty(),"unreachable showdown start");
+        const auto rival=course.rival(course.duration);
+        if(e==ferry_dash)check(rival.x==-bridge_width,"ferry missed pier");
+        else if(e==train_dash)check(distance(rival,course.finish)<1,"train missed crossing");
+        else check(std::abs(course.progress(rival)-1)<1e-6,"jet missed takeoff");
+        check(run.start(e),"showdown locked");
+        const auto offset=course.right()*990.,step=course.forward()*190.;
+        run.tick(course.finish+offset-step);run.tick(course.finish+offset+step);
+        run.tick(course.finish+step);run.tick(course.finish-step);
+        check(!run.pursuit_finished(),"invalid showdown finish");
+        run.elapsed=course.duration-1;
+        run.tick(course.finish+step);
+        check(run.pursuit_finished() && !run.pursuit->won && !run.profile.best[e] &&
+              run.profile.xp==3900 && !run.profile.credits,"tie paid out");
+        run.cancel();
+        Drive coupe(rom,island,run.profile);
+        for(unsigned pass=0;pass<2;++pass){
+            check(run.start(e),"showdown restart");
+            coupe.recovered=true;
+            run.reset(coupe);
+            check(!coupe.recovered && run.countdown()==3*hz,"showdown restart");
+            while(run.countdown())run.tick(coupe.position(),&coupe);
+            for(unsigned t=0;t<course.duration && !run.pursuit_finished();++t){
+                coupe.step(0x410,0);run.tick(coupe.position(),&coupe);
+            }
+            check(run.pursuit_finished() && run.pursuit->won && run.elapsed<course.duration,"stock showdown");
+            for(unsigned t=0;t<CircuitRace::celebration;++t)run.tick(coupe.position(),&coupe);
+            check(!run.active && !run.pursuit && run.profile.best[e] &&
+                  run.profile.credits==(pass?400:300) && run.profile.xp==(pass?4180:4100),"showdown payout");
+        }
+        std::cout<<event_names[e]<<" won in "<<double(run.profile.best[e])/hz<<" s\n";
+    }
     // Every event consumes the same wheel contacts, controls and career transitions as live play.
     Session races{island,{},std::nullopt,0,0,{}};
     Drive driver(rom,island,races.profile);
@@ -1729,7 +1827,14 @@ int wmain() try {
         check(!races.active && races.profile.best[e],"event route did not finish");
         std::cout<<event_names[e]<<" "<<races.profile.best[e]/double(hz)<<" s\n";
     };
-    finish(ferry_dash,ferry);finish(star_run,quarry);
+    check(races.start(ferry_dash),"ferry locked");
+    races.reset(driver);
+    while(races.countdown())races.tick(driver.position(),&driver);
+    while(races.active){
+        driver.step(0x10,0);races.tick(driver.position(),&driver);
+    }
+    check(races.profile.best[ferry_dash],"stock ferry without boost");
+    finish(star_run,quarry);
     check(races.profile.purchase(1),"two events did not fund 4WD");
     finish(downhill,ridge);finish(island_run,lighthouse);
     const int balance=races.profile.credits;

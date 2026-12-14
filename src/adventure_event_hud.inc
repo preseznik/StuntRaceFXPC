@@ -37,7 +37,7 @@ void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsi
                double briefing,unsigned tick,unsigned go_ticks,bool drafting=false){
     auto& layer=renderer.pause_panel;
     const unsigned remaining=session.countdown();
-    if(!session.race && !session.sprint && !ready && !remaining && !go_ticks && !drafting){layer.clear();return;}
+    if(!session.race && !session.sprint && !session.pursuit && !ready && !remaining && !go_ticks && !drafting){layer.clear();return;}
     constexpr auto ink=RGB(15,33,43),dark=RGB(27,54,62),red=RGB(255,88,73);
     constexpr UINT center=DT_CENTER|DT_SINGLELINE;
     quality(renderer.modern_ui());
@@ -49,9 +49,9 @@ void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsi
             const int x=128+side*(87+3*phase),y=76+10*i+phase;
             line(x,y,x+side*9,y+3+i,i==1?mint:cream);
         }
-        if(!session.race && !session.sprint && !ready){bitmap.overlay(layer);return;}
+        if(!session.race && !session.sprint && !session.pursuit && !ready){bitmap.overlay(layer);return;}
     }
-    if(session.race || session.sprint){
+    if(session.race || session.sprint || session.pursuit){
         const auto& race=session.race;
         const auto counter=[&](int x,const wchar_t* label,unsigned value,unsigned total,COLORREF color){
             if(bitmap.scale>1){
@@ -65,22 +65,44 @@ void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsi
             small(label,x+7,14,x+32,color);
             bitmap.text(std::to_wstring(value)+L"/"+std::to_wstring(total),{x+29,12,x+63,28},center,cream);
         };
-        counter(8,L"POS",race?race->place:session.sprint->place,4,gold);
-        if(race)counter(182,L"LAP",race->lap(session.island.circuits[race->id]),2,mint);
-        else counter(182,L"GATE",session.gate+1,unsigned(session.island.gates[*session.active].size()),mint);
-        if(race?race->finished:session.sprint->finished){
-            const auto animation=race?race->finish_ticks:session.sprint->finish_ticks;
+        const auto& duel=session.pursuit;
+        if(duel){
+            const auto& course=adv::challenge(*session.active);
+            const auto meter=[&](int y,const wchar_t* name,double progress,COLORREF color){
+                small(name,51,y,89,color);
+                bar(90,y+3,111,5,dark);
+                const int width=int(111*std::clamp(progress,0.,1.));
+                if(width)bar(90,y+3,width,5,color);
+                bar(90+width,y+2,2,7,cream);
+            };
+            if(!remaining && !go_ticks && !session.pursuit_finished()){
+                if(bitmap.scale>1)bitmap.panel(45,7,166,30,4,ink);
+                else bar(45,7,166,30,ink);
+                meter(10,L"YOU",course.progress(duel->previous),mint);
+                const bool boat=course.event==adv::ferry_dash;
+                meter(22,boat?L"FERRY":course.event==adv::jet_dash?L"JET":L"TRAIN",
+                      boat?double(session.pursuit_ticks())/course.duration:course.progress(course.rival(session.pursuit_ticks())),gold);
+            }
+        }else{
+            counter(8,L"POS",race?race->place:session.sprint->place,4,gold);
+            if(race)counter(182,L"LAP",race->lap(session.island.circuits[race->id]),2,mint);
+            else counter(182,L"GATE",session.gate+1,unsigned(session.island.gates[*session.active].size()),mint);
+        }
+        if(duel?session.pursuit_finished():race?race->finished:session.sprint->finished){
+            const auto animation=duel?duel->finish_ticks:race?race->finish_ticks:session.sprint->finish_ticks;
+            const auto title=duel?(duel->won?L"YOU WIN!":L"TOO LATE"):L"FINISH!";
             const double t=double(animation)/adv::CircuitRace::celebration;
             const double edge=std::clamp(std::min(t,1.-t)*7.,0.,1.);
             const int x=32+int((t<.5?-226.:226.)*(1.-edge)*(1.-edge));
-            if(bitmap.scale>1)bitmap.panel(x,49,192,55,6,ink);
-            else {bar(x,49,192,55,ink);bar(x,49,192,2,gold);bar(x,102,192,2,mint);}
+            const int y=duel?7:49;
+            if(bitmap.scale>1)bitmap.panel(x,y,192,55,6,ink);
+            else {bar(x,y,192,55,ink);bar(x,y,192,2,gold);bar(x,y+53,192,2,mint);}
             for(int side:{0,1})for(int j=0;j<3;++j)for(int i=0;i<6;++i)
-                if((i+j+animation/3)%2)bar(x+8+146*side+5*i,57+5*j,5,5,cream);
-            if(bitmap.scale>1)bitmap.heading(L"FINISH!",{x+39,51,x+153,75},gold,16,DT_CENTER);
-            else bitmap.text(L"FINISH!",{x+39,56,x+153,74},center,gold);
-            small(island_time(race?race->ticks:session.elapsed),x,74,x+192,mint,DT_CENTER);
-            small(island_text(session.notice),x,87,x+192,cream,DT_CENTER);
+                if((i+j+animation/3)%2)bar(x+8+146*side+5*i,y+8+5*j,5,5,cream);
+            if(bitmap.scale>1)bitmap.heading(title,{x+39,y+2,x+153,y+26},gold,16,DT_CENTER);
+            else bitmap.text(title,{x+39,y+7,x+153,y+25},center,gold);
+            small(duel?showdown_time(session.elapsed):island_time(race?race->ticks:session.elapsed),x,y+25,x+192,mint,DT_CENTER);
+            small(island_text(session.notice),x,y+38,x+192,cream,DT_CENTER);
         }
         if(!remaining && !go_ticks){bitmap.overlay(layer);return;}
     }
@@ -108,7 +130,8 @@ void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsi
     }else if(briefing>0){
         const auto id=*ready;
         const auto& island=session.island;
-        const bool sprint=id>=adv::sound_start && id<=adv::last_event_site;
+        const bool sprint=id>=adv::sound_start && id<=adv::cinder_start;
+        const bool duel=id==adv::ferry || id==adv::train_start || id==adv::jet_start;
         const bool arena=id>=arena_destination,circuit=!arena && id>=adv::site_count;
         if(bitmap.scale>1){bitmap.panel(19,60,218,101,7,ink);bitmap.panel(26,71,79,80,5,dark);}
         else {bar(19,63,218,98,ink);bar(23,60,210,3,gold);bar(26,71,79,80,dark);}
@@ -116,7 +139,7 @@ void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsi
             bar(112+i*4,73+4*(i%2),4,4,cream);
             bar(112+i*4,77-4*(i%2),4,4,dark);
         }
-        small(arena?L"STUNT TRAX":circuit?L"CIRCUIT":sprint?L"SPRINT":L"CHALLENGE",147,72,229,mint);
+        small(arena?L"STUNT TRAX":circuit?L"CIRCUIT":sprint?L"SPRINT":duel?L"SHOWDOWN":L"CHALLENGE",147,72,229,mint);
         bitmap.text(destination_title(session,id),{112,86,232,103},DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS,cream);
         bar(112,104,116,1,RGB(52,86,91));
         if(circuit){
@@ -142,6 +165,16 @@ void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsi
             small(L"2 laps    /    3 rivals",112,110,230,cream);
             const auto best=session.profile.circuit_best[c.index];
             small(best?L"Best   "+island_time(best):L"First finish   +200 XP",112,125,230,gold);
+        }else if(duel){
+            const auto event=adv::Event(id-adv::ferry);
+            const auto prize=session.profile.event_prize(event);
+            bar(43,87,3,51,cream);
+            for(int j=0;j<4;++j)for(int i=0;i<6;++i)
+                bar(46+7*i,87+7*j,7,7,(i+j)%2?ink:gold);
+            small(showdown_time(adv::challenge(event).duration),46,123,98,mint,DT_CENTER);
+            small(id==adv::ferry?L"Cross the drawbridge":id==adv::train_start?L"Beat the train across":L"Finish before takeoff",
+                  112,110,231,cream);
+            small(std::to_wstring(prize.bux)+L" Bux   +"+std::to_wstring(prize.xp)+L" XP",112,125,231,gold);
         }else{
             POINT star[10];
             for(int i=0;i<10;++i){
@@ -151,9 +184,9 @@ void event_hud(Renderer& renderer,const adv::Session& session,std::optional<unsi
             SelectObject(bitmap.dc,GetStockObject(DC_BRUSH));SetDCBrushColor(bitmap.dc,gold);
             SelectObject(bitmap.dc,GetStockObject(DC_PEN));SetDCPenColor(bitmap.dc,cream);
             Polygon(bitmap.dc,star,10);
-            constexpr const wchar_t* goals[]{L"Reach the terminal",L"Collect all 4 stars",L"Pass all 4 gates",L"Reach Harbor Motors"};
-            small(arena?L"Collect the stars":sprint?L"8 gates    /    3 rivals":goals[id-adv::ferry],112,110,231,cream);
-            small(arena?L"Beat your best score":sprint?L"Point to point":id==adv::ferry?L"Time limit   0:15":L"Race the clock",112,125,231,gold);
+            constexpr const wchar_t* goals[]{L"Collect all 4 stars",L"Pass all 4 gates",L"Reach Harbor Motors"};
+            small(arena?L"Collect the stars":sprint?L"8 gates    /    3 rivals":goals[id-adv::quarry],112,110,231,cream);
+            small(arena?L"Beat your best score":sprint?L"Point to point":L"Race the clock",112,125,231,gold);
         }
         bar(26,154,204,2,dark);bar(26,154,int(204*std::clamp(1.-briefing/2.,0.,1.)),2,mint);
     }else{

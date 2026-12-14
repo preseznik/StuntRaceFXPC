@@ -67,6 +67,9 @@ std::wstring island_time(unsigned ticks){
     const unsigned seconds=ticks/adv::hz;
     return std::to_wstring(seconds/60)+L":"+(seconds%60<10?L"0":L"")+std::to_wstring(seconds%60);
 }
+std::wstring showdown_time(unsigned ticks){
+    return island_time(ticks)+L"."+std::to_wstring(ticks%adv::hz*10/adv::hz);
+}
 class IslandGuidance {
     adv::Point anchor{},destination{};
     std::vector<adv::Point> points;
@@ -500,7 +503,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             // A paused or map-reading guest still receives the host's handoff or payout.
             if(party.seat() && s.advance_job(drive,party))s.profile.save(path);
         }
-        const bool finishing=(s.race && s.race->finished) || (s.sprint && s.sprint->finished);
+        const bool finishing=s.pursuit_finished() || (s.race && s.race->finished) || (s.sprint && s.sprint->finished);
         const bool recovering=drive.rescue().has_value();
         const bool tabs=paused && !map && pause_menu.page==IslandPause::events;
         if(focused && !finishing && !briefing && (map_pressed || (!tabs && (edges&0x0020))))map=!map;
@@ -728,7 +731,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             continue;
         }else if(launching && destination>=adv::ferry && destination<=adv::last_event_site){
             if(s.start(adv::Event(destination-adv::ferry),party.online()?&party:nullptr)){
-                if(party.online() || s.sprint){
+                if(party.online() || s.sprint || s.pursuit){
                     s.reset(drive);before=drive.vehicle();prior_craft.reset();scenery.reset();
                 }else s.restart_ticks=3*adv::hz;
             }
@@ -766,7 +769,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                 const auto left=s.countdown();
                 if(go_ticks)--go_ticks;
                 // Roll through the flag, easing off the brakes before reverse engages.
-                const bool rollout=s.race && s.race->finished;
+                const bool rollout=s.pursuit_finished() || (s.race && s.race->finished);
                 const bool towing=drive.rescue().has_value();
                 const auto requested=rollout?(std::int16_t(before.body.word(0x4a))>32?0x40:0):
                     left?input.requested:drift.consume(input.requested);
@@ -794,7 +797,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                 const bool paid=!party.seat() && s.advance_job(drive,party);
                 if(s.advance_race(drive,previous) || changed_profile || paid)s.profile.save(path);
                 if(!left)s.draft(drive,&party);
-                if(rollout && !s.race){before=drive.vehicle();scenery_tick=~0u;notice_until=tick+3*adv::hz;}
+                if(rollout && !s.race && !s.pursuit){before=drive.vehicle();scenery_tick=~0u;notice_until=tick+3*adv::hz;}
                 if(left && !s.countdown())go_ticks=adv::hz*2/3;
                 if(adv::distance(origin,drive.origin())>0)before=drive.vehicle();
                 if(audio && !drive.craft()){
@@ -892,7 +895,8 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
             actor_count=actors.size();scenery_tick=tick;
         }
         renderer.island_weather(front,float(world.tick+pending),party.online(),island.biome_weights(position));
-        if(craft)actors=scenery->with_craft(actor_count,*craft,tick);
+        if(s.pursuit)actors=scenery->with_showdown(actor_count,s,pending);
+        else if(craft)actors=scenery->with_craft(actor_count,*craft,tick);
         else actors=scenery->with_traffic(actor_count,s.race || s.active?std::span<const adv::Motorist>{}:traffic.cars(),
                                           party.seat()?party.traffic_alpha():pending,position);
         const bool piloting=craft && craft->item==adv::helicopter;
@@ -947,6 +951,7 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
                 controls.distance*=1.f+.27f*arc*arc;
             }
             if(drive.rescue() && !game_xr)scenery->rescue_camera(renderer,poses.front());
+            else if(!game_xr && s.pursuit_finished())scenery->showdown_camera(renderer,s,pending);
             else scenery->clear_chase(renderer,poses.front(),drive.bridge_position());
         }
         if(s.notice!=last_notice){last_notice=s.notice;notice_until=tick+4*adv::hz;}
@@ -967,8 +972,9 @@ void play_adventure(GameHost& host,const srf::Rom& rom,const std::filesystem::pa
         else if(s.race){
             const auto& race=*s.race;
             action=(race.finished?L"Finish   ":L"Race time   ")+island_time(race.ticks);
-        }else if(s.active)action=island_time(s.elapsed)+
-            (*s.active==adv::ferry_dash?L" / 0:15":L"    "+std::to_wstring(s.gate+1)+L"/"+std::to_wstring(island.gates[*s.active].size()));
+        }else if(s.pursuit){
+            action=s.pursuit_finished()?island_text(s.notice):showdown_time(s.elapsed)+L" / "+showdown_time(adv::challenge(*s.active).duration);
+        }else if(s.active)action=island_time(s.elapsed)+L"    "+std::to_wstring(s.gate+1)+L"/"+std::to_wstring(island.gates[*s.active].size());
         else if(tick<notice_until)action=island_text(s.notice);
         else if(s.unlock_ticks)action=island_text(s.unlock_notice);
         else if(house)action=L"Enter / RB  Garage";

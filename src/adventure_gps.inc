@@ -141,7 +141,7 @@ public:
             symbol({0,(adv::river_south+adv::river_north)*.5}," ###########/ #.........#/ ###########/  #.#.#.#.#/  #.#.#.#.#/  #.#.#.#.#/  #.#.#.#.#/ ###########/ #.........#/ ###########",cream);
             for(const auto& c:island.circuits)if(s.profile.level()>=c.required_level())
                 symbol(c.parking(),"    #####/   #..#..#/   #..#..#/   ###.##/   #..#..#/   #..#..#/    #####",cream);
-            if(!s.active)for(unsigned i=adv::sound_start;i<=adv::last_event_site;++i)
+            if(!s.active)for(unsigned i=adv::ferry;i<=adv::last_event_site;++i)if(i==adv::ferry || i>=adv::sound_start)
                 symbol(island.sites[i],"  ##  ##/  #.# #.#/  #..##..#/  #.# #.#/  ##  ##",
                        s.profile.unlocked(adv::Event(i-adv::ferry))?gold:RGB(158,161,153));
             if(!s.active)for(unsigned i=0;i<adv::pickups.size();++i){
@@ -163,6 +163,11 @@ public:
                 bar(x-2,y-15,4,16,ink);bar(x-1,y-14,2,14,cream);bar(x+1,y-14,13,10,ink);
                 for(int j=0;j<3;++j)for(int i=0;i<4;++i)if(!((i+j)%2))bar(x+1+i*3,y-13+j*3,3,3,cream);
             }
+        }
+        if(s.pursuit){
+            const auto rival=xy(adv::challenge(*s.active).rival(s.pursuit_ticks()));
+            const int x=std::clamp(int(rival.x),7,152),y=std::clamp(int(rival.y),23,82);
+            bar(x-4,y-4,9,9,ink);bar(x-3,y-3,7,7,RGB(255,94,96));bar(x-1,y-1,3,3,cream);
         }
         if(!s.race && !s.sprint)party_pins(xy);
         if(modern){

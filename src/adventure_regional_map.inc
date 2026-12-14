@@ -29,6 +29,8 @@ constexpr Placement venues[] {
     {"D", {609,429}},
 };
 constexpr Hub hubs[] {
+    {"rail-start",to_atlas(train_course.start)}, {"rail-crossing",to_atlas(train_course.finish)},
+    {"runway-start",to_atlas(jet_course.start)}, {"runway-end",to_atlas(jet_course.finish)},
     {"sound-west",{332,797}}, {"sound-east",{445,820}},
     {"gull-west",{604,849}}, {"gull-east",{649,856}}, {"gull-point",{626,839}},
     {"bluff-south",{654,397}}, {"bluff-north",{705,372}}, {"lake-bluff",{678,383}},
@@ -54,6 +56,9 @@ void regional_roads(auto&& road) {
     road("garage","sound-docks",access_road,{{158,816},{159,836},{162,846}});
     road("port","bay-docks",access_road,{{1338,784}});
     road("sound-east","airport",access_road,{{447,827},{449,840},{449,848},{459,862}});
+    road("airport","runway-start",access_road,{{453,872},{443,872},{439,874}});
+    road("runway-start","runway-end",access_road,{});
+    road("runway-end","airport",access_road,{{480,876},{481,871},{475,870},{465,870}});
     road("quay","farbank",bridge,{{211,786}, {216,787}, {235,785}, {259,789}, {279,792}});
     road("farbank","sound-west",parkway,{});
     road("sound-west","01",parkway,{{340,792},{356,798}});
@@ -72,7 +77,9 @@ void regional_roads(auto&& road) {
     road("gull-point","gull-east",parkway,{{632,840},{641,844},{650,848}});
     road("headland","03",parkway,{{585,822}, {625,803}, {667,806}, {681,781}});
     road("06","orchards",parkway,{{770,823}, {796,803}, {808,775}, {849,766}, {876,726}});
-    road("03","orchards",parkway,{{773,733}, {793,721}, {827,725}, {866,711}});
+    road("03","rail-start",parkway,{{773,733},{793,721},{824,726}});
+    road("rail-start","rail-crossing",parkway,{});
+    road("rail-crossing","orchards",parkway,{{866,711}});
     road("delta","16",parkway,{{387,697},{389,678}, {422,665}, {433,634}});
     road("16","B",parkway,{{548,647}, {576,652}, {609,641}});
     road("B","03",parkway,{{663,684}, {681,685}, {693,704}});

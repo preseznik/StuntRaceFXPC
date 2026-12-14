@@ -92,12 +92,12 @@ Island::Island(const Rom& rom) {
     add_venues(rom);
     // Keep the ferry sprint local to the moving bridge. The other skill routes
     // use actual junctions along the logging descent and coastal highway.
-    sites={from_atlas({160,805}),Point{0,-4900},from_atlas({203,496}),from_atlas({385,348}),
+    sites={from_atlas({160,805}),ferry_course.start,from_atlas({203,496}),from_atlas({385,348}),
            from_atlas({577,849}),from_atlas({332,797}),from_atlas({887,716}),from_atlas({1062,265}),
-           Point{0,15500},Point{0,10100},from_atlas({166,802.5}),
+           train_course.start,jet_course.start,Point{0,15500},Point{0,10100},from_atlas({166,802.5}),
            from_atlas({626,839}),from_atlas({678,383}),from_atlas({574,192}),
            from_atlas({1284,221}),from_atlas({1030,561})};
-    gates[ferry_dash]={sites[terminal]};
+    for(auto e:{ferry_dash,train_dash,jet_dash})gates[e]={challenge(e).finish};
     gates[star_run]={from_atlas({198,525}),from_atlas({217,550}),from_atlas({244,563}),from_atlas({261,577})};
     gates[downhill]={from_atlas({365,368}),from_atlas({370,379}),from_atlas({349,390}),from_atlas({321,390})};
     gates[island_run]={sites[garage]};
@@ -501,7 +501,7 @@ void Island::add_venues(const Rom& rom){
             finish_ribbon(roads,first,false);
         };
         if(kind==bridge){
-            build({start,p[1],p[2],{0,-9500},{0,-4900},{0,river_south}},quay);
+            build({start,p[1],p[2],ferry_course.start,{0,-9500},{0,-4900},{0,river_south}},quay);
             roads.push_back({{0,river_south},{0,river_north},bridge,bridge_width});
             finish_ribbon(roads,roads.size()-1,false);
             build({{0,river_north},{0,10100},{0,15500},p[p.size()-2],finish},quay);

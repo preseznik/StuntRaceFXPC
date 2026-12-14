@@ -159,12 +159,14 @@ int wmain(int argc,wchar_t** argv) try {
         }
         auto actors=scenery.actors(session,lowered,scenery_tick,&drive,&front,true);
         renderer.island_weather(front,float(scenery_tick));
-        actors=scenery.with_traffic(actors.size(),traffic.cars(),1.,drive.position());
+        if(session.pursuit)actors=scenery.with_showdown(actors.size(),session,1.);
+        else actors=scenery.with_traffic(actors.size(),traffic.cars(),1.,drive.position());
         if(drive.rescue())actors=scenery.with_rescue(actors.size(),*drive.rescue(),0,poses.front());
         else scenery.seat(poses);
         view.draw(renderer,scenery_only?std::span<RenderVehicle>{}:std::span(poses),drive,actors,bool(session.race));
         chase_camera(renderer,poses.front(),pose.heading,view.camera_surface(),view.camera_course());
         if(drive.rescue())scenery.rescue_camera(renderer,poses.front());
+        else if(session.pursuit_finished())scenery.showdown_camera(renderer,session,0.);
         else scenery.clear_chase(renderer,poses.front(),lowered);
         renderer.render();
         if(!output.empty())renderer.screenshot(output/(std::string(label)+".png"));
@@ -668,6 +670,44 @@ int wmain(int argc,wchar_t** argv) try {
             renderer.render();renderer.screenshot(output/"easy-ride-draft.png");
             session.race.reset();renderer.clear_bonus_overlay();renderer.pause_panel.clear();
         }
+    }
+    {
+        const auto saved=session.profile;
+        session.profile={};session.profile.xp=3900;
+        IslandBoard board;
+        race_camera.view=RaceCamera::chase;
+        for(auto e:{adv::ferry_dash,adv::train_dash,adv::jet_dash}){
+            const auto& course=adv::challenge(e);
+            const auto label=adv::event_names[e];
+            if(!output.empty()){
+                drive.spawn(course.start,0);
+                board.event_hud(renderer,session,adv::ferry+unsigned(e),1.,0,0);
+                draw(drive.origin(),(std::string(label)+"-briefing").c_str());
+            }
+            if(!session.start(e))throw std::runtime_error(label);
+            session.reset(drive);
+            IslandScenery scenery(island,drive.origin(),false);
+            while(session.countdown())session.tick(drive.position(),&drive);
+            for(unsigned t=0;t<course.duration && !session.pursuit_finished();++t){
+                drive.step(0x410,0,nullptr,&scenery.contacts());
+                session.tick(drive.position(),&drive);
+                if(!output.empty() && t==(e==adv::ferry_dash?course.duration/2:6)){
+                    board.event_hud(renderer,session,{},0,t,0);
+                    draw(drive.origin(),label,drive.bridge_position());
+                }
+            }
+            if(!session.pursuit_finished() || !session.pursuit->won)throw std::runtime_error(label);
+            if(!output.empty()){
+                for(unsigned t=0;t<adv::hz*2;++t){
+                    drive.step(std::int16_t(drive.vehicle().body.word(0x4a))>32?0x40:0,0,nullptr,&scenery.contacts());
+                    session.tick(drive.position(),&drive);
+                }
+                board.event_hud(renderer,session,{},0,0,0);
+                draw(drive.origin(),(std::string(label)+"-win").c_str(),drive.bridge_position());
+            }
+            session.cancel();renderer.pause_panel.clear();
+        }
+        session.profile=saved;
     }
     if(!output.empty()){
         drive.spawn(island.sites[adv::garage],adv::garage_heading);

@@ -1,0 +1,15 @@
+Stunt Race FX PC — Build 155
+
+Adventure Trax Showdowns
+
+Race three moving rivals across Stunt Island. Pick a Showdown in the pause menu to set your GPS, then stop under the checkered arch and press Enter or A.
+
+- Beat the Ferry · Level 1 — Cross the drawbridge before the ferry reaches the pier and the bridge starts to lift.
+- Beat the Train · Level 2 — Race alongside the orchard railway and beat the locomotive to the crossing.
+- Beat the Jet · Level 3 — Hit boost beside Vale Airport’s extended runway and reach the finish before the airliner takes off.
+
+Watch both progress bars to see who’s ahead. Each first win earns 300 Trax Bux and 200 XP. Repeat wins earn 100 Bux and 80 XP. Previous ferry wins still count. In LAN parties, each driver who beats the rival gets paid.
+
+After updating, choose Rebuild game with Custom content enabled. Update and rebuild on every PC before joining a LAN party.
+
+Save compatibility — Your career carries forward. Your first train or jet win upgrades your save to version 9. Build 154 cannot open version 9. The game keeps a backup such as adventure-trax.sav.v7.bak or adventure-trax.sav.v8.bak. If you downgrade, restore a copy of the backup. Progress made since that backup stays in the newer save.
