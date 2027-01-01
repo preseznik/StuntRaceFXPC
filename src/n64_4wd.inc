@@ -9,7 +9,7 @@ constexpr unsigned f_type_player_shell=0xa200, f_type_rival_shell=0xa7e8;
 constexpr unsigned coupe_player_shell=0xa2a8, coupe_rival_shell=0xa804;
 constexpr unsigned four_wd_player_shell=0xa28c;
 bool original_player_shell(unsigned descriptor) {
-    return descriptor==srf::lunar_rover_shell || descriptor==srf::cargo_shell || descriptor==srf::kestrel_shell ||
+    return srf::island_car_shell(descriptor) || descriptor==srf::lunar_rover_shell || descriptor==srf::cargo_shell || descriptor==srf::kestrel_shell ||
            descriptor==coupe_player_shell || descriptor==f_type_player_shell || descriptor==four_wd_player_shell;
 }
 constexpr float tire_image_radius=.43f; // Visible tread inside the original square tire sprite.
@@ -81,7 +81,7 @@ Mesh rally_body() {
     return mesh;
 }
 
-Mesh rally_wheel() {
+Mesh rally_wheel(Vec metal={.72f,.73f,.68f},unsigned spacing=4) {
     // Unit radius along Y/Z. Rounded shoulders, staggered tread and inset alloy faces.
     Mesh mesh;
     constexpr unsigned sectors=24;
@@ -93,7 +93,7 @@ Mesh rally_wheel() {
         for(unsigned i=0;i<sectors;++i)
             mesh.push_back({{point(x0,r0,i),point(x0,r0,i+1),point(x1,r1,i+1),point(x1,r1,i)},color,finish});
     };
-    const Vec rubber{.14f,.15f,.15f}, tread{.20f,.21f,.21f}, metal{.72f,.73f,.68f};
+    const Vec rubber{.14f,.15f,.15f}, tread{.20f,.21f,.21f};
     strip(-.36f,1,.36f,1,rubber,SurfaceFinish::rubber);
     for(float side:{-1.f,1.f}) {
         strip(side*.36f,1,side*.47f,.88f,rubber,SurfaceFinish::rubber);
@@ -104,7 +104,7 @@ Mesh rally_wheel() {
         for(unsigned i=0;i<sectors;++i) {
             mesh.push_back({{point(0,1.012f,i),point(0,1.012f,i+.35f),
                              point(side*.33f,1.012f,i+.68f),point(side*.33f,1.012f,i+.33f)},tread,SurfaceFinish::rubber});
-            if(i%4==0)
+            if(i%spacing==0)
                 mesh.push_back({{point(side*.50f,.13f,i),point(side*.50f,.13f,i+2),
                                  point(side*.50f,.49f,i+1),point(side*.50f,.49f,i)},metal});
         }
@@ -325,7 +325,10 @@ Mesh rally_cockpit(bool coupe=false,bool stock_4wd=false) {
 
 template<class Normalize>
 void draw_car(std::vector<GpuVertex>& triangles,const RenderVehicle& car,bool n64_lighting,const Normalize& normalize,bool interior=false) {
-    static const Mesh body=rally_body(),wheel=rally_wheel(),fender=rally_fender(),axle=rally_fender(false);
+    static const Mesh body=rally_body(),fender=rally_fender(),axle=rally_fender(false);
+    static const std::array wheels{rally_wheel(),rally_wheel({1.f,.98f,.90f},3),
+        rally_wheel({.94f,.57f,.23f},4),rally_wheel({.05f,.06f,.08f},2)};
+    const auto& wheel=wheels[car.trim.wheels];
     auto draw=[&](const Mesh& mesh,const Vec& center,float scale,const std::array<float,9>& axes) {
         for(const auto& face:mesh) {
             std::array<Vec,4> corners;
@@ -361,8 +364,8 @@ void draw_car(std::vector<GpuVertex>& triangles,const RenderVehicle& car,bool n6
         draw(dash,car.position,1,car.orientation);
     } else if(interior && car.descriptor!=srf::lunar_rover_shell) {
         static const Mesh cockpit=rally_cockpit(),coupe_cockpit=rally_cockpit(true),four_wd_cockpit=rally_cockpit(false,true);
-        const auto& cabin=car.descriptor==four_wd_player_shell?four_wd_cockpit:
-            (car.descriptor==coupe_player_shell || car.descriptor==srf::kestrel_shell)?coupe_cockpit:cockpit;
+        const auto& cabin=(car.descriptor==four_wd_player_shell || car.descriptor==srf::buggy_shell)?four_wd_cockpit:
+            (car.descriptor==coupe_player_shell || car.descriptor==srf::kestrel_shell || srf::island_car_shell(car.descriptor))?coupe_cockpit:cockpit;
         draw(cabin,car.position,1,car.orientation);
         return;
     }

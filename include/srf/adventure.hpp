@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <set>
 
 namespace srf::adventure {
 struct Point {
@@ -36,6 +37,7 @@ struct Segment {
     double gate_width=650.;
     bool gate_off_pavement{};
     double trim_a{},trim_b{}; // Paved junction takes over at this distance from each endpoint.
+    std::uint64_t discovery_key{}; // Undirected endpoints, zero for venue layouts.
     double half_width(double t) const {return width_a?width_a+(width_b-width_a)*t:width;}
 };
 inline constexpr unsigned main_circuit_count=courses.size()+custom_courses.size();
@@ -103,17 +105,25 @@ struct Circuit {
     Point parking() const;
     unsigned required_level() const {return 1+index/3;}
 };
-enum Site { garage, ferry, quarry, ridge, lighthouse, sound_start, orchard_start, cinder_start, train_start, jet_start, terminal, booth, marina, harbor_view, lake_view, pass_view, ember_view, falls_view, site_count };
-enum Event { ferry_dash, star_run, downhill, island_run, sound_sprint, orchard_sprint, cinder_sprint, train_dash, jet_dash, event_count };
-inline constexpr Site last_event_site=jet_start;
-inline constexpr unsigned sprint_count=cinder_sprint-sound_sprint+1;
+enum Site { garage, ferry, quarry, ridge, lighthouse, sound_start, orchard_start, cinder_start, train_start, jet_start, snow_start, finale_start, avalanche_start, eruption_start, delivery_start, shore_start, bay_start, terminal, booth, marina, harbor_view, lake_view, pass_view, ember_view, falls_view, site_count };
+enum Event { ferry_dash, star_run, downhill, island_run, sound_sprint, orchard_sprint, cinder_sprint, train_dash, jet_dash, snow_rally, grand_tour, avalanche, eruption, delivery, shore_rival, bay_rival, event_count };
+inline constexpr Site last_event_site=bay_start;
+inline constexpr std::array missions{avalanche,eruption,delivery,shore_rival,bay_rival};
+constexpr bool mission(Event e){return e>=avalanche && e<event_count;}
+constexpr bool roaming(Event e){return e==shore_rival || e==bay_rival;}
+enum class Difficulty : std::uint8_t { relaxed,standard,expert };
+inline constexpr std::array difficulties{L"Relaxed",L"Standard",L"Expert"};
+inline constexpr std::array sprint_events{sound_sprint,orchard_sprint,cinder_sprint,snow_rally,grand_tour};
+inline constexpr unsigned sprint_count=sprint_events.size();
+constexpr unsigned sprint_index(Event e){return e>=snow_rally?3+e-snow_rally:e-sound_sprint;}
 constexpr bool showcase(Event e){return e==ferry_dash || e==train_dash || e==jet_dash;}
 constexpr unsigned race_level(Event e){
-    return e==train_dash || e==orchard_sprint?2:e==jet_dash || e==cinder_sprint?3:1;
+    if(mission(e))return e==shore_rival?1:e==delivery?2:e==avalanche?3:4;
+    return e==train_dash || e==orchard_sprint?2:e==jet_dash || e==cinder_sprint || e==snow_rally?3:1;
 }
 inline constexpr unsigned no_destination=~0u;
-inline constexpr std::array<const char*,site_count> site_names{"Harbor Motors","Ferry terminal","Quarry","Pine Ridge","Lighthouse","South Shore","Orchards","Basalt Ridge","Orchard Rail","Vale Runway","North pier","Bridge booth","Marina","Gull Point","Mirror Lake Bluff","Whitecap Saddle","Mount Cinder","Split Rock Falls"};
-inline constexpr std::array<const char*,event_count> event_names{"Beat the Ferry","Quarry Stars","Timberline Sprint","Island Run","Sound Sprint","Orchard Express","Cinder Run","Beat the Train","Beat the Jet"};
+inline constexpr std::array<const char*,site_count> site_names{"Harbor Motors","Ferry terminal","Quarry","Pine Ridge","Lighthouse","South Shore","Orchards","Basalt Ridge","Orchard Rail","Vale Runway","Whitecap Pass","Shore Road","Whitecap Chute","Cinder Rim","Glassworks","Shore Rival","Bay Rival","North pier","Bridge booth","Marina","Gull Point","Mirror Lake Bluff","Whitecap Saddle","Mount Cinder","Split Rock Falls"};
+inline constexpr std::array<const char*,event_count> event_names{"Beat the Ferry","Quarry Stars","Timberline Sprint","Island Run","Sound Sprint","Orchard Express","Cinder Run","Beat the Train","Beat the Jet","Whitecap Rally","Island Grand Tour","Avalanche Run","Lava Rush","Handle with Care","Shore Duel","Bay Duel"};
 inline constexpr std::array<const char*,3> car_names{"Coupe","4WD","F-Type"};
 inline constexpr unsigned hz=14;
 inline constexpr unsigned overlook_xp=75;
@@ -132,6 +142,7 @@ inline constexpr std::uint16_t garage_heading=4223;
 inline constexpr Point from_atlas(Point uv){return {(uv.z-790)*atlas_scale,(uv.x-257)*atlas_scale+7120};}
 inline constexpr Showcase ferry_course{ferry_dash,{0,-22200},{0,river_north},6*hz+10};
 inline constexpr Showcase train_course{train_dash,from_atlas({831,724}),from_atlas({860,714}),8*hz+7};
+inline constexpr std::array rail_crossings{.48,.74,1.};
 inline constexpr Showcase jet_course{jet_dash,from_atlas({441,876.5}),from_atlas({477,876.5}),8*hz+12};
 inline constexpr const Showcase& challenge(Event e){
     return e==train_dash?train_course:e==jet_dash?jet_course:ferry_course;
@@ -150,7 +161,7 @@ struct Pickup {
     double range() const {return kind==Find::gem?6500.:38000.;}
 };
 // Stable save indices. Append new finds without reordering the existing bits.
-inline constexpr std::array<Pickup,14> pickups{{
+inline constexpr std::array<Pickup,16> pickups{{
     {from_atlas({168.284,798.379}),Find::coin},{from_atlas({851.468,713.212}),Find::coin},
     {from_atlas({223.112,557.129}),Find::coin},{from_atlas({575.824,189.193}),Find::coin},
     {from_atlas({686.267,388.505}),Find::coin},{from_atlas({1284.69,218.079}),Find::coin},
@@ -158,9 +169,41 @@ inline constexpr std::array<Pickup,14> pickups{{
     {from_atlas({625.52,835.913}),Find::gem},{from_atlas({242.426,565.556}),Find::gem},
     {from_atlas({1303.97,746.929}),Find::gem},{falls_channel+Point{0,5580},Find::gem},
     {from_atlas({186.544,787.376}),Find::ring},{from_atlas({285.105,590.333}),Find::ring},
-    {from_atlas({847.266,763.548}),Find::ring}
+    {from_atlas({847.266,763.548}),Find::ring},
+    {from_atlas({1181,228}),Find::ring},{from_atlas({1285,217}),Find::ring}
 }};
 inline constexpr double jump_length=2400.,jump_gap=920.,jump_lift=600.,jump_width=620.;
+enum class ChallengeKind { camera, average, drift, jump, flight };
+struct RoadChallenge {
+    ChallengeKind kind;
+    const char* name;
+    Point start,bend,finish;
+    std::array<unsigned,3> targets;
+    unsigned medals(unsigned value) const {
+        return (value>=targets[0])+(value>=targets[1])+(value>=targets[2]);
+    }
+    Point forward() const {return (bend-start)*(1./distance(start,bend));}
+    bool zone() const {return kind==ChallengeKind::average || kind==ChallengeKind::drift || kind==ChallengeKind::flight;}
+};
+constexpr RoadChallenge jump_challenge(unsigned i,const char* name){
+    const auto ring=pickups[i].p;
+    return {ChallengeKind::jump,name,ring-Point{0,jump_gap+jump_length},ring,ring,{18,24,32}};
+}
+// Career and LAN slots. Append only. The middle point is a mandatory gate on bends.
+inline constexpr std::array<RoadChallenge,14> challenges{{
+    {ChallengeKind::camera,"Quay flash",{0,-8400},{0,-7000},{},{125,185,240}},
+    {ChallengeKind::camera,"Cinder flash",from_atlas({1203,234}),from_atlas({1213,232}),{},{130,190,245}},
+    {ChallengeKind::average,"Runway speed",from_atlas({445,876.5}),from_atlas({459,876.5}),from_atlas({473,876.5}),{160,230,285}},
+    {ChallengeKind::average,"Rail speed",from_atlas({833.9,723}),from_atlas({845.5,719}),from_atlas({857.1,715}),{145,215,275}},
+    {ChallengeKind::drift,"Gull drift",from_atlas({612,842}),from_atlas({617,843}),from_atlas({625,839}),{15,35,60}},
+    {ChallengeKind::drift,"Ember drift",from_atlas({1115.5,241}),from_atlas({1124,236}),from_atlas({1138,240.5}),{20,50,80}},
+    jump_challenge(11,"Harbor jump"),jump_challenge(12,"Vale jump"),jump_challenge(13,"Orchard jump"),
+    jump_challenge(14,"Caldera jump"),jump_challenge(15,"Lava ridge jump"),
+    {ChallengeKind::drift,"Bay drift",from_atlas({1210.76,695.118}),from_atlas({1215,697}),from_atlas({1218.92,698.035}),{10,25,45}},
+    {ChallengeKind::drift,"Port drift",from_atlas({1336.51,767.837}),from_atlas({1336,763}),from_atlas({1339.36,759.108}),{10,25,45}},
+    {ChallengeKind::flight,"Vale flyby",from_atlas({773,733}),from_atlas({793,729.5}),from_atlas({813,726}),{120,195,275}}
+}};
+using ChallengeRecords=std::array<std::uint16_t,challenges.size()>;
 struct ArenaFace {std::array<Point,3> points; std::array<double,3> height; unsigned color;};
 struct Arena { Point entry,center; std::vector<ArenaFace> faces; };
 struct Junction {
@@ -172,19 +215,33 @@ struct Junction {
     std::vector<Arm> arms;
     bool contains(Point) const;
 };
+struct RoadActivity {
+    enum Kind { works,market,wildlife } kind;
+    Point p,along;
+    unsigned district,seed;
+};
+// Atlas coordinates in 1/32 pixel steps (under a metre). Zero means no pin.
+std::uint32_t pack_pin(Point p);
+std::optional<Point> unpack_pin(std::uint32_t pin);
+using RoadLog=std::set<std::uint64_t>;
 struct Island {
     explicit Island(const Rom&);
     std::array<Point,site_count> sites;
     std::vector<Segment> roads;
     std::vector<Junction> junctions;
+    std::vector<RoadActivity> activity;
     std::vector<Point> route(Point from,Point to,std::optional<double> from_y={}) const;
     std::array<std::vector<Point>,event_count> gates;
-    std::array<SprintRoute,sprint_count> sprints;
+    std::array<SprintRoute,sprint_count+missions.size()> sprints;
+    TrackPose patrol(Event,unsigned tick) const;
+    unsigned gold_time(unsigned destination) const;
     TrackPose on_sprint(Event e,double along,double lateral) const;
     std::array<Arena,4> arenas;
     std::array<Circuit,circuit_count> circuits{};
     std::array<double,region_count> biome_weights(Point p) const;
     unsigned map_color(Point p) const;
+    bool discover(RoadLog&,Point p,double y,double lowered) const;
+    unsigned road_percent_hundredths(const RoadLog&) const;
     std::optional<unsigned> arena_at(Point p) const;
     std::vector<unsigned> nearby(Point p,double radius) const;
     double ground(Point p) const;
@@ -260,14 +317,23 @@ inline constexpr std::array<Vendor,8> vendors{{
     {Dealer::mechanic,"Valley Works",from_atlas({1040,726})}
 }};
 const Vendor* vendor_at(Point p);
-enum Item : unsigned { coupe, four_wd, f_type, boost_kit, skimmer, switchback, tern, endurance, solar_tern, helicopter, item_count };
+enum Item : unsigned { coupe, four_wd, f_type, boost_kit, skimmer, switchback, tern, endurance, solar_tern, helicopter,
+                    classic_gt, dune_buggy, drift_rs, comet, pine_scout, dusk, item_count };
+inline constexpr std::array road_cars{coupe,four_wd,f_type,classic_gt,dune_buggy,drift_rs,comet,pine_scout,dusk};
+constexpr bool road_car(unsigned id){return id<boost_kit || (id>=classic_gt && id<item_count);}
+constexpr unsigned chassis(unsigned id){
+    return id==classic_gt || id==comet?coupe:id==dune_buggy || id==pine_scout?four_wd:
+           id==drift_rs || id==dusk?f_type:id;
+}
 struct Offer { Dealer dealer; const char* name; int price; unsigned level; int speed=0; };
 inline constexpr std::array<Offer,item_count> offers{{
     {Dealer::motors,car_names[0],0,1},{Dealer::motors,car_names[1],600,1},
     {Dealer::motors,car_names[2],1200,1},{Dealer::motors,"Boost kit",600,1},
     {Dealer::docks,"Skimmer",250,2,90},{Dealer::docks,"Switchback",550,2,112},
     {Dealer::airport,"Tern-7",900,4,320},{Dealer::airport,"Flight tank",450,4},
-    {Dealer::airport,"Solar Tern",2400,8,360},{Dealer::airport,"Airflap",1100,4,216}
+    {Dealer::airport,"Solar Tern",2400,8,360},{Dealer::airport,"Airflap",1100,4,216},
+    {Dealer::motors,"Classic GT",0,1},{Dealer::motors,"Dune Buggy",0,1},{Dealer::motors,"Drift RS",0,1},
+    {Dealer::motors,"Comet",950,2},{Dealer::motors,"Pine Scout",0,1},{Dealer::motors,"Dusk",0,1}
 }};
 enum class Job : unsigned { tow, mountain, fire, invasion, count };
 inline constexpr unsigned rescue_count=unsigned(Job::invasion);
@@ -287,11 +353,34 @@ inline constexpr std::array<UpgradeLine,upgrade_count> upgrades{{
     {L"Tires",{200,450,800},{0,10,20,30}},
     {L"Engine",{350,700,1100},{0,10,20,30}}
 }};
+enum Build : unsigned { stock, street, rally, drift, off_road };
+inline constexpr std::array builds{L"Stock",L"Street",L"Rally",L"Drift",L"Off-road"};
+inline constexpr std::array paints{L"Factory",L"Vermilion",L"Lagoon",L"Honey",L"Indigo",L"Pearl",L"Graphite",L"Orchid"};
+inline constexpr std::array liveries{L"Plain",L"Twin stripe",L"Blackout",L"Split"};
+inline constexpr std::array rims{L"Factory",L"White",L"Bronze",L"Black"};
+struct Trim {
+    unsigned build{},paint{},livery{},wheels{};
+    bool valid() const {return build<builds.size() && paint<paints.size() && livery<liveries.size() && wheels<rims.size();}
+    std::uint16_t pack() const {return std::uint16_t(build<<7 | paint<<4 | livery<<2 | wheels);}
+    static Trim unpack(unsigned n){return {n>>7,n>>4&7,n>>2&3,n&3};}
+    bool operator==(const Trim&) const = default;
+};
+struct CarSetup {
+    Trim trim{};
+    std::array<unsigned,upgrade_count> levels{};
+    bool operator==(const CarSetup&) const = default;
+};
+struct Barn { Item car;Point door;const wchar_t* clue; };
+inline constexpr std::array<Barn,2> barns{{
+    {pine_scout,from_atlas({662,420}),L"South of Mirror Retreat"},
+    {dusk,from_atlas({862,740}),L"South of Orchard House"}
+}};
 struct Prize {int bux;unsigned xp;};
 // Frozen on the grid. In a party the host sends one averaged setup to all cars.
 struct RivalSetup {
     std::uint8_t level=1;
     std::array<std::uint8_t,upgrade_count> bonus{};
+    Difficulty difficulty=Difficulty::standard;
     bool operator==(const RivalSetup&) const = default;
 };
 struct RivalDriver {
@@ -303,10 +392,36 @@ struct RivalDriver {
     double advance(const RivalSetup&,unsigned slot,Leg,double near_turn,double far_turn,double pace=1.);
 };
 inline Prize job_prize(unsigned tier){return {250+int(tier)*100,125+tier*50};}
+// Each round reads an existing career record. Replays, joining a party and
+// loading an older save cannot award a second copy of a prize.
+enum Cup : unsigned { sound_cup, snow_cup, ember_cup, bay_cup, vale_cup, cup_count };
+struct Round {
+    enum Kind { circuit, event, skill } kind;
+    unsigned id;
+    Point start(const Island&) const;
+};
+struct Championship {Region region;const char* prize;std::array<Round,2> rounds;};
+inline constexpr std::array<Championship,cup_count> championships{{
+    {harbor_sound,"Classic GT",{{{Round::circuit,0},{Round::event,sound_sprint}}}},
+    {whitecap,"Rally suspension",{{{Round::circuit,6},{Round::event,snow_rally}}}},
+    {ember,"Dune Buggy",{{{Round::skill,9},{Round::skill,10}}}},
+    {kasumi,"Drift RS",{{{Round::skill,11},{Round::skill,12}}}},
+    {lower_vale,"Turbo engine",{{{Round::skill,3},{Round::skill,13}}}}
+}};
 struct Profile {
+    bool completed(Round) const;
+    unsigned rounds(Cup) const;
+    bool champion(Cup cup) const {return rounds(cup)==2;}
+    bool all_cups() const;
     int credits{},owned=1,selected{},discovered=1;
     std::array<unsigned,upgrade_count> tiers{};
-    unsigned bonus(Upgrade line) const {return upgrades[line].percent[tiers[line]];}
+    // Pre-12 workshop purchases are a permanent floor for every road car.
+    unsigned collection{};
+    std::array<CarSetup,item_count> cars{};
+    const Trim& trim() const {return cars[selected].trim;}
+    unsigned tier(Upgrade line) const {return std::max(tiers[line],cars[selected].levels[line]);}
+    unsigned bonus(Upgrade line) const {return upgrades[line].percent[tier(line)];}
+    std::optional<Item> find_barn(Point);
     RivalSetup rival_setup() const;
     bool upgrade(Upgrade);
     unsigned xp{};
@@ -314,7 +429,9 @@ struct Profile {
     std::array<unsigned,circuit_count> circuit_best{};
     unsigned fleet{},tank{};
     unsigned garages=1,home{},found{};
+    RoadLog driven{};
     std::array<unsigned,job_count> jobs{};
+    ChallengeRecords records{};
     bool collected(unsigned i) const {return (found&(1u<<i))!=0;}
     bool has_home(unsigned i) const {return i<homes.size() && (garages&(1u<<i));}
     bool set_home(unsigned i);
@@ -382,6 +499,36 @@ struct Motorist {
     double length() const {return type==RoadVehicle::bus?390.:type==RoadVehicle::truck?272.:178.;}
     double width() const {return type==RoadVehicle::compact?91.:114.;}
 };
+// Shared by the renderer, the car physics and the traffic controller. Only
+// the host advances these phases. Streaming or joining never starts a route.
+struct RailGate {Point p,side;};
+inline constexpr double rail_arm=1020.;
+RailGate crossing_gate(bool north);
+struct TrainPass {
+    double clock=-100; // time along Showcase::rival, in physics ticks
+    bool showdown{};
+    double closed() const;
+    bool warning() const;
+    bool blocks() const {return closed()>.94;}
+    static constexpr int cars=6;
+    static double spacing();
+    bool coach(unsigned i,Point& a,Point& b) const;
+};
+struct Airliner {
+    Point gear,forward;
+    double lift{},pitch{};
+};
+struct Timetable {
+    static constexpr unsigned train_period=30*hz,flight_period=86*hz;
+    std::uint16_t rail{},flight{},race_event{event_count};
+    void advance(Event showdown=event_count,unsigned race_tick=0);
+    TrainPass train(double fraction=0) const;
+    Airliner plane(double fraction=0) const;
+    bool operator==(const Timetable&) const = default;
+};
+struct HarborBoat {Point p,forward;};
+HarborBoat ferry_at(double bridge_ticks);
+HarborBoat fishing_boat(unsigned dock,unsigned route,double ticks);
 class Traffic {
     std::vector<Motorist> cars_;
     unsigned clock_{},seed_=17;
@@ -393,13 +540,22 @@ class Traffic {
     friend struct Party;
 public:
     void step(const Island&,Point player,unsigned bridge_clock,bool enabled);
-    void step_near(const Island&,std::span<const Point> players,unsigned bridge_clock);
+    void step_near(const Island&,std::span<const Point> players,unsigned bridge_clock,TrainPass train={});
     std::span<const Motorist> cars() const {return cars_;}
 };
+// The same host tick drives the sky, weather and traffic, including late joins.
+// Start at 09:00. Daylight lasts twelve minutes, sunset to sunrise six.
+inline constexpr unsigned day_ticks=18*60*hz;
+inline constexpr float island_hour(unsigned tick){
+    const unsigned t=(tick%day_ticks+3*60*hz)%day_ticks;
+    const float h=t<12*60*hz?6.f+t/(60.f*hz):18.f+(t-12*60*hz)/(30.f*hz);
+    return h>=24?h-24:h;
+}
 struct SharedWorld {
     Traffic traffic;
     Front front;
     unsigned tick{};
+    Timetable schedule;
 };
 struct Rescue {
     Point splash;
@@ -422,14 +578,15 @@ public:
     bool switch_to(unsigned item);
     bool can_switch(unsigned item) const;
     void step(std::uint16_t controls,std::optional<std::int16_t> steering={},const Circuit* event=nullptr,
-              const Roadside* scenery=nullptr,std::span<const Motorist> traffic={});
+              const Roadside* scenery=nullptr,std::span<const Motorist> traffic={},TrainPass train={});
     const auto& fallen() const {return fallen_;}
     unsigned ticks() const {return ticks_;}
     Point position() const;
     Point origin() const {return origin_;}
     double bridge_position() const;
-    unsigned bridge_clock() const {return (ticks_+bridge_offset_)%(21*hz);}
-    void sync_bridge(unsigned clock){bridge_offset_=(clock+21*hz-ticks_%(21*hz))%(21*hz);}
+    unsigned ferry_clock() const {return (ticks_+bridge_offset_)%(42*hz);}
+    unsigned bridge_clock() const {return ferry_clock()%(21*hz);}
+    void sync_bridge(unsigned clock){bridge_offset_=(clock+42*hz-ticks_%(42*hz))%(42*hz);}
     const Vehicle& vehicle() const {return vehicle_;}
     Vehicle parked(unsigned car,Point p) const;
     Vehicle rival(unsigned car,const TrackPose&) const;
@@ -441,7 +598,7 @@ public:
     void draft(std::span<const Vehicle> leads){update_draft_boost(vehicle_,leads,tuning_);}
     const Circuit* native_course() const {return native_;}
     std::span<const SceneryPose> native_bridges() const {return bridges_.poses();}
-    bool recovered{};
+    bool recovered{},hit_prop{},crashed{};
     WheelSurface at(std::int16_t x,std::int16_t y,std::int16_t z) const override;
 private:
     const Rom& rom_;
@@ -486,7 +643,13 @@ struct DriverState {
     std::uint16_t yaw{},bridge{},speed{},challenges{};
     std::uint8_t model{},event{},level{},finished{};
     std::array<std::uint8_t,upgrade_count> bonus{};
-    std::uint8_t tier{},pilot{},stage{},action{};
+    // Keep four driver snapshots and traffic inside one 1200-byte datagram.
+    std::uint8_t tier:2{},pilot:2{},stage:3{},action:1{};
+    std::uint8_t challenge_id:7{},banked:1{}; // 1-based, zero means no attempt
+    ChallengeRecords records{};
+    std::uint16_t chain{},score{};
+    std::uint16_t trim{};
+    std::uint32_t pin{};
     TrackPose pose() const {return {{double(x),double(z)},double(y),std::uint16_t(yaw)};}
 };
 // A single machine steers the CPU field. Include the boost and passing state
@@ -501,11 +664,32 @@ struct RaceFrame {
     };
     std::array<Move,3> cars{};
 };
+enum class SocialMode : std::uint8_t { off, convoy, race, skill, crew, photo, hill, infection, pursuit };
+// Social rounds and circuit opponents are mutually exclusive. Both fit in the
+// same 40 bytes, so all four players still get their complete traffic view.
+struct SocialFrame {
+    std::uint32_t goal{};
+    std::array<std::uint32_t,4> patrol{};
+    std::array<std::uint16_t,4> scores{};
+    std::array<std::uint8_t,4> yaw{};
+    std::uint16_t ticks{},result{};
+    SocialMode mode{};
+    std::uint8_t members{},marked{},winners{}; // bit masks, except marked = 1-based challenge in Skill clash
+    static constexpr unsigned countdown=3*hz,hold=20*hz,capture=3*hz,quota=500;
+    explicit operator bool() const {return mode!=SocialMode::off;}
+    unsigned duration() const;
+    unsigned remaining() const {return countdown+duration()-ticks;}
+    bool operator==(const SocialFrame&) const = default;
+};
 struct Party {
     static constexpr unsigned slots=4,port=48217;
     static constexpr unsigned first_arena=site_count+circuit_count;
     static constexpr unsigned first_job=first_arena+4;
+    static constexpr unsigned social_event=first_job+job_count;
     struct Command {unsigned destination,age_ms;};
+    SocialFrame social{};
+    const char* start_social(SocialMode,std::optional<Point> goal={},unsigned challenge=0);
+    void advance_social(const Island&,const DriverState& self);
     Party();
     ~Party();
     bool open(bool host,bool loopback=false,unsigned service=port);
@@ -515,9 +699,10 @@ struct Party {
     unsigned seat() const;
     unsigned size() const;
     bool fresh(unsigned seat) const;
-    bool start(unsigned destination);
+    bool start(unsigned destination,Difficulty difficulty=Difficulty::standard);
     std::optional<Command> update(DriverState,SharedWorld* world=nullptr,RaceFrame local={});
     double traffic_alpha() const;
+    std::uint32_t shared_pin{};
     std::array<DriverState,slots> drivers{};
     RivalSetup rivals{};
     RaceFrame field{};
@@ -568,6 +753,24 @@ struct Dispatch {
     unsigned duration() const {return (2+tier)*hz;}
 };
 double flight_ground(const Island&,Point);
+struct SkillFrame {
+    Point previous,p;
+    bool air{},drift{},draft{},prop{},near_miss{},crash{},flying{};
+};
+struct Skills {
+    unsigned points{},steps{},idle{},drifting{},drafting{},fast{},air{},cooldown{};
+    Point takeoff{};
+    const char* trick="";
+    unsigned banked{},bank_ticks{},xp{},bux{};
+    // Only one roadside attempt can be active. Keep its result briefly for the HUD.
+    unsigned id{},ticks{},result_ticks{},score{},earned{};
+    bool middle{},reverse{},record{};
+    double drift_distance{},start_fraction{},furthest{};
+    unsigned multiplier() const {return std::min(10u,steps+1);}
+    unsigned total() const {return points*multiplier()/2;}
+    const RoadChallenge& spot() const {return challenges.at(id-1);}
+    bool update(const SkillFrame&,Profile&);
+};
 struct Session {
     const Island& island;
     Profile profile;
@@ -594,25 +797,38 @@ struct Session {
         unsigned seat{},finish_ticks{};
         bool won{},online{};
         Point previous{};
+        unsigned cargo=100,impact_cooldown{};
+        double progress{};
     };
+    Difficulty difficulty=Difficulty::standard;
+    unsigned deadline(Event) const;
+    unsigned showdown_clock(unsigned ahead=0) const;
+    double chase_progress() const;
+    Point challenger() const;
+    unsigned medal(unsigned destination,unsigned ticks) const;
     std::optional<Pursuit> pursuit{};
     bool pursuit_finished() const {return pursuit && pursuit->finish_ticks;}
     unsigned pursuit_ticks() const {return elapsed+(pursuit_finished()?pursuit->finish_ticks-1:0);}
     std::optional<Dispatch> dispatch{};
     unsigned waypoint=profile.next_race();
+    Point custom_pin{};
+    bool fast_travel(Drive&,unsigned home);
     bool start_job(unsigned destination,const Drive&,Party&);
     bool advance_job(const Drive&,const Party&);
     double sprint_distance(unsigned slot) const;
     TrackPose sprint_opponent(unsigned slot) const;
     unsigned countdown() const {return race?race->countdown:restart_ticks;}
     void reset(Drive&);
+    int win_bonus();
     void announce_unlocks(const Profile& before);
     bool start(Event,const Party* party=nullptr);
     bool enter_circuit(unsigned,Drive&);
     bool grid_party(unsigned,Drive&,const Party* party=nullptr);
     DriverState snapshot(const Drive&) const;
     RaceFrame race_frame() const;
-    void draft(Drive&,const Party* party=nullptr) const;
+    Skills skills{};
+    bool freestyle(Drive&,Point previous,std::span<const Motorist>);
+    void draft(Drive&,const Party* party=nullptr,std::span<const Motorist> traffic={}) const;
     void peers(const Party&);
     // Returns true only for changes to durable career state.
     bool tick(Point,const Drive* driver=nullptr);

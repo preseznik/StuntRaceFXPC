@@ -32,9 +32,22 @@ After updating, choose **Rebuild game** with **Custom content** enabled. On Play
 
 **Showdowns** let you race a ferry to the drawbridge at level 1, a train to the orchard crossing at level 2 and a passenger jet taking off at Vale Airport at level 3. Select an event from the pause menu to set your GPS, then stop at the checkered arch and press **Enter / A**. Each first win pays 300 Trax Bux and 200 XP. Repeat wins pay 100 Trax Bux and 80 XP.
 
-**Save compatibility** — Your first train or jet win upgrades your career to version 9. Build 154 cannot read version 9. The game keeps the previous save as a versioned backup alongside `adventure-trax.sav`. If you downgrade, restore a copy of that backup.
+**Island championships.** Open **Pause → Events → Cups** to see two rounds in each of five regional cups. Complete all five to unlock the 46-gate **Island Grand Tour**. Previous results count. At a race, mission or Showdown start, use **Left / Right** to choose Relaxed, Standard or Expert. Try Shore Duel, Bay Duel, Handle with Care, Avalanche Run and Lava Rush as you level up.
 
-For an Adventure Trax LAN party, open the pause menu and select **Settings** then **LAN party**. Host on one PC and join from the others. All players need the same rebuilt game on the same local network.
+**Free drive.** Chain drifts, drafting, jumps and near misses, then drive calmly for three seconds to bank XP and Trax Bux. On the map, use **C / RB** to browse the 14 skill challenges or **Enter / A** to filter icons, drop a pin or fast travel to an owned garage. The map tracks the roads you’ve driven. At a garage, press **Up** to customize your selected car. Look for barn clues to find the Pine Scout and Dusk.
+
+**LAN parties.** Pause and press **Tab / Back** to host or join on the same local network. Once connected, open the same page again. The host starts activities for two to four drivers in road vehicles. Use the same rebuilt game on every PC. The host controls the day and night cycle, weather, traffic, race difficulty and shared scores.
+
+- **Convoy / Destination Race** — Set the host’s GPS at least 100 m away and gather within 80 m of P1. Stay together and fill the convoy meter or race to be first within 15 m of the flag.
+- **Skill Clash / Crew Target** — Compete for the best banked chain or select a roadside challenge with left or right. In Crew Target, every driver must contribute to a shared goal of 500 points per player.
+- **Group Photo** — Choose the current location or one of five scenic spots. Stop together in the circle for two seconds. Each PC saves one PNG in `Photos` beside its career save.
+- **King of the Hill / Infection / Police Chase** — Hold the circle alone for 20 seconds, avoid infected drivers for 90 seconds or keep clear of the police for a minute.
+
+The host can cancel with **Esc** while driving. Leaving the party ends an active round. The original GPS routes return after the activity. Social standings last for the session. Normal skill rewards remain in each driver’s career.
+
+Choose **Rebuild game** with **Custom content** enabled after updating. Everyone in a LAN party must update and rebuild on the same version.
+
+**Keep a copy of your save if you plan to downgrade.** Your existing career carries forward. Recording roads, car changes or new event results can upgrade your save beyond Build 155. Before changing formats, the game keeps a versioned backup such as `adventure-trax.sav.v9.bak` next to `adventure-trax.sav`. To go back, restore a copy of the backup from before the update. Progress made in the newer format won’t carry back.
 
 ## Build from source
 

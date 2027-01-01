@@ -427,6 +427,78 @@ WorldModel kestrel() {
     return m;
 }
 }
+std::array<WorldModel,6> island_cars(){
+    auto gt=model(classic_gt_shell),buggy=model(buggy_shell),drift=model(drift_shell);
+    const auto body=[](WorldModel& car,int width,int length,int paint,int top){
+        // The axles sit below the body origin, especially on the long-travel 4WD.
+        band(car,ring(0,car.descriptor_address==buggy_shell || car.descriptor_address==scout_shell?66:48,0,31,length-16),
+                 ring(0,12,0,width-18,length-10),16);
+        const auto sill=ring(0,19,0,width-7,length-4),belt=ring(0,-12,0,width,length);
+        const auto deck=ring(0,top,0,width-7,length-4);
+        band(car,sill,belt,paint);band(car,belt,deck,paint);cap(car,deck,paint);
+        band(car,ring(0,19,-length,width-7,5),ring(0,8,-length,width-5,6),22);
+        quad(car,{-16,-6,-length-2},{16,-6,-length-2},{16,5,-length-2},{-16,5,-length-2},3);
+        for(int side:{-1,1}){
+            const auto x=side*(width-22);
+            quad(car,{x-10,-9,-length-1},{x+10,-9,-length-1},{x+10,1,-length-1},{x-10,1,-length-1},24);
+            quad(car,{x-10,-9,length+1},{x+10,-9,length+1},{x+10,1,length+1},{x-10,1,length+1},25);
+        }
+    };
+    // Long bonnet and cream racing stripes, open sand rail, wide-body drift coupe.
+    body(gt,88,134,4,-38);
+    band(gt,ring(0,-38,-15,66,69),ring(0,-87,-17,53,35),13);
+    cap(gt,ring(0,-87,-17,53,35),3);
+    for(int x:{-11,11}){
+        cap(gt,ring(x,-39,92,6,38),3);
+        cap(gt,ring(x,-39,-107,6,23),3);
+        quad(gt,{x-6,-39,-131},{x+6,-39,-131},{x+6,-12,-135},{x-6,-12,-135},3);
+    }
+    body(buggy,70,111,9,-33);
+    for(int x:{-45,45}){
+        for(int z:{-55,32})band(buggy,ring(x,-33,z,5,5),ring(x,-105,z/2,4,4),2);
+        band(buggy,ring(x,-105,-6,5,33),ring(x,-112,-6,5,33),9);
+        cap(buggy,ring(x,-112,-6,5,33),9);
+        band(buggy,ring(x/2,-33,-20,17,14),ring(x/2,-77,-27,15,7),2);
+    }
+    for(int z:{-25,17}){
+        band(buggy,ring(0,-101,z,50,5),ring(0,-112,z,50,5),9);
+        cap(buggy,ring(0,-112,z,50,5),9);
+    }
+    for(int side:{-1,1}){
+        band(buggy,ring(0,-33,-74,5,4),ring(side*44,-102,-28,5,4),18);
+        band(buggy,ring(side*35,39,-105,10,9),ring(side*35,18,-100,10,9),2);
+    }
+    body(drift,87,135,11,-32);
+    band(drift,ring(0,-32,0,66,61),ring(0,-81,-7,51,33),13);
+    cap(drift,ring(0,-81,-7,51,33),2);
+    for(int x:{-51,51})band(drift,ring(x,-32,-105,4,4),ring(x,-79,-113,4,4),2);
+    band(drift,ring(0,-79,-113,96,16),ring(0,-86,-113,96,16),31);
+    cap(drift,ring(0,-86,-113,96,16),31);
+    auto comet=model(comet_shell),scout=model(scout_shell),dusk=model(dusk_shell);
+    // Short hatch, high roof trail wagon and a low wedge with twin rear fins.
+    body(comet,82,117,9,-32);
+    band(comet,ring(0,-32,-21,73,80),ring(0,-94,-37,60,48),13);
+    cap(comet,ring(0,-94,-37,60,48),9);
+    cap(comet,ring(0,-95,-89,67,9),2);
+    body(scout,86,129,4,-42);
+    band(scout,ring(0,-42,-26,79,94),ring(0,-120,-32,69,76),13);
+    band(scout,ring(0,-120,-32,70,78),ring(0,-130,-32,71,79),3);
+    cap(scout,ring(0,-130,-32,71,79),3);
+    for(int x:{-55,55}){
+        band(scout,ring(x,-130,-32,5,72),ring(x,-142,-32,5,72),2);
+        cap(scout,ring(x,-142,-32,5,72),2);
+    }
+    for(int z:{-80,-42,-4,34})cap(scout,ring(0,-143,z,63,5),16);
+    body(dusk,90,144,11,-29);
+    band(dusk,ring(0,-29,-10,78,94),ring(0,-77,-23,54,30),13);
+    cap(dusk,ring(0,-77,-23,54,30),11);
+    for(int x:{-66,66}){
+        band(dusk,ring(x,-29,-78,9,57),ring(x,-62,-96,4,36),11);
+        cap(dusk,ring(x,-62,-96,4,36),2);
+        cap(dusk,ring(x,-30,109,13,16),25);
+    }
+    return {std::move(gt),std::move(buggy),std::move(drift),std::move(comet),std::move(scout),std::move(dusk)};
+}
 static void tune_kestrel(VehicleTuning& tuning) {
     // A shorter launch pull for the light sprint chassis. Byte zero is the
     // speed-to-bucket scale; the sixteen following bytes are torque samples.

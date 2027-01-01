@@ -11,7 +11,13 @@ inline constexpr std::uint8_t lunar_sign_white=29, lunar_sign_amber=30, lunar_si
 inline constexpr std::uint8_t lunar_light_red=32, lunar_light_green=33;
 inline constexpr Vertex lunar_rocket_berth{-21250,-405,5100};
 inline constexpr Vertex lunar_start_lights_origin{-16500,-829,-6900};
-constexpr bool authored_model(unsigned id) { return id>=kestrel_shell && id<=lunar_start_lights; }
+inline constexpr std::uint16_t classic_gt_shell=0x7010, buggy_shell=0x7011, drift_shell=0x7012;
+inline constexpr std::uint16_t comet_shell=0x7013, scout_shell=0x7014, dusk_shell=0x7015;
+std::array<WorldModel,6> island_cars();
+constexpr bool island_car_shell(unsigned id){return id>=classic_gt_shell && id<=dusk_shell;}
+constexpr bool authored_model(unsigned id) {
+    return (id>=kestrel_shell && id<=lunar_start_lights) || island_car_shell(id);
+}
 constexpr unsigned authored_road_sections(unsigned id) {
     if(id==mesa_road)return ember_mesa.route_points;
     if(id==city_road)return kasumi_loop.route_points;

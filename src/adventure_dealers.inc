@@ -50,7 +50,8 @@ private:
         case adv::coupe:return L"Handling   Balanced";
         case adv::four_wd:return L"Traction   All terrain";
         case adv::f_type:return L"Speed   Fastest car";
-        case adv::boost_kit:return L"All cars   +25% boost";
+        case adv::comet:return L"Agile   +12% turn";
+        case adv::boost_kit:return L"Current car   +25% boost";
         case adv::endurance:{
             auto n=profile.tank;
             return profile.owns(item)?L"180 s   Max tank":std::to_wstring(adv::flight_seconds[n])+L" s  >  "+
@@ -109,10 +110,10 @@ private:
         glyph(shop.type,25,32,1,coral);
         bitmap.text(island_text(shop.name),{39,28,155,44},DT_SINGLELINE,cream);
         small(std::to_wstring(profile.credits)+L" Bux",150,31,230,gold,DT_RIGHT);
-        small(L"MECHANIC    /    ALL ROAD CARS",25,47,231,mint);
+        small(L"WORKS   /   "+island_text(adv::offers[profile.selected].name),25,47,231,mint);
         for(unsigned i=0;i<adv::upgrade_count;++i){
             const auto& line=adv::upgrades[i];
-            const auto tier=profile.tiers[i];
+            const auto tier=profile.tier(adv::Upgrade(i));
             const int y=63+19*i;
             if(i==selected){
                 if(bitmap.scale>1)bitmap.panel(23,y,210,17,4,slate);
@@ -123,7 +124,7 @@ private:
             small(tier==3?L"MAX":std::to_wstring(line.cost[tier])+L" Bux",174,y+4,228,cream,DT_RIGHT);
         }
         const auto& line=adv::upgrades[selected];
-        const unsigned tier=profile.tiers[selected];
+        const unsigned tier=profile.tier(adv::Upgrade(selected));
         const auto gain=[&](unsigned n){return L"+"+std::to_wstring(line.percent[n])+L"%";};
         constexpr const wchar_t* stats[]{L"Boost time",L"Boost thrust",L"Steering lock",L"Drive power"};
         centered(std::wstring(stats[selected])+L"   "+gain(tier)+(tier<3?L"  >  "+gain(tier+1):L""),24,143,208,mint);
@@ -134,11 +135,11 @@ private:
         small(L"Up / Down   Choose       Esc / B   Back",20,186,236,cream,DT_CENTER);
     }
     static constexpr std::array<unsigned,8> rides{adv::coupe,adv::four_wd,adv::f_type,adv::skimmer,adv::switchback,adv::tern,adv::solar_tern,adv::helicopter};
-    void wheel(const adv::Profile& profile,const adv::Drive& drive,unsigned item){
+    void wheel(const adv::Profile& profile,const adv::Drive& drive,unsigned item,std::span<const unsigned> rides){
         if(bitmap.scale>1)bitmap.panel(21,8,214,208,7,ink);
         else {bar(21,8,214,208,ink);bar(24,8,208,2,mint);}
         centered(L"VEHICLE WHEEL",24,12,208,cream);
-        constexpr double step=6.28318530718/rides.size();
+        const double step=6.28318530718/rides.size();
         for(unsigned i=0;i<rides.size();++i){
             const auto id=rides[i];
             const auto& model=adv::offers[id];
@@ -155,10 +156,13 @@ private:
             SelectObject(bitmap.dc,GetStockObject(DC_PEN));SetDCPenColor(bitmap.dc,ink);
             Polygon(bitmap.dc,sector,16);
             const auto q=at(i*step,59);
-            glyph(model.dealer,q.x-9,q.y-10,2,item==id?ink:profile.owns(id)?color:muted);
-            constexpr const wchar_t* tags[]{L"Coupe",L"4WD",L"F-Type",L"Skim",L"Switch",L"Tern-7",L"Solar",L"Heli"};
-            small(tags[i],q.x-19,q.y+5,q.x+19,item==id?ink:cream,DT_CENTER);
-            if(!profile.owns(id)){bar(q.x+6,q.y-12,6,5,ink);bar(q.x+7,q.y-14,4,4,cream);bar(q.x+6,q.y-12,6,4,muted);}
+            if(rides.size()<=10)glyph(model.dealer,q.x-9,q.y-10,2,item==id?ink:profile.owns(id)?color:muted);
+            constexpr const wchar_t* tags[]{L"Coupe",L"4WD",L"F-Type",L"Skim",L"Switch",L"Tern-7",L"Solar",L"Heli",L"GT",L"Buggy",L"RS",L"Comet",L"Scout",L"Dusk"};
+            small(tags[id>=adv::classic_gt?8+id-adv::classic_gt:i],q.x-19,q.y+(rides.size()>10?-3:5),q.x+19,item==id?ink:cream,DT_CENTER);
+            if(!profile.owns(id)){
+                const auto lock=rides.size()>10?at(i*step,75):POINT{q.x+9,q.y-10};
+                bar(lock.x-3,lock.y-2,6,5,ink);bar(lock.x-2,lock.y-4,4,4,cream);bar(lock.x-3,lock.y-2,6,4,muted);
+            }
         }
         const auto& offer=adv::offers[item];
         centered(island_text(offer.name),88,91,80,accent(offer.dealer));
@@ -173,15 +177,20 @@ private:
     }
 public:
     std::optional<unsigned> choose(GameHost& host,adv::Profile& profile,adv::Drive& drive,
-                                   srf::Gamepad* pad,const adv::Vendor* shop,const std::filesystem::path& path){
+                                   srf::Gamepad* pad,const adv::Vendor* shop,const std::filesystem::path& path,
+                                   const std::function<bool()>& interrupted){
         std::vector<unsigned> items;
         const bool mechanic=shop && shop->type==adv::Dealer::mechanic;
         ULONGLONG fitted_until=0;
         if(mechanic){
             for(unsigned i=0;i<adv::upgrade_count;++i)items.push_back(i);
         }else if(shop){
-            for(unsigned i=0;i<adv::item_count;++i)if(adv::offers[i].dealer==shop->type)items.push_back(i);
-        }else items.assign(rides.begin(),rides.end());
+            for(unsigned i=0;i<adv::classic_gt;++i)if(adv::offers[i].dealer==shop->type)items.push_back(i);
+            if(shop->type==adv::Dealer::motors)items.push_back(adv::comet);
+        }else{
+            items.assign(rides.begin(),rides.end());
+            for(auto id:adv::road_cars)if(id>=adv::classic_gt && profile.owns(id))items.push_back(id);
+        }
         const auto active=drive.craft()?drive.craft()->item:unsigned(profile.selected);
         const auto pick=std::ranges::find(items,active);
         unsigned index=mechanic || pick==items.end()?0:unsigned(pick-items.begin());
@@ -192,15 +201,20 @@ public:
         auto& layer=host.presenter->pause_panel;
         unsigned previous=0xffff;
         std::optional<unsigned> result;
-        while(!game_closing && !keys.quit){
+        while(!game_closing && !keys.quit && !interrupted()){
+            unsigned taps=0;
             MSG msg{};
             while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
                 if(msg.message==WM_QUIT)game_closing=true;
+                const auto before=keys.held();
                 TranslateMessage(&msg);DispatchMessageW(&msg);
+                // A short selection tap can begin and end during one render.
+                if(msg.hwnd==host.window && msg.message==WM_KEYDOWN && !(msg.lParam&(1L<<30)))
+                    taps|=keys.held()&~before;
             }
             const bool focused=game_focused(host.window);
             const unsigned held=keys.held()|(pad?pad->poll_frontend(focused):0);
-            const auto edge=focused?held&~previous:0;previous=held;
+            const auto edge=focused?((held&~previous)|taps):0;previous=held;
             if(keys.escape || (edge&0x4080) || game_closing)break;
             if(!shop && pad)if(const auto angle=pad->wheel_direction(focused))
                 index=unsigned(std::lround((*angle/6.28318530718+1)*items.size()))%unsigned(items.size());
@@ -220,7 +234,7 @@ public:
             bitmap.clear();
             if(mechanic)workshop(*shop,profile,item,GetTickCount64()<fitted_until);
             else if(shop)showroom(*shop,profile,item,int((GetTickCount64()/90)%380));
-            else wheel(profile,drive,item);
+            else wheel(profile,drive,item,items);
             bitmap.overlay(layer);
             host.presenter->render();
             Sleep(12);

@@ -1,0 +1,27 @@
+Stunt Race FX PC — Build 156
+
+Stunt Island now has five regional cups, a coast-to-coast finale and eight activities for LAN parties. You can earn XP and Trax Bux on the drive between races, too.
+
+Adventure Trax
+
+- Win the Island Grand Tour. Open Pause → Events → Cups and complete all five regional cups to unlock a 46-gate run from Harbor Sound to Kasumi Bay. Your first finish earns 2,000 Trax Bux and 800 XP.
+- Build a nine-car collection. Win the Classic GT, Dune Buggy and Drift RS, buy the Comet or follow garage clues to two barn finds. Press Up in an owned garage to change paint, livery, wheels and handling for each car.
+- Make the drive count. Chain drifts, drafts, jumps and near misses for up to a 5× multiplier. Ease off for three seconds on the ground to bank the score. Chase medals at 14 challenges, including speed cameras, drift zones, jumps and flybys.
+- Take on five new missions. Outrun an avalanche or lava flow, deliver fragile cargo, or challenge the roaming Shore and Bay rivals. Pick Relaxed, Standard or Expert at the start. The LAN host sets difficulty for the party.
+- Explore after dark. Headlights and streetlights come on at dusk. Watch trains stop traffic at the crossing, ferries pass under the drawbridge and jets taxi back to the runway. Everyone in a LAN party shares the same time of day.
+- Map your own route. Track the roads you’ve driven, filter map icons, place and share GPS pins, or fast travel to an owned garage.
+
+LAN activities for 2–4 drivers
+
+Pause and press Tab / Back to host or join. Once connected, open the same menu again. The host picks an activity with the arrows or D-pad and starts it with Enter / A. Everyone needs a road vehicle.
+
+- Set a GPS destination and lead a Convoy or start a Destination Race.
+- Compete in Skill Clash or bank points together in Crew Target.
+- Hold the circle in King of the Hill, evade tagged drivers in Infection, or escape a Police Chase.
+- Take a Group Photo anywhere or at five scenic spots. Park together for two seconds and each PC saves a clean PNG in the Photos folder beside its career save.
+
+Updating and saves
+
+Choose Rebuild game with Custom content enabled after updating. Everyone in a LAN party must update and rebuild on the same version.
+
+Keep a copy of your save if you plan to downgrade. Your existing career carries forward. Recording roads, car changes or new event results can upgrade your save beyond Build 155. Before changing formats, the game keeps a versioned backup such as adventure-trax.sav.v9.bak next to adventure-trax.sav. To go back, restore a copy of the backup from before the update. Progress made in the newer format won’t carry back.

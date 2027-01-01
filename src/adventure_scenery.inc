@@ -16,6 +16,10 @@ class IslandScenery {
     double datum{};
     std::vector<unsigned> segments;
     std::vector<GpuVertex> vertices;
+    std::vector<std::array<float,3>> lamps;
+    void finish_from(std::size_t first,SurfaceFinish finish){
+        for(auto& vertex:std::span(vertices).subspan(first))vertex.finish=finish;
+    }
     adv::Roadside contacts_;
     // Public roads are separate from the native course's presentation mesh.
     // Keep only their top faces for tread placement, indexed in the same local frame.
@@ -65,7 +69,9 @@ class IslandScenery {
         if(moving)vertices.insert(vertices.end(),{cv,bv,av});
     }
     void quad(Corner a,Corner b,Corner c,Corner d,unsigned rgb){tri(a,b,c,rgb);tri(a,c,d,rgb);}
-    void box(Point p,double base,double w,double length,double height,unsigned wall,unsigned top,bool solid=true) {
+    void box(Point p,double base,double w,double length,double height,unsigned wall,unsigned top,bool solid=true,
+             SurfaceFinish finish=SurfaceFinish::none) {
+        const auto first=vertices.size();
         const std::array<Point,4> edges{p+Point{-w,-length},p+Point{w,-length},p+Point{w,length},p+Point{-w,length}};
         for(unsigned i=0;i<4;++i){
             const auto a=edges[i],b=edges[(i+1)%4];
@@ -74,6 +80,12 @@ class IslandScenery {
             quad({a,base},{b,base},{b,base-height},{a,base-height},i%2?wall:(wall&0xfefefe)/2+(wall&0xfcfcfc)/4);
         }
         quad({edges[0],base-height},{edges[1],base-height},{edges[2],base-height},{edges[3],base-height},top);
+        if(finish!=SurfaceFinish::none)finish_from(first,finish);
+    }
+    void lamp(Point p,double y){
+        box(p,y+12,38,53,24,0xffdfa1,0xc3b593,false,SurfaceFinish::headlight);
+        lamps.push_back({float((p.x-origin.x)/island_render_radius),float((datum-y)/island_render_radius),
+                         float((p.z-origin.z)/island_render_radius)});
     }
     void cone(Point p,double base,double radius,double height,unsigned color) {
         for(int i=0;i<6;++i){
@@ -373,8 +385,12 @@ class IslandScenery {
                 const unsigned edge=dirt?shoulder:0xe9ddb6;
                 const unsigned center=dash && !dirt?0xedc672:asphalt;
                 const std::array<unsigned,7> colors{shoulder,edge,asphalt,center,asphalt,edge,shoulder};
-                for(unsigned j=0;j<colors.size();++j)
+                for(unsigned j=0;j<colors.size();++j){
+                    const auto first=vertices.size();
                     pave(previous[j],previous[j+1],next[j+1],next[j],junction?asphalt:colors[j]);
+                    if(!dirt && !junction && (j==1 || j==5 || (j==3 && dash)))
+                        finish_from(first,SurfaceFinish::road_paint);
+                }
                 if((s.road==adv::circuit_road || s.road==adv::access_road) && std::max(s.lift_a,s.lift_b)>40){
                     // Give raised carriageways a continuous face. Leave clearance below high decks.
                     const double lift=std::lerp(s.lift_a,s.lift_b,(start+end)/(2.*len));
@@ -417,7 +433,7 @@ class IslandScenery {
                             quad({a.p,a.y-840},{b.p,b.y-840},land(outer_b),land(outer_a),0x7d8170);
                         }
                         if(std::floor((s.chainage+start)/1750)!=std::floor((s.chainage+end)/1750)){
-                            const auto lamp=previous[1];box(lamp.p,lamp.y-590,30,58,50,0xe8c786,0xffddb2);
+                            lamp(previous[1].p,previous[1].y-620);
                         }
                     }else if(std::floor((s.chainage+start)/3200)!=std::floor((s.chainage+end)/3200)){
                         const double floor=island.ground(mid);
@@ -432,11 +448,19 @@ class IslandScenery {
                 }
                 start=end;previous=next;
             }
-            if(!drawbridge && !s.trim_a && i%2==0 && island.biome_weights(s.a)[adv::kasumi]>.38){
-                const Point verge=s.a+s.side_a*(s.half_width(0)+210.);
+            // Keep the mountain and forest routes dark between settlements.
+            if(!s.trim_a && i%2==0 && s.road!=adv::tunnel && s.road!=adv::logging &&
+               (s.road==adv::quay || island.biome_weights(s.a)[adv::kasumi]>.38 ||
+                adv::distance(s.a,adv::harbor_start)<23000 || island.nearest_site(s.a,7200))){
+                const auto verge=s.a+s.side_a*(s.half_width(0)+210.);
                 const auto y=island.ground(verge);
-                box(verge,y+25,20,20,710,0x566169,0x97aaa8);
-                box(verge-s.side_a*115.,y-680,140,30,40,0x667277,0xf1df9a);
+                const auto head=verge-s.side_a*305.;
+                if(!island.water(verge) && island.road_clearance(verge)>100.){
+                    box(verge,y+35,16,16,755,0x566169,0x97aaa8,false);
+                    stalk({verge,y-668},{head,y-745},16,0x566169);
+                    box(head,y-724,46,61,34,0x556267,0x97aaa8,false);
+                    lamp(head,y-713);
+                }
             }
             if(!drawbridge && !s.trim_a && i%3==0){
                 const Point post=s.a+s.side_a*(s.half_width(0)+70);
@@ -593,7 +617,7 @@ class IslandScenery {
             const auto g=p+Point{0,sign*l};
             tri({g+Point{-w,0},eave},{g+Point{w,0},eave},{g,ridge},walls);
             box(g+Point{0,sign*4.},y,w*.39,8,h*.68,0x535f5b,0x877d66);
-            box(p+Point{sign*(w+3),-l*.35},y-h*.40,6,l*.20,h*.32,0x52686c,0x899b91);
+            box(p+Point{sign*(w+3),-l*.35},y-h*.40,6,l*.20,h*.32,0x52686c,0x899b91,false,SurfaceFinish::window_light);
         }
     }
     void sailboat(Point p,bool red) {
@@ -687,7 +711,7 @@ class IslandScenery {
                 }))continue;
                 const double clear=island.road_clearance(p);
                 if(clear<1150 || island.nearest_site(p,3200))continue;
-                if(in_rival_path(p))continue;
+                if(in_rival_path(p) || activity_clearing(p))continue;
                 if(std::ranges::any_of(adv::homes,[&](const auto& home){return adv::distance(p,home.bay())<3800;}))continue;
                 if(std::ranges::any_of(adv::vendors,[&](const auto& shop){
                     const auto d=p-shop.bay;
@@ -729,7 +753,7 @@ class IslandScenery {
                     }
                     const double h=760+(n%3950)*distribution[adv::kasumi];
                     box(p,y+160,490+n%230,585,h+160,0x899391,0xc0ad9c);
-                    for(double deck=450;deck<h;deck+=680)box(p,y-deck,495+n%230,590,160,0x526c75,0xa9aea2);
+                    for(double deck=450;deck<h;deck+=680)box(p,y-deck,495+n%230,590,160,0x526c75,0xa9aea2,true,SurfaceFinish::window_light);
                     if(n%3==0)box(p,y-h,180,255,190,0x748688,0xb7bdad);
                 }else if(biome!=adv::kasumi || n%4==0){
                     tree(p,y,650+n%(biome==adv::kings_wood?1500:820),n,biome==adv::kings_wood || (biome==adv::mirror_lake && n%3==0));
@@ -751,7 +775,7 @@ class IslandScenery {
             if(i%5)continue;
             const unsigned n=hash(int(i),17);
             const Point p=s.a+s.side_a*((n&1?1.:-1.)*(s.width+1300+n%1000));
-            if(island.water(p) || in_rival_path(p) || island.road_clearance(p)<1300 ||
+            if(island.water(p) || in_rival_path(p) || activity_clearing(p) || island.road_clearance(p)<1300 ||
                std::ranges::any_of(adv::homes,[&](const auto& home){return adv::distance(p,home.bay())<4200;}))continue;
             const unsigned district=island.district(p);
             const double y=island.land_height(p);
@@ -774,7 +798,7 @@ class IslandScenery {
                 const double h=950+n%3000;
                 box(p,y+100,500,630,h+100,0x839090,0xa49b90);
                 for(double floor=450;floor<h;floor+=480)
-                    box(p,y-floor,505,635,95,0x5c7077,0xb8b4a1);
+                    box(p,y-floor,505,635,95,0x5c7077,0xb8b4a1,true,SurfaceFinish::window_light);
                 box(p,y-h,180,210,150,0x798486,0xc4bda9);
             }else if(district==adv::whitecap){
                 if(n%6==0)building(p,345,480,425,0x95745b,0xdbdad1);
@@ -803,29 +827,60 @@ class IslandScenery {
         for(int sign:{-1,1})box(p+Point{sign*1060.,0},y,65,84,790,0xe6dbad,color);
         box(p,y-715,1140,96,150,color,0xf4db91);
     }
+    void skill_gate(const adv::RoadChallenge& c,Point p,Point forward,bool middle=false){
+        if(!visible(p,30000))return;
+        const Point side{forward.z,-forward.x};
+        const auto y=island.ground(p);
+        if(c.kind==adv::ChallengeKind::flight){
+            // Open pylons mark the horizontal course at every legal flying height.
+            for(int sign:{-1,1}){
+                const auto q=p+side*(sign*(middle?1500.:1200.));
+                for(int j=0;j<12;++j)box(q,y-j*1100,53,53,660,j%2?0x42ebdb:0xffbc53,0xfffcdd,false);
+            }
+            return;
+        }
+        const auto camera=c.kind==adv::ChallengeKind::camera;
+        const auto color=camera?0xffbe40:c.kind==adv::ChallengeKind::jump?0xff5ba4:
+                         c.kind==adv::ChallengeKind::drift?0xaa81ff:0x42ebdb;
+        // Slim reflective flags leave the driver's sightline open in both directions.
+        for(int sign:{-1,1}){
+            const double x=sign*(middle?1430.:c.kind==adv::ChallengeKind::jump?700.:1040.);
+            const auto q=p+side*x;
+            const auto at=[&](double dx,double h){return Corner{q+side*(sign*dx),y-h};};
+            box(q,y+160,23,23,740,0x243844,color);
+            if(camera){
+                box(q,y-365,94,94,214,color,0x263645);
+                for(int face:{-1,1})box(q+forward*(face*97.),y-425,45,45,99,0x1a2535,0x9fffff);
+            }else{
+                quad(at(0,200),at(175,305),at(175,575),at(0,575),color);
+                quad(at(0,580),at(175,580),at(175,618),at(0,618),0xfff3d9);
+            }
+        }
+    }
     void sprint_gate(adv::Event e,unsigned gate){
         const auto count=island.gates[e].size();
         const auto pose=[&]()->adv::TrackPose{
             if(adv::showcase(e)){
                 const auto& run=adv::challenge(e);
-                const auto p=gate?run.finish:run.start;
+                const auto p=gate?island.gates[e][gate-1]:run.start;
                 const auto v=run.forward();
                 return {p,island.ground(p),std::uint16_t(int(-std::atan2(v.x,v.z)*65536./6.28318530718))};
             }
-            const auto& path=island.sprints[e-adv::sound_sprint];
+            const auto& path=island.sprints[adv::sprint_index(e)];
             return island.on_sprint(e,path.length()*gate/count,0);
         }();
         const auto p=pose.p;
-        if(!visible(p,48000))return;
+        if(!visible(p,72000))return;
         const double angle=pose.yaw*6.28318530718/65536.;
         const Point side{std::cos(angle),std::sin(angle)};
         const auto y=pose.y;
-        const auto at=[&](double x,double h){return Corner{p+side*x,y-h};};
+        const double lift=e==adv::jet_dash && gate?1600.:0.;
+        const auto at=[&](double x,double h){return Corner{p+side*x,y-h-lift};};
         const auto color=gate==count?0xffbc53:gate?0x70d3b6:0xff8465;
-        for(int sign:{-1,1})box(p+side*(sign*922.),y+160,40,40,992,0x273744,color);
+        for(int sign:{-1,1})box(p+side*(sign*922.),y+160,40,40,992+lift,0x273744,color);
         quad(at(-965,675),at(965,675),at(965,830),at(-965,830),color);
         if(gate==count || !gate)for(int j=-10;j<10;++j)for(int k=0;k<2;++k){
-            const auto q=[&](int x,int h){return Corner{p+side*(96.*x)+Point{side.z,-side.x}*6.,y-685.-68*h};};
+            const auto q=[&](int x,int h){return Corner{p+side*(96.*x)+Point{side.z,-side.x}*6.,y-lift-685.-68*h};};
             quad(q(j,k),q(j+1,k),q(j+1,k+1),q(j,k+1),(j+k)%2?0x203641:0xfff1cc);
         }
     }
@@ -951,6 +1006,28 @@ class IslandScenery {
             round_prop(mid+Point{0,-630-80*std::sin(t*6.28)},470,250,100+78*std::sin(t*3.14),0xdeeee2);
         }
     }
+    void barn(Point door){
+        // Face the approach from the north. Sink the foundation into the hill.
+        const auto at=[&](double x,double z){return door+Point{x,z};};
+        const double y=island.ground(door);
+        constexpr unsigned timber=0xa44934,roof=0x424e59,trim=0xffdfa8;
+        box(at(690,0),y+430,690,850,1320,timber,roof);
+        for(int side:{-1,1}){
+            const auto a=Corner{at(-104,side*953),y-876},b=Corner{at(1484,side*953),y-876};
+            const auto c=Corner{at(1484,0),y-1340},d=Corner{at(-104,0),y-1340};
+            quad(a,b,c,d,roof);quad(d,c,b,a,roof);
+            const double x=side>0?1380:0;
+            const Corner l{at(x,-850),y-889},m{at(x,0),y-1310},r{at(x,850),y-889};
+            tri(l,m,r,timber);tri(r,m,l,timber);
+            box(at(-20,side*384),y+120,16,30,820,trim,trim,false);
+            box(at(-20,side*190),y+140,12,164,775,0x552f28,timber,false);
+            const auto plank=[&](double z,double h){return Corner{at(-40,z*side),y-h};};
+            quad(plank(18,30),plank(18,100),plank(353,601),plank(353,531),trim);
+            quad(plank(353,531),plank(353,601),plank(18,100),plank(18,30),trim);
+        }
+        box(at(-26,0),y-630,26,447,68,trim,trim,false);
+        box(at(-35,0),y-795,26,90,90,0xffbd42,trim,false);
+    }
     void house(unsigned i){
         const auto& home=adv::homes[i];
         constexpr unsigned roofs[]{0xb74d37,0x277782,0x4c6375,0xb6793f,0x546895,0x657648};
@@ -989,7 +1066,7 @@ class IslandScenery {
             tri(l,m,f,walls[i]);tri(f,m,l,walls[i]);
             const double x=1170+side*407.;
             box(at(x,697),y-202,150,10,333,0xf8edcd,0xf8edcd,false);
-            for(int k:{-1,1})box(at(x+k*63,712),y-230,53,8,279,0x426079,0x426079,false);
+            for(int k:{-1,1})box(at(x+k*63,712),y-230,53,8,279,0x426079,0x426079,false,SurfaceFinish::window_light);
         }
         box(at(1170,705),y,130,18,454,0x76523f,0x69402f,false);
         box(at(1170,786),y-472,278,140,45,roofs[i],roofs[i],false);
@@ -1024,7 +1101,7 @@ class IslandScenery {
             // The access road approaches the end wall, perpendicular to the doors.
             for(int j=-1;j<=1;++j){
                 const auto window=p+Point{-w-12.,j*305.};
-                box(window,y-h*.35,14,124,h*.34,0x305466,0x9ecacf,false);
+                box(window,y-h*.35,14,124,h*.34,0x305466,0x9ecacf,false,SurfaceFinish::window_light);
                 box(window,y-h*.35,20,130,24,paint,paint,false);
             }
             if(shop.type==adv::Dealer::docks){
@@ -1062,6 +1139,9 @@ class IslandScenery {
             };
             for(int i=-57;i<57;++i){
                 for(int lane=-2;lane<2;++lane)stripe(lane*625,i*480,625,480,38,0x4e5965);
+                // Parallel taxiway, with turning pads at both thresholds.
+                stripe(1250,i*480,std::abs(i)>46?1590:800,480,38,0x616d77);
+                stripe(1328,i*480,44,480,53,0xffc759);
                 if(!(i%3))stripe(-46,i*480,92,470,56,0xf7eccd);
                 for(int side:{-1,1})stripe(side*1160.-15,i*480,30,480,56,0xffc759);
                 if(std::abs(i)==55)for(int j=-4;j<=4;++j)stripe(j*240.-60,i*480,120,420,50,0xfff3d9);
@@ -1098,6 +1178,7 @@ class IslandScenery {
     }
 #include "adventure_traffic_art.inc"
 #include "adventure_showcase.inc"
+#include "adventure_life.inc"
     void intersection(const adv::Junction& j){
         const auto& first=island.roads[j.arms.front().road];
         const Corner center{j.p,island.deck(j.p,first,1)-4.};
@@ -1132,7 +1213,26 @@ class IslandScenery {
             previous=row;
         }
     }
+    void jump_ramp(Point ring){
+        const auto at=[&](double x,double t){
+            const auto q=ring+Point{x,-adv::jump_gap-adv::jump_length*(1.-t)};
+            return Corner{q,island.ground(q)-adv::jump_lift*t-5};
+        };
+        for(int i=0;i<8;++i){
+            const double a=i/8.,b=(i+1)/8.;
+            for(int sign:{-1,1}){
+                const double x=sign*adv::jump_width;
+                pave(at(0,a),at(x,a),at(x,b),at(0,b),0x445568);
+                quad(at(x,a),at(x,b),land(at(x,b).p),land(at(x,a).p),i%2?0xfa9c58:0x243c4f);
+                if(i%2==0){
+                    const auto paint=[&](double u,double v){auto c=at(u,v);c.y-=10;return c;};
+                    quad(paint(0,a+.09),paint(x*.87,a),paint(x*.87,a+.0625),paint(0,a+.1525),0xffcf70);
+                }
+            }
+        }
+    }
     void landmarks() {
+        if(visible(adv::jet_course.finish))jump_ramp(adv::jet_course.finish);
         dealerships();
         volcano();waterfall();
         for(const auto& item:adv::pickups){
@@ -1143,23 +1243,7 @@ class IslandScenery {
                     tree(q,island.ground(q),1390,352+sign,false);
                 }
             }
-            if(item.kind!=adv::Find::ring)continue;
-            const auto at=[&](double x,double t){
-                const auto q=item.p+Point{x,-adv::jump_gap-adv::jump_length*(1.-t)};
-                return Corner{q,island.ground(q)-adv::jump_lift*t-5};
-            };
-            for(int i=0;i<8;++i){
-                const double a=i/8.,b=(i+1)/8.;
-                for(int sign:{-1,1}){
-                    const double x=sign*adv::jump_width;
-                    pave(at(0,a),at(x,a),at(x,b),at(0,b),0x445568);
-                    quad(at(x,a),at(x,b),land(at(x,b).p),land(at(x,a).p),i%2?0xfa9c58:0x243c4f);
-                    if(i%2==0){
-                        const auto paint=[&](double u,double v){auto c=at(u,v);c.y-=10;return c;};
-                        quad(paint(0,a+.09),paint(x*.87,a),paint(x*.87,a+.0625),paint(0,a+.1525),0xffcf70);
-                    }
-                }
-            }
+            if(item.kind==adv::Find::ring)jump_ramp(item.p);
         }
         const auto& sites=island.sites;
         for(const auto& j:island.junctions)if(visible(j.p,116000))intersection(j);
@@ -1226,8 +1310,9 @@ class IslandScenery {
             const auto trailer=adv::vendors.front().building();
             box(trailer,0,820,505,590,0xd7d4be,0xe6e1d0);
             box(trailer,-335,835,515,88,0xb45042,0xb45042);
-            for(int j=-1;j<=1;++j)box(trailer+Point{490.*j,-510},-70,200,8,230,0x385365,0x637a80,false);
+            for(int j=-1;j<=1;++j)box(trailer+Point{490.*j,-510},-70,200,8,230,0x385365,0x637a80,false,SurfaceFinish::window_light);
         }
+        for(auto& site:adv::barns)if(visible(site.door))barn(site.door);
         for(unsigned i=0;i<adv::homes.size();++i)if(visible(adv::homes[i].bay()))house(i);
         if(visible(sites[adv::terminal])){
             box(sites[adv::booth]+Point{1410,0},0,180,210,455,0xf4c475,0x7e413c);
@@ -1255,8 +1340,7 @@ class IslandScenery {
             }
             for(int x:{-6700,8500}){
                 const Point crane{double(x),8200};box(crane,0,210,260,1900,0xd39842,0xf6bd66);
-                box(crane+Point{-650,0},-1880,1250,95,190,0xe6b158,0xffcb70);
-                box(crane+Point{-1700,0},-890,18,18,1000,0x4c5a5a,0x4c5a5a);
+                box(crane,-1860,252,282,120,0x374855,0xffcb70);
             }
             for(int sign:{-1,1}){
                 const Point shed{sign*7100.,2300};
@@ -1279,7 +1363,8 @@ class IslandScenery {
 public:
     IslandScenery(const adv::Island& map,Point local_origin,bool trace,double local_datum=0,bool coastal_trees=false)
         :island(map),origin(local_origin),datum(local_datum),segments(map.nearby(local_origin,120000)) {
-        terrain();roads(false,0);countryside();landmarks();railway();
+        for(const auto& site:map.activity)if(visible(site.p,85000))local_sites.push_back(&site);
+        terrain();roads(false,0);countryside();landmarks();railway();roadside_activity();
         for(const auto& c:island.circuits)if(at_origin(c.origin))for(const auto& [t,id]:c.trees){
             if(c.index==unsigned(srf::CourseId::easy_ride) && !coastal_trees)continue;
             auto trunk=t;
@@ -1341,24 +1426,157 @@ public:
         }
         return vertices;
     }
-    std::span<const GpuVertex> with_showdown(std::size_t base,const adv::Session& s,double alpha){
+    std::span<const GpuVertex> with_social(std::size_t base,const adv::Party& party,Point eye){
         vertices.resize(base);
-        const double clock=std::max(0.,s.pursuit_ticks()+alpha-1.);
-        if(s.active==adv::ferry_dash)ferry_boat(clock);
-        else if(s.active==adv::train_dash)passenger_train(clock);
-        else airliner(clock);
+        const auto& r=party.social;
+        using Mode=adv::SocialMode;
+        if(r.result)return vertices;
+        if(auto goal=adv::unpack_pin(r.goal);goal && adv::distance(*goal,eye)<43000. && r.mode!=Mode::skill){
+            const auto first=vertices.size();
+            const auto radius=r.mode==Mode::hill?4050.:r.mode==Mode::photo?1800.:r.mode==Mode::race?1350.:3600.;
+            const auto edge=[&](unsigned i,double offset){
+                const auto angle=(i%48)*6.28318530718/48;
+                const auto p=*goal+Point{std::sin(angle),std::cos(angle)}*(radius+offset);
+                return Corner{p,island.ground(p)-24.};
+            };
+            for(unsigned i=0;i<48;++i){
+                const unsigned ink=i%2?0xfff3cc:0x48f5d8;
+                const auto a=edge(i,0);
+                quad(a,edge(i+1,0),edge(i+1,65),edge(i,65),ink);
+                if(!(i%6))box(a.p,a.y,28,28,285,ink,0xffdb64,false);
+            }
+            finish_from(first,SurfaceFinish::wayfinding);
+        }
+        for(unsigned i=0;i<adv::Party::slots;++i){
+            if(!(r.members&(1u<<i)))continue;
+            if(auto p=adv::unpack_pin(r.patrol[i]);p && adv::distance(*p,eye)<43000.){
+                const auto yaw=r.yaw[i]*6.28318530718/256.;
+                adv::Motorist car{};
+                car.forward={-std::sin(yaw),std::cos(yaw)};
+                car.p=*p;car.y=island.ground(*p);car.paint=6;
+                motorist(car,1.,eye);
+                const auto across=Point{car.forward.z,-car.forward.x};
+                for(int side:{-1,1}){
+                    const bool flash=(r.ticks%6<3)==(side<0);
+                    const unsigned lamp=side<0?0xff2731:0x146dff;
+                    box(*p+across*(42.*side)-car.forward*20.,car.y-150,34,26,34,
+                        flash?lamp:0x192139,flash?0xfff5de:lamp,false);
+                }
+            }
+            const bool infected=r.mode==Mode::infection && (r.marked&(1<<i));
+            if(i==party.seat() || !(infected || (r.mode==Mode::convoy && i==0)))continue;
+            const auto driver=party.drivers[i].pose();
+            if(adv::distance(driver.p,eye)>43000.)continue;
+            const auto y=driver.y-430.;
+            const unsigned ink=infected?0xff3243:0xffcb45;
+            for(Point v:{Point{110,0},Point{0,110}})
+                tri({driver.p+v,y},{driver.p-v,y},{driver.p,y+145.},ink);
+        }
         return vertices;
+    }
+    void group_camera(const Renderer& renderer,std::span<const RenderVehicle> cars,const adv::Party& party) const {
+        std::array<float,3> center{};
+        for(const auto& car:cars)for(unsigned j=0;j<3;++j)center[j]+=car.position[j]/float(cars.size());
+        float radius=0;
+        for(const auto& car:cars)radius=std::max(radius,std::hypot(car.position[0]-center[0],car.position[2]-center[2]));
+        const auto target=renderer.normalize_world(center);
+        controls.target_x=target[0];controls.target_y=target[1];controls.target_z=target[2];
+        controls.yaw=float(party.drivers[0].yaw*6.28318530718/65536.+3.45);
+        if(const auto pin=adv::unpack_pin(party.social.goal)){
+            for(unsigned i=0;i<adv::sightlines.size();++i)if(adv::distance(*pin,island.sites[adv::harbor_view+i])<100.){
+                const auto look=adv::sightlines[i]-*pin;
+                controls.yaw=float(-std::atan2(look.x,look.z));
+            }
+        }
+        controls.pitch=-.32f;controls.zoom=1.85f;
+        controls.distance=renderer.normalized_distance(820.f+radius*2.05f);
+    }
+    std::span<const GpuVertex> with_life(std::size_t base,const adv::SharedWorld& world,unsigned ferry,
+                                        double alpha,Point eye){
+        vertices.resize(base);
+        const auto fraction=alpha-1.;
+        passenger_train(world.schedule.train(fraction));
+        airliner(world.schedule.plane(fraction));
+        ferry_boat(adv::ferry_at(ferry+fraction));
+        local_activity(world.tick+fraction,eye);
+        return vertices;
+    }
+    // The host clock positions patrol cars. Once challenged, all players see
+    // the same car and hazard front on the ordered GPS route.
+    void mission_scenery(const adv::Session& s,Point eye,unsigned tick){
+        const auto rival=[&](adv::Event e,adv::TrackPose at,bool waiting){
+            if(adv::distance(eye,at.p)>43000)return;
+            adv::Motorist car;
+            const auto yaw=-at.yaw*6.28318530718/65536.;
+            car.forward={std::sin(yaw),std::cos(yaw)};
+            car.p=at.p;car.y=at.y;car.paint=e==adv::shore_rival?0:2;
+            motorist(car,1.,eye);
+            const auto first=vertices.size();
+            const auto h=at.y-390.-42.*std::sin(tick*.21);
+            const auto side=Point{car.forward.z,-car.forward.x};
+            for(int sign:{-1,1}){
+                const auto edge=at.p+side*(135.*sign);
+                quad({edge,h-100},{edge,h-32},{at.p,h+68},{at.p,h},waiting?0xff5979:0xffbd42);
+            }
+            finish_from(first,SurfaceFinish::wayfinding);
+        };
+        if(!s.active){
+            if(!s.race && !s.dispatch)for(auto e:{adv::shore_rival,adv::bay_rival})
+                if(s.profile.unlocked(e))rival(e,island.patrol(e,tick),true);
+            return;
+        }
+        const auto e=*s.active;
+        if(!adv::mission(e) || !s.pursuit || e==adv::delivery)return;
+        const auto& route=island.sprints[adv::sprint_index(e)];
+        const double along=route.length()*s.chase_progress();
+        if(adv::roaming(e)){
+            rival(e,island.on_sprint(e,std::min(along,route.length()+1200.),-230.),false);
+            return;
+        }
+        const bool snow=e==adv::avalanche;
+        const auto first=vertices.size();
+        // A rolling wall follows the road. Smaller falls on the shoulders
+        // signal the approaching front even with the chase camera facing away.
+        const auto wave=s.challenger();
+        const auto dir=route.at(along+200)-route.at(along-200);
+        const auto f=dir*(1./std::max(1.,adv::distance(dir,{})));
+        const Point side{f.z,-f.x};
+        const auto time=s.pursuit_ticks();
+        if(visible(wave,62000)){
+            for(int j=0;j<3;++j)for(int k=-5;k<=5;++k){
+                const auto p=wave+side*(k*690.)-f*(j*1150.+250.*std::sin(time*.35+k));
+                const auto height=1050.+j*860.+390.*std::sin(k*5.+time*.27);
+                crown(p,island.ground(p)+340.,1040,height,117+k+13*j,
+                      snow?(j?0xe2f8ff:0x9dbbd3):(j?0x5e3433:0xff5620),false);
+            }
+        }
+        for(unsigned j=0;j<route.path.size();j+=3){
+            const auto p=route.path[j];
+            if(!visible(p,41000))continue;
+            const auto v=route.at(route.distances[j]+220)-route.at(route.distances[j]-220);
+            const auto verge=Point{v.z,-v.x}*((j%2?1.:-1.)/std::max(1.,adv::distance(v,{})));
+            for(unsigned k=0;k<6;++k){
+                const double t=((time+j*17+k*5)%32)/32.;
+                const auto q=p+verge*(3100.-1900.*t+k*95.);
+                const auto h=snow?3200.*(1-t*t):13500.*t*(1.-t);
+                crown(q,island.ground(q)-h,110.+k*23,200.,j+k,snow?0xe0f3ff:0xff8b2b,false);
+            }
+        }
+        finish_from(first,snow?SurfaceFinish::storm:SurfaceFinish::wayfinding);
     }
     void showdown_camera(const Renderer& renderer,const adv::Session& s,double alpha) const {
         if(!s.pursuit_finished() || (race_camera.view!=RaceCamera::chase && race_camera.view!=RaceCamera::far_chase))return;
-        const auto& course=adv::challenge(*s.active);
-        const auto v=course.forward();
-        const bool jet=course.event==adv::jet_dash;
+        const auto e=*s.active;
+        if(!s.pursuit->won)return;
+        const auto finish=island.gates[e].back();
+        const auto prev=adv::mission(e)?island.gates[e][island.gates[e].size()-2]:adv::challenge(e).start;
+        const auto v=(finish-prev)*(1./adv::distance(finish,prev));
+        const bool jet=e==adv::jet_dash;
         const double t=(s.pursuit->finish_ticks+alpha)/adv::CircuitRace::celebration;
         // A wide trackside shot keeps the crossing and the departing rival in frame.
-        const auto focus=course.finish+v*(jet?4500.*t:1000.*t);
+        const auto focus=finish+v*(jet?4500.*t:1000.*t);
         const auto target=renderer.normalize_world({float(focus.x-origin.x),
-            float(island.ground(course.finish)-datum-(jet?750.+1500.*t:400.)),float(focus.z-origin.z)});
+            float(island.ground(finish)-datum-(jet?750.+1500.*t:400.)),float(focus.z-origin.z)});
         controls.target_x=target[0];controls.target_y=target[1];controls.target_z=target[2];
         controls.yaw=float(-std::atan2(v.x,v.z)+1.04+.28*t);
         controls.pitch=jet?-.24f:-.52f;
@@ -1385,7 +1603,7 @@ public:
         }
         applied_falls=drive?drive->fallen().size():0;
         if(removed && !native && renderer.trace_course())shadows=ray_shadows::Tree({},landscape);
-        renderer.set_island_landscape(landscape,origin,shadows,native?&island:nullptr,datum);
+        renderer.set_island_landscape(landscape,origin,shadows,native?&island:nullptr,datum,lamps);
         shadows={};
     }
     bool trees_changed(const adv::Drive& d)const{return applied_falls!=d.fallen().size();}
@@ -1427,6 +1645,8 @@ public:
         roads(true,lowered);
         moving_landmarks(tick);
         if(front && drive)storm(*front,drive->position(),tick,detailed);
+        if(drive)mission_scenery(session,drive->position(),tick);
+        const auto markers=vertices.size();
         dealer_signs(session.profile,tick);
         house_signs(session.profile);
         for(unsigned i=0;i<island.circuits.size();++i){
@@ -1476,7 +1696,6 @@ public:
                 }
             }
         }
-        if(!session.pursuit)ambient_rivals(drive?drive->bridge_clock():tick%(21*adv::hz));
         if(!session.active && !session.race)for(unsigned i=0;i<adv::pickups.size();++i){
             const auto& item=adv::pickups[i];
             if(session.profile.collected(i) || !visible(item.p,60000))continue;
@@ -1503,6 +1722,13 @@ public:
             }
         }
         if(!session.active && !session.race){
+            if(!session.dispatch)for(const auto& c:adv::challenges){
+                skill_gate(c,c.start,c.forward());
+                if(c.zone()){
+                    skill_gate(c,c.bend,c.forward(),true);
+                    skill_gate(c,c.finish,(c.finish-c.bend)*(1./adv::distance(c.finish,c.bend)));
+                }
+            }
             sprint_gate(adv::ferry_dash,0);
             for(unsigned e=adv::sound_sprint;e<adv::event_count;++e)sprint_gate(adv::Event(e),0);
         }
@@ -1512,6 +1738,7 @@ public:
             if(*session.active==adv::star_run)star(goal,island.ground(goal)-420,tick);
             else arch(goal,0x4cb19d);
         }
+        finish_from(markers,SurfaceFinish::wayfinding);
         return vertices;
     }
 };

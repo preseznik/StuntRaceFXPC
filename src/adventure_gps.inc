@@ -144,11 +144,26 @@ public:
             if(!s.active)for(unsigned i=adv::ferry;i<=adv::last_event_site;++i)if(i==adv::ferry || i>=adv::sound_start)
                 symbol(island.sites[i],"  ##  ##/  #.# #.#/  #..##..#/  #.# #.#/  ##  ##",
                        s.profile.unlocked(adv::Event(i-adv::ferry))?gold:RGB(158,161,153));
+            if(!s.active && !s.race)for(auto e:{adv::shore_rival,adv::bay_rival})
+                if(s.profile.unlocked(e))symbol(island.patrol(e,patrol_tick).p,"   #/  #.#/ #...#/#.....#/ #...#/  #.#/   #",RGB(255,97,128));
+            if(!s.active && !s.race)for(auto& barn:adv::barns)
+                if(!s.profile.owns(barn.car) && adv::distance(barn.door,p)<24000)
+                    symbol(barn.door,"    #/   #.#/  #...#/ #.....#/#.#####.#/ #.#.#.#/ #..#..#/ #.#.#.#/ #######",gold);
             if(!s.active)for(unsigned i=0;i<adv::pickups.size();++i){
                 const auto& item=adv::pickups[i];
                 if(s.profile.collected(i) || adv::distance(item.p,p)>item.range())continue;
                 const auto q=xy(item.p);
                 find_pin(q.x,q.y,item.kind);
+            }
+            if(!s.active && !s.dispatch)for(unsigned i=0;i<adv::challenges.size();++i){
+                const auto& c=adv::challenges[i];
+                const auto color=challenge_color(c,s.profile.records[i]);
+                const auto pin=c.kind==adv::ChallengeKind::camera?"  #####/ ##...##/#..###..#/#..#.#..#/#..###..#/ #######":
+                    c.kind==adv::ChallengeKind::jump?"    #/   #.#/  #...#/ #.#.#.#/ ##...##/   #.#/   ###":
+                    c.kind==adv::ChallengeKind::drift?"  ## ##/ #..#..#/ #..#..#/  #..#..#/  #..#..#/ ##.##.#":
+                    " ##  ##/#..##..#/ #..##..#/ #..##..#/#..##..#/ ##  ##";
+                symbol(c.start,pin,color);
+                if(c.zone())symbol(c.finish,pin,color);
             }
             // Pin an offscreen flag where the route first exits the inset.
             auto flag=xy(goal);
@@ -164,12 +179,12 @@ public:
                 for(int j=0;j<3;++j)for(int i=0;i<4;++i)if(!((i+j)%2))bar(x+1+i*3,y-13+j*3,3,3,cream);
             }
         }
-        if(s.pursuit){
-            const auto rival=xy(adv::challenge(*s.active).rival(s.pursuit_ticks()));
+        if(s.pursuit && *s.active!=adv::delivery){
+            const auto rival=xy(s.challenger());
             const int x=std::clamp(int(rival.x),7,152),y=std::clamp(int(rival.y),23,82);
             bar(x-4,y-4,9,9,ink);bar(x-3,y-3,7,7,RGB(255,94,96));bar(x-1,y-1,3,3,cream);
         }
-        if(!s.race && !s.sprint)party_pins(xy);
+        if(!s.race && !s.sprint)party_pins(xy,true);
         if(modern){
             bitmap.panel(cx-10,cy-10,20,20,10,ink);
             POINT pointer[]{{cx,cy-8},{cx+7,cy+6},{cx,cy+3},{cx-7,cy+6}};
@@ -230,7 +245,7 @@ public:
         const unsigned metres=unsigned(std::lround(guidance.length/90.)),tenths=(metres+50)/100;
         const auto distance=!guiding(s,dest)?L"":metres<1000?std::to_wstring(metres)+L" m":
             std::to_wstring(tenths/10)+L"."+std::to_wstring(tenths%10)+L" km";
-        const auto title=destination_title(s,dest);
+        const auto title=party && party->social?std::wstring(social_names[unsigned(party->social.mode)]):destination_title(s,dest);
         const auto fit=[&](const std::wstring& str,int y,int end,COLORREF color){
             GetTextExtentPoint32W(bitmap.dc,str.c_str(),int(str.size()),&size);
             const RECT box{26,y,end,y+14};

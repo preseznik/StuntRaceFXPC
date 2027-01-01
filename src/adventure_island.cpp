@@ -88,16 +88,31 @@ std::wstring circuit_title(unsigned id){
     if(local==7)return std::wstring(practice_course.name);
     return std::wstring(bonus_names.at(local-battle_courses.size()));
 }
+std::uint32_t pack_pin(Point p){
+    const auto uv=to_atlas(p);
+    const auto x=std::lround(std::clamp(uv.x,0.,1536.)*32);
+    const auto z=std::lround(std::clamp(uv.z,0.,1024.)*32);
+    return std::uint32_t(x+1) | (std::uint32_t(z+1)<<16);
+}
+std::optional<Point> unpack_pin(std::uint32_t pin){
+    const unsigned x=pin&65535,z=pin>>16;
+    if(!x || !z || x>1536*32+1 || z>1024*32+1)return {};
+    return from_atlas({(x-1)/32.,(z-1)/32.});
+}
 Island::Island(const Rom& rom) {
     add_venues(rom);
     // Keep the ferry sprint local to the moving bridge. The other skill routes
     // use actual junctions along the logging descent and coastal highway.
     sites={from_atlas({160,805}),ferry_course.start,from_atlas({203,496}),from_atlas({385,348}),
            from_atlas({577,849}),from_atlas({332,797}),from_atlas({887,716}),from_atlas({1062,265}),
-           train_course.start,jet_course.start,Point{0,15500},Point{0,10100},from_atlas({166,802.5}),
+           train_course.start,jet_course.start,from_atlas({487,195}),from_atlas({357,802}),
+           from_atlas({596,212}),from_atlas({1253,222}),from_atlas({911,735}),
+           from_atlas({445,820}),from_atlas({1248,704}),
+           Point{0,15500},Point{0,10100},from_atlas({166,802.5}),
            from_atlas({626,839}),from_atlas({678,383}),from_atlas({574,192}),
            from_atlas({1284,221}),from_atlas({1030,561})};
-    for(auto e:{ferry_dash,train_dash,jet_dash})gates[e]={challenge(e).finish};
+    for(auto e:{ferry_dash,jet_dash})gates[e]={challenge(e).finish};
+    for(double f:rail_crossings)gates[train_dash].push_back(train_course.start+(train_course.finish-train_course.start)*f);
     gates[star_run]={from_atlas({198,525}),from_atlas({217,550}),from_atlas({244,563}),from_atlas({261,577})};
     gates[downhill]={from_atlas({365,368}),from_atlas({370,379}),from_atlas({349,390}),from_atlas({321,390})};
     gates[island_run]={sites[garage]};
@@ -116,6 +131,11 @@ Island::Island(const Rom& rom) {
     for(unsigned i=0;i<roads.size();++i){
         auto& s=roads[i];
         if(s.width_a)s.width=std::max(s.width_a,s.width_b);
+        // Discovery survives reordering or reversing roads in a content update.
+        if(s.venue<0){
+            const auto a=pack_pin(s.a),b=pack_pin(s.b);
+            s.discovery_key=(std::uint64_t(std::min(a,b))<<32)|std::max(a,b);
+        }
         if(s.road==tunnel){
             if(i==0 || roads[i-1].road!=tunnel)tunnel_portals_.emplace_back(s.a,s.b);
             tunnel_portals_.back().second=s.b;
@@ -131,30 +151,75 @@ Island::Island(const Rom& rom) {
     road_grades_.reserve(roads.size());
     for(const auto& road:roads)
         road_grades_.push_back({natural_height(road.a),natural_height(road.b)});
+    // Place scenes once in island coordinates. The same roadside clearing
+    // must be chosen by cars approaching from opposite streaming origins.
+    for(unsigned i=0;i<roads.size();++i){
+        const auto& road=roads[i];
+        if(road.venue>=0 || (road.road!=parkway && road.road!=logging && road.road!=highway))continue;
+        const auto along=unit(road.b-road.a);
+        const auto seed=i*2654435761u;
+        const auto p=(road.a+road.b)*.5+Point{along.z,-along.x}*((seed&1?-1.:1.)*(road.width+2400.));
+        if(std::ranges::any_of(activity,[&](const auto& a){return distance(a.p,p)<36500.;}))continue;
+        if(water(p) || road_clearance(p)<1850 || nearest_site(p,9000) || venue_at(p,9500) ||
+           distance(p,jet_course.start+Point{0,27000})<38000 || distance(p,train_course.finish)<56000 ||
+           distance(p,cinder_vent)<23500 || distance(p,falls_channel)<10500 ||
+           std::ranges::any_of(arenas,[&](const auto& a){return distance(p,a.center)<28000;}) ||
+           std::ranges::any_of(homes,[&](const auto& h){return distance(p,h.bay())<8000;}) ||
+           std::ranges::any_of(vendors,[&](const auto& v){return distance(p,v.bay)<8000;}) ||
+           std::ranges::any_of(pickups,[&](const auto& v){return distance(p,v.p)<6500;}))continue;
+        bool clear=true;
+        for(auto offset:{Point{1700,0},Point{-1700,0},Point{0,1700},Point{0,-1700}})
+            if(water(p+offset) || std::abs(ground(p+offset)-ground(p))>210.)clear=false;
+        if(!clear)continue;
+        const auto region=district(p);
+        using A=RoadActivity;
+        const bool town=region==kasumi || region==harbor_sound || region==lower_vale;
+        const auto pick=seed%5;
+        const auto kind=pick==0?A::works:pick<=(town?3:1)?A::market:A::wildlife;
+        activity.push_back({kind,p,along,region,seed});
+    }
     // Grade the presentation mesh after the island roads and their approaches exist.
     for(auto& c:circuits)for(auto& v:c.landscape.samples)
         v.y=float(approach_ground(c.origin+Point{v.x,v.z},c.datum+v.y));
     // Sample the same drivable centerline for guidance, gates and opponents.
-    constexpr Point ends[]{{445,820},{1016,747},{1175,235}};
+    constexpr Point ends[]{{445,820},{1016,747},{1175,235},{596,212},{1315,756},
+                           {570,218},{1180,242},{1016,747},{332,797},{1315,756}};
+    static_assert(std::size(ends)==sprint_count+missions.size());
     for(unsigned i=0;i<sprints.size();++i){
         auto& run=sprints[i];
-        run.path=route(sites[sound_start+i],from_atlas(ends[i]));
+        const auto event=i<sprint_count?sprint_events[i]:missions[i-sprint_count];
+        run.path=route(sites[ferry+unsigned(event)],from_atlas(ends[i]));
         if(run.path.size()<2)throw std::runtime_error("Disconnected sprint course");
         run.distances.push_back(0);
         for(unsigned j=1;j<run.path.size();++j)
             run.distances.push_back(run.length()+distance(run.path[j-1],run.path[j]));
-        for(int j=1;j<=8;++j)gates[sound_sprint+i].push_back(run.at(run.length()*j/8));
+        // Space gates clear of the tight turns at circuit entrances.
+        const int count=event==grand_tour?46:event==snow_rally?11:8;
+        for(int j=1;j<=count;++j)gates[event].push_back(run.at(run.length()*j/count));
     }
+}
+TrackPose Island::patrol(Event event,unsigned tick) const {
+    // Loop along the first stretch of the challenge. The shared clock survives streaming.
+    const auto period=(event==shore_rival?28u:22u)*hz;
+    const auto t=tick%period;
+    const auto phase=t*6.28318530718/period;
+    const auto along=16000.*(1.-std::cos(phase));
+    auto pose=on_sprint(event,along,260.*std::sin(phase));
+    if(t>=period/2)pose.yaw+=32768;
+    return pose;
 }
 Point SprintRoute::at(double along) const {
     auto i=std::clamp<std::size_t>(std::upper_bound(distances.begin(),distances.end(),along)-distances.begin(),1,path.size()-1);
     return path[i-1]+(path[i]-path[i-1])*((along-distances[i-1])/(distances[i]-distances[i-1]));
 }
 TrackPose Island::on_sprint(Event e,double along,double lateral) const {
-    const auto& run=sprints.at(e-sound_sprint);
+    const auto& run=sprints.at(sprint_index(e));
     const auto dir=unit(run.at(along+220)-run.at(along-220));
     const auto p=run.at(along)+Point{dir.z,-dir.x}*lateral;
-    return {p,double(surface(p,ground(p)-70,1,true).y),std::uint16_t(int(-std::atan2(dir.x,dir.z)*65536./6.28318530718))};
+    // A race line across water runs on the bridge. Starting a wheel query
+    // down on the seabed selects the underpass instead of the road deck.
+    const auto y=water(p)?land_height(p):ground(p);
+    return {p,double(surface(p,y-70,1,true).y),std::uint16_t(int(-std::atan2(dir.x,dir.z)*65536./6.28318530718))};
 }
 // A crossing is a turn only when the two carriageways share an endpoint.
 // Keeping the network in the island also keeps the map and wheel geometry in sync.
@@ -702,6 +767,30 @@ std::array<double,region_count> Island::biome_weights(Point p) const {
     for(unsigned i=0;i<region_count;++i)weights[i]=s.get(6+i)/255.;
     return weights;
 }
+bool Island::discover(RoadLog& log,Point p,double y,double lowered) const {
+    const auto it=cells_.find({bin(p.x),bin(p.z)});
+    if(it==cells_.end())return false;
+    bool added=false;
+    for(const auto i:it->second){
+        const auto& road=roads[i];
+        if(!road.discovery_key)continue;
+        const auto v=road.b-road.a,d=p-road.a;
+        const double t=(d.x*v.x+d.z*v.z)/squared(v);
+        if(t<0 || t>1 || squared(d-v*t)>road.half_width(t)*road.half_width(t))continue;
+        if(log.contains(road.discovery_key) || (road.road==bridge && gap(p,lowered)))continue;
+        if(std::abs(deck(p,road,lowered)-y)<260)added|=log.insert(road.discovery_key).second;
+    }
+    return added;
+}
+unsigned Island::road_percent_hundredths(const RoadLog& log) const {
+    double total=0,seen=0;
+    for(const auto& road:roads)if(road.discovery_key){
+        const double length=distance(road.a,road.b);
+        total+=length;
+        if(log.contains(road.discovery_key))seen+=length;
+    }
+    return seen?std::max(1u,unsigned(10000.*(seen/total))):0;
+}
 unsigned Island::map_color(Point p) const {
     const AtlasSample s(p);
     const auto shore=s.get(2)-128.;
@@ -710,7 +799,11 @@ unsigned Island::map_color(Point p) const {
     // Muted hypsometric tints leave the route, road hierarchy and symbols legible.
     const double h=std::clamp(elevation/5700.,0.,1.);
     const double dry=s.get(6+ember)/255.,forest=s.get(6+kings_wood)/255.;
-    const double band=std::fmod(elevation,450.)<40.?5.:0.;
+    // Light from the north-west reveals ridges independently of elevation.
+    const auto height=[](const AtlasSample& a){return a.get(0)+256.*a.get(1);};
+    const Point offset{7500,7500};
+    const double slope=height(AtlasSample(p+offset))-height(AtlasSample(p-offset));
+    const double band=(std::fmod(elevation,450.)<40.?5.:0.)-std::clamp(slope*.042,-25.,32.);
     const auto r=unsigned(61.+44.*h+22.*dry-9.*forest-band);
     const auto g=unsigned(85.+26.*h+5.*forest-band);
     const auto b=unsigned(74.+25.*h-6.*dry-band);
@@ -774,13 +867,16 @@ double Island::deck(Point p,const Segment& s,double lowered) const {
 }
 WheelSurface Island::surface(Point p,double y,double lowered,bool offroader,const Circuit* venue) const {
     const double terrain=ground(p);
-    for(const auto& item:pickups)if(item.kind==Find::ring){
-        const auto d=item.p-p;
-        if(std::abs(d.x)>jump_width || d.z<jump_gap || d.z>jump_gap+jump_length)continue;
+    const auto ramp=[&](Point ring)->std::optional<WheelSurface>{
+        const auto d=ring-p;
+        if(std::abs(d.x)>jump_width || d.z<jump_gap || d.z>jump_gap+jump_length)return {};
         const double lift=jump_lift*(1.-(d.z-jump_gap)/jump_length);
-        if(y>terrain-lift+150.)continue;
-        return {int(std::round(terrain-lift)),{0,-31541,-7885},false};
-    }
+        if(y>terrain-lift+150.)return {};
+        return WheelSurface{int(std::round(terrain-lift)),{0,-31541,-7885},false};
+    };
+    if(auto hit=ramp(jet_course.finish))return *hit;
+    for(const auto& item:pickups)if(item.kind==Find::ring)
+        if(auto hit=ramp(item.p))return *hit;
     double height=terrain;
     const Segment* selected=nullptr;
     bool ramp_bank=false;

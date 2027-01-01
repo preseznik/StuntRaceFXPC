@@ -49,8 +49,12 @@ void motorist(const adv::Motorist& car,double alpha,Point eye){
     const double radius=bus || truck?41.:33.;
     for(int side:{-1,1}){
         if(range<15500){
+            auto first=vertices.size();
             block(side*(w-26),l,49,17,5,19,0xfff5a2);
+            finish_from(first,SurfaceFinish::headlight);
+            first=vertices.size();
             block(side*(w-26),-l,47,16,6,21,car.speed<40?0xff482d:0xa22e34);
+            finish_from(first,SurfaceFinish::tail_light);
         }
         for(int axle:{-1,1}){
             const auto z=axle*(l-radius*1.9);

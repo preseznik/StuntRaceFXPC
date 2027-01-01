@@ -74,7 +74,8 @@ std::vector<std::uint8_t> read_file(const std::filesystem::path& path) {
     if (!stream.read(reinterpret_cast<char*>(bytes.data()), length)) throw std::runtime_error("Incomplete package read");
     return bytes;
 }
-enum class SurfaceFinish : std::uint32_t { none, paint, rubber, glass, steel_grating, foliage, barrier_paint, cloud_bank, lamp_lens, rocket_exhaust, illuminated_sign, storm=11 };
+enum class SurfaceFinish : std::uint32_t { none, paint, rubber, glass, steel_grating, foliage, barrier_paint, cloud_bank, lamp_lens, rocket_exhaust, illuminated_sign, storm=11,
+    window_light, headlight, wayfinding, tail_light, road_paint };
 struct GpuVertex {
     float x,y,z,r,g,b,u=0,v=0,texture=0,painter_depth=0;
     std::array<float,4> road_origin_bias{};
@@ -101,6 +102,8 @@ struct RenderVehicle {
     float road_lift=0;
     bool source_model=false; // The articulated Bonus Trax cab and cargo have their own shells and wheels.
     float heading=0;
+    srf::adventure::Trim trim{};
+    bool parked=false;
 };
 #include "n64_4wd.inc"
 #include "wet_tire_spray.inc"
@@ -168,6 +171,9 @@ struct BackdropConstants {
     std::array<std::array<float,4>,8> city_lamps{};
     std::array<float,4> city_light{};
     std::array<float,4> sky_tint{1,1,1,0},front{};
+    std::array<float,4> island_cycle{};
+    std::array<std::array<float,4>,4> headlamp{},beam_axis{};
+    std::array<std::array<float,4>,8> streetlamp{};
 };
 struct Controls {
     std::size_t model=2, frame=0;
@@ -597,6 +603,9 @@ class Renderer {
     ComPtr<ID3D11BlendState> sky_blend;
     std::array<float,4> island_tint{1,1,1,0};
     float island_seconds{};
+    std::array<float,4> island_cycle{}; // night, twilight, lamp power, metres per scene unit
+    std::array<std::array<float,4>,4> headlamp{},beam_axis{};
+    std::vector<std::array<float,3>> island_lamps;
     srf::CourseBackdrop backdrop;
     srf::EnvironmentPresentation environment;
     unsigned backdrop_weight=UINT_MAX, backdrop_fog=UINT_MAX, backdrop_fog_rgb555=UINT_MAX, skyline_phase=UINT_MAX, skyline_blend_phase=UINT_MAX;
@@ -651,7 +660,9 @@ public:
     bool coastal_trees() const {return enhanced_scene && high_detail_scenery;}
     // The rolling island mesh and its lighting are expressed in the car's local coordinate frame.
     // Replace both together when the simulation rebases, including optional ray-traced lighting.
-    void set_island_landscape(std::span<const GpuVertex> mesh,srf::adventure::Point origin,const ray_shadows::Tree& tree,const srf::adventure::Island* map,double datum) {
+    void set_island_landscape(std::span<const GpuVertex> mesh,srf::adventure::Point origin,const ray_shadows::Tree& tree,const srf::adventure::Island* map,double datum,
+                              const std::vector<std::array<float,3>>& lamps) {
+        island_lamps=lamps;
         island_map=map;island_origin=origin;island_datum=datum;const bool native=map!=nullptr;
         native_island_course=native;
         if(native){
@@ -661,6 +672,16 @@ public:
             landscape_vertex_count=static_cast<UINT>(mesh.size());
         }
         island_landscape=true;
+        update_island_shadows();
+        if(trace_course()){
+            ray_nodes=ray_shadows::upload(device.Get(),tree.nodes);
+            ray_faces=ray_shadows::upload(device.Get(),tree.faces);
+        }
+        course_shadow_dirty=probe_dirty=true;
+        reset_temporal_history();
+    }
+    void update_island_shadows(){
+        const auto origin=island_origin;
         // Keep the sun's texel grid fixed on the island as the local shadow volume moves.
         // The projection in course_shadow_position has a normalized half-width of 1.6.
         const double horizontal=std::hypot(sun[0],sun[2]);
@@ -670,12 +691,6 @@ public:
             const double y=-sun[1]*(origin.x*sun[0]+origin.z*sun[2])/horizontal;
             island_shadow_phase={float(std::remainder(x,texel)/half_width),float(std::remainder(y,texel)/half_width)};
         }
-        if(trace_course()){
-            ray_nodes=ray_shadows::upload(device.Get(),tree.nodes);
-            ray_faces=ray_shadows::upload(device.Get(),tree.faces);
-        }
-        course_shadow_dirty=probe_dirty=true;
-        reset_temporal_history();
     }
     void use_classic_frame(const srf::Rom& rom) {
         if(n64_mode || !low_raster)return;
@@ -798,7 +813,8 @@ cbuffer View : register(b0) { float cy,sy,cp,sp,aspect,zoom,distance,road_pass; 
 #ifdef TEMPORAL_CAPTURE
 cbuffer Temporal : register(b3) { float4 old_angles,old_target_distance,old_projection,old_viewport,current_viewport,jitter_clip; };
 #endif
-cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,texture_weight; float rows_per_pixel; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float3 panorama_fog_color; uint panorama_style; float4 city_lamps[8]; float4 city_light; };
+cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,texture_weight; float rows_per_pixel; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float3 panorama_fog_color; uint panorama_style; float4 city_lamps[8],city_light,sky_tint,front;
+    float4 island_cycle,headlamp[4],beam_axis[4],streetlamp[8]; };
 Texture2DArray<float4> tiles:register(t0);
 #if ROADSIDE_SCENERY
 Texture2D<float4> filtered_leaves:register(t15);
@@ -894,8 +910,10 @@ struct Pixel { float4 position:SV_POSITION; float3 color:COLOR; float3 uv:TEXCOO
 #ifdef REMASTERED_LIGHT
     float3 world_pos:TEXCOORD4;
     float depth_m:TEXCOORD5;
-    nointerpolation uint finish:TEXCOORD6;
+#else
+    float3 world_pos:TEXCOORD10;
 #endif
+    nointerpolation uint finish:TEXCOORD6;
 #ifdef N64_MODE
     float3 view_pos:TEXCOORD4;
     float fog:TEXCOORD5;
@@ -929,8 +947,6 @@ Pixel vertex_main(Vertex v) {
     if(road_pass!=0 && painter>0) o.position.z=.0005*p.z/painter;
 #ifdef REMASTERED_LIGHT
     if(isometric) o.position=float4(p.x*zoom/(aspect*distance),p.y*zoom/distance,1-p.z/4,1);
-    o.world_pos=v.position;
-    o.finish=v.finish;
     o.depth_m=p.z*sun.w*(v.finish==11?.52:1.);
     o.shadow=car_shadow_position(v.position).xyz;
 #endif
@@ -952,6 +968,7 @@ Pixel vertex_main(Vertex v) {
     o.position.xy+=jitter_clip.xy*o.position.w;
 #endif
 #endif
+    o.world_pos=v.position;o.finish=v.finish;
     o.color=v.color; o.uv=v.uv; return o;
 }
 float3 course_color_math(float3 rgb,float row_y) {
@@ -1083,7 +1100,15 @@ float3 flight_material(float3 uv,float3 base,float seconds) {
     return base*(.77+.34*patches+.21*leaf)+float3(.045,.037,.008)*smoothstep(.44,.80,patches);
 }
 #endif
-float4 pixel_main(Pixel p):SV_TARGET {
+float4 scene_pixel(Pixel p) {
+    // Untextured body panels carry a local-space stripe coordinate. Keep
+    // the pattern continuous across adjacent faces and suspension motion.
+    if(p.uv.z==0 && p.uv.y>9.5) {
+        float x=p.uv.x;
+        if(p.uv.y<11.5 && abs(abs(x)-18)<9)p.color=float3(.99,.95,.81);
+        else if(p.uv.y>=11.5 && p.uv.y<12.5 && x<0)p.color=float3(.06,.08,.105);
+        else if(p.uv.y>=12.5 && x>0)p.color=float3(.98,.52,.07);
+    }
 #ifdef N64_MODE
     // A soft chassis shadow on the road also shades painted lines and chequers.
     // Vertical separation fades it out when the 4WD goes over a crest.
@@ -1383,6 +1408,52 @@ float4 pixel_main(Pixel p):SV_TARGET {
 #endif
     return float4(rgb,1);
 }
+// Adventure lighting uses the same local metres as the tyres. This pass is
+// before the dashboard and pause overlays, including on the two retro paths.
+float4 pixel_main(Pixel p):SV_TARGET {
+    float4 color=scene_pixel(p);
+    if(island_cycle.z<=0 && island_cycle.y<=0)return color;
+    float night=island_cycle.x, dusk=island_cycle.y, power=island_cycle.z;
+    float3 base=color.rgb;
+#ifndef REMASTERED_LIGHT
+    color.rgb*=lerp(float3(1,.99,.99),float3(1.13,.77,.62),dusk);
+    color.rgb=lerp(color.rgb,color.rgb*float3(.28,.39,.61)+float3(.014,.025,.054),night);
+#else
+    // Remastered already receives the changing sky, fog and indirect light.
+    base=max(base,p.color*.65);
+#endif
+    // Keep event gates, flags and dealer icons legible in the storm as well.
+    if(p.finish==14)color.rgb=max(color.rgb,p.color*.92);
+    if(p.finish==16)color.rgb=max(color.rgb,p.color*.48*power);
+    if(p.finish==12 || p.finish==13){
+        float3 lamp=p.finish==12?float3(1,.76,.40):float3(1,.95,.75);
+        color.rgb=lerp(color.rgb,lamp,power);
+    }
+    if(p.finish==15)color.rgb=lerp(color.rgb,float3(1,.11,.047),power);
+    if(power<=0)return color;
+    float beam=0, pool=0;
+    [loop] for(int i=0;i<4;i++){
+        if(headlamp[i].w==0)break;
+        float3 d=(p.world_pos-headlamp[i].xyz)*island_cycle.w;
+        float ahead=dot(d,beam_axis[i].xyz);
+        if(ahead<1 || ahead>75)continue;
+        float side=dot(d.xz,float2(beam_axis[i].z,-beam_axis[i].x));
+        float width=1.40+.24*ahead;
+        float spread=1-smoothstep(.22,1,abs(abs(side)-.79)/width);
+        float height=d.y-beam_axis[i].y*ahead;
+        float cutoff=(1-smoothstep(.4,2.4+.025*ahead,height))*smoothstep(-6,-1.7,height);
+        beam+=spread*cutoff*smoothstep(2.6,5.2,ahead)*(1-smoothstep(19,75,ahead));
+    }
+    [loop] for(int j=0;j<8;j++){
+        if(streetlamp[j].w==0)continue;
+        float3 delta=(streetlamp[j].xyz-p.world_pos)*island_cycle.w;
+        float fall=saturate(1-dot(delta,delta)/360);
+        pool+=fall*fall*smoothstep(0,4,delta.y)*streetlamp[j].w;
+    }
+    float3 spill=saturate(beam)*float3(.94,.94,.87)+saturate(pool)*float3(1.15,.85,.46);
+    color.rgb+=(base+.075)*spill*power;
+    return color;
+}
 #ifdef TEMPORAL_CAPTURE
 struct TemporalOutput {
     float4 color:SV_TARGET0;
@@ -1475,7 +1546,7 @@ cbuffer View : register(b0) { float cy,sy,cp,sp,aspect,zoom,distance,road_pass; 
 #ifdef UPSCALE_CAPTURE
 cbuffer Temporal : register(b3) { float4 old_angles,old_target_distance,old_projection,old_viewport,current_viewport,jitter_clip; };
 #endif
-cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,pad2a,pad2b; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float3 panorama_fog_color; uint panorama_style; float4 city_lamps[8],city_light,sky_tint,front; };
+cbuffer Environment : register(b1) { float4 crop; uint layer,blank,fixed_color,math_layers; uint gradient_y,sky_color,pad2a,pad2b; uint4 row_subtract[32]; uint indexed_textures,add_fixed; float aqua_meters,aqua_plane_y; uint sunset_valley; float sunset_dusk; float night_lighting; float panorama_fog; float3 panorama_fog_color; uint panorama_style; float4 city_lamps[8],city_light,sky_tint,front,island_cycle; };
 Texture2DArray<uint> indices:register(t1);
 Texture2D<uint> colors:register(t2);
 Texture2D<uint> rain_mask:register(t5);
@@ -1484,24 +1555,28 @@ Pixel background_vertex(uint id:SV_VertexID) {
     Pixel p;p.uv=float2((id<<1)&2,id&2);
     p.position=float4(p.uv*float2(2,-2)+float2(-1,1),0,1);return p;
 }
+float3 sky_direction(float2 uv,out float2 ray) {
+    ray=(uv*float2(2,-2)+float2(-1,1))*float2(aspect,1)/zoom;
+    float3 camera_ray=float3(ray,1);
+    if(eye_enabled) {
+        ray=(uv*float2(2,-2)+float2(-1,1)-projection.zw)/projection.xy;
+        camera_ray=eye_right.xyz*ray.x+eye_up.xyz*ray.y+eye_forward.xyz;
+    }
+    float z=cp*camera_ray.z-sp*camera_ray.y;
+    return normalize(float3(cy*camera_ray.x-sy*z,cp*camera_ray.y+sp*camera_ray.z,sy*camera_ray.x+cy*z));
+}
 float4 panorama(Pixel p) {
 #ifdef UPSCALE_CAPTURE
     p.uv-=jitter_clip.xy*float2(.5,-.5);
 #endif
 #ifdef ENHANCED_SCENE
-    float2 ray=(p.uv*float2(2,-2)+float2(-1,1))*float2(aspect,1)/zoom;
-    float3 camera_ray=float3(ray,1);
-    if(eye_enabled) {
-        ray=(p.uv*float2(2,-2)+float2(-1,1)-projection.zw)/projection.xy;
-        camera_ray=eye_right.xyz*ray.x+eye_up.xyz*ray.y+eye_forward.xyz;
-    }
-    float z=cp*camera_ray.z-sp*camera_ray.y;
-    float3 direction=normalize(float3(cy*camera_ray.x-sy*z,cp*camera_ray.y+sp*camera_ray.z,sy*camera_ray.x+cy*z));
+    float2 ray;
+    float3 direction=sky_direction(p.uv,ray);
     if(panorama_style!=2 && !aqua_meters && !sunset_valley && night_lighting<0 && panorama_fog<0) {
 #ifdef REMASTERED_LIGHT
         return float4(coastal_sky(direction,sun.xyz),1);
 #else
-        return float4(coastal_sky(direction,normalize(float3(-.56,.23,.79))),1);
+        return float4(coastal_sky(direction,island_cycle.w>0?sun.xyz:normalize(float3(-.56,.23,.79))),1);
 #endif
     }
 #endif
@@ -1600,7 +1675,27 @@ float4 background_pixel(Pixel p):SV_TARGET {
     sky.rgb*=sky_tint.rgb;
 #ifndef REMASTERED_LIGHT
     sky.rgb=lerp(sky.rgb,float3(.31,.39,.46),.63*front.x);
+    sky.rgb=lerp(sky.rgb,sky.rgb*float3(1,.70,.67)+float3(.16,.035,.02),island_cycle.y);
+    sky.rgb=lerp(sky.rgb,sky.rgb*float3(.12,.22,.38)+float3(.018,.021,.057),island_cycle.x);
+#else
+    // Fixed panoramas on imported courses have no procedural sun.
+    if(panorama_fog>=0 || sunset_valley || night_lighting>=0)
+        sky.rgb*=lerp(float3(1,1,1),float3(.28,.36,.53),island_cycle.x);
 #endif
+    if(island_cycle.x>0 && front.x<.9 && !aqua_meters && panorama_style!=2){
+        float2 discarded;
+        float3 d=sky_direction(p.uv,discarded);
+        // Project the sky onto a disc so stars stay put through camera turns.
+        float2 grid=115*d.xz/max(.8,1+d.y);
+        float3 h=frac(floor(grid).xyx*float3(.1031,.1030,.0973));
+        h+=dot(h,h.yzx+33.33);
+        float seed=frac((h.x+h.y)*h.z);
+        float radius=length(frac(grid)-.5);
+        float stars=smoothstep(.968,1,seed)*(1-smoothstep(.05,.34,radius))*.84;
+        float moon=saturate(dot(d,-sun.xyz));
+        float visibility=smoothstep(.45,1,island_cycle.x)*smoothstep(.04,.18,d.y)*(1-smoothstep(.1,.55,front.x));
+        sky.rgb+=float3(.77,.85,1)*visibility*(stars+.11*pow(moon,230)+.93*smoothstep(.9991,.9996,moon));
+    }
     return sky;
 }
 // Low-resolution streaks and a tinted veil for the two cartridge looks.
@@ -1654,7 +1749,9 @@ float4 rain_pixel(Pixel p):SV_TARGET {
         ComPtr<ID3DBlob> backdrop_vertex_blob,backdrop_pixel_blob;
         check(D3DCompile(background_shader,sizeof(background_shader),nullptr,nullptr,nullptr,"background_vertex","vs_5_0",0,0,&backdrop_vertex_blob,&errors),"Backdrop vertex shader");
         check(device->CreateVertexShader(backdrop_vertex_blob->GetBufferPointer(),backdrop_vertex_blob->GetBufferSize(),nullptr,&backdrop_vs),"Backdrop vertex shader creation");
-        check(D3DCompile(background_shader,sizeof(background_shader),nullptr,temporal_upscaling()?temporal_macros.data():pixel_macros,nullptr,"background_pixel","ps_5_0",0,0,&backdrop_pixel_blob,&errors),"Backdrop pixel shader");
+        const auto backdrop_result=D3DCompile(background_shader,sizeof(background_shader),nullptr,temporal_upscaling()?temporal_macros.data():pixel_macros,nullptr,"background_pixel","ps_5_0",0,0,&backdrop_pixel_blob,errors.ReleaseAndGetAddressOf());
+        if(FAILED(backdrop_result) && errors)throw std::runtime_error(static_cast<const char*>(errors->GetBufferPointer()));
+        check(backdrop_result,"Backdrop pixel shader");
         check(device->CreatePixelShader(backdrop_pixel_blob->GetBufferPointer(),backdrop_pixel_blob->GetBufferSize(),nullptr,&backdrop_ps),"Backdrop pixel shader creation");
         if(graphics.look!=RaceLook::remastered){
             ComPtr<ID3DBlob> code;
@@ -2008,7 +2105,7 @@ float4 main(float4 position : SV_Position) : SV_Target {
         check(device->CreateShaderResourceView(backdrop_color_texture.Get(),nullptr,&backdrop_colors),"Backdrop color view");
     }
     void set_environment(const srf::EnvironmentPresentation& value) {
-        if((sunset_style || cruise_style || harbor_style) && !n64_mode && backdrop_weight!=value.palette_weight) {
+        if(!island_landscape && (sunset_style || cruise_style || harbor_style) && !n64_mode && backdrop_weight!=value.palette_weight) {
             // Night starts approach the previous evening without crossing noon.
             const float start=float(start_hour<6?start_hour+24:start_hour);
             const float blend=value.palette_weight/31.f;
@@ -2444,24 +2541,34 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         }
         fading_sky=SkyFade{backdrop_indices,backdrop_colors,last_sky,island_seconds,sun};
     }
-    void island_weather(const srf::adventure::Front& front,float phase,bool party=false,
-                        std::array<double,srf::adventure::region_count> weights={}){
+    void island_weather(const srf::adventure::Front& front,unsigned tick,bool party=false,
+                        std::array<double,srf::adventure::region_count> weights={},float fraction=0){
         using namespace srf::adventure;
+        const float phase=tick+fraction;
         island_seconds=phase/hz;
         island_tint={1.f+float(.10*weights[ember]-.08*weights[whitecap]),
                      1.f+float(.04*weights[kings_wood]-.04*weights[ember]),
                      1.f+float(.09*weights[whitecap]-.15*weights[ember]+.04*weights[mirror_lake]),front.flash};
         // Local launcher rain and fog presets must not override a shared sky.
         weather=party?RaceWeather{}:configured_weather;set_race_phase(phase);
-        if(lunar_course){weather={};return;}
+        if(lunar_course){weather={};island_cycle={};return;}
         weather.clouds=std::clamp(.48f*front.haze+.97f*front.rain,weather.clouds,1.f);
         weather.extinction=std::max(weather.extinction,.0015f+.0055f*front.haze+.006f*front.rain);
         weather.rain=std::max(weather.rain,front.rain);
-        weather.shafts=front.haze*(1-weather.rain);
+        // Use the authoritative simulation clock, never local frame time.
+        // Step the shadow cache twice a second instead of rebuilding it per eye.
+        const auto next=sun_at(island_hour(tick-tick%(hz/2)));
+        if(sun!=next){sun=next;update_island_shadows();course_shadow_dirty=probe_dirty=true;}
+        const auto fade=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
+        const float night=fade((.17f-sun[1])/.35f);
+        const float twilight=4*night*(1-night);
+        const float lamps=std::max(fade((.29f-sun[1])/.28f),.8f*std::max(weather.rain,front.haze));
+        island_cycle={night,twilight,lamps,float(island_render_radius/90.)};
+        weather.shafts=front.haze*(1-weather.rain)*(1-night);
         weather.wind=front.gust;weather.flash=front.flash;weather.storm=front.rain;
     }
     void end_island_weather(){
-        weather=configured_weather;island_tint={1,1,1,0};fading_sky.reset();
+        weather=configured_weather;island_tint={1,1,1,0};island_cycle={};fading_sky.reset();
     }
     void load_race_world(const srf::World& world,std::span<const RenderVehicle> vehicles,const srf::Rom& rom,
                          const srf::NativeRace& race,const srf::CourseScenery& scenery,float phase_fraction=0,
@@ -2595,7 +2702,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
             }
         }
         const auto draw_model=[&](const srf::WorldModel& model,const auto& transform,std::uint8_t opcode=0,std::int16_t descriptor_bias=0,float painter_depth=0,bool static_model=false,
-                                  std::optional<std::size_t> animation_frame=std::nullopt, unsigned sign_phase=0, bool open_cockpit=false,std::span<const float> lane_offsets={}) {
+                                  std::optional<std::size_t> animation_frame=std::nullopt, unsigned sign_phase=0, bool open_cockpit=false,std::span<const float> lane_offsets={},srf::adventure::Trim trim={}) {
             const auto pose_index=animation_frame.value_or(frame)%model.frames.size();
             const auto& pose=model.frames[pose_index];
             const auto key=std::pair<unsigned,std::size_t>{model.descriptor_address,pose_index};
@@ -2736,7 +2843,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                         {1.f,.12f,.10f},{.20f,1.f,.36f}}};
                     const auto tint=material==13?std::array{.10f,.24f,.31f}:material==0x2a?
                         std::array{.30f,.31f,.32f}:colors.at(material);
-                    const float shade=illuminated_sign?1.f:intensity;
+                    const float shade=illuminated_sign?1.f:srf::island_car_shell(descriptor)?.6f+.45f*intensity:intensity;
                     r=tint[0]*shade;g=tint[1]*shade;b=tint[2]*shade;palette_index=-1;
                 }
                 const bool course_sign=material==0xc5 && sign_phase!=0;
@@ -2812,10 +2919,14 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                     GpuVertex out{p[0],p[1],p[2],r,g,b};
                     // Native body panels and their racing-number decals. Glass,
                     // lights, undertrays and trim retain their own materials.
-                    if((opponent_shell || original_player) && (material==1 || material==6 || material==8 ||
+                    // Classic skips enhanced lighting, but still needs the same
+                    // body mask for a customized native shell, including peers.
+                    if((opponent_shell || original_player || trim.paint || trim.livery) &&
+                       (material==1 || material==6 || material==8 ||
                        material==0x0a || material==0xbc || material==0xbd || material==0xbf))out.finish=SurfaceFinish::paint;
-                    if(descriptor==srf::kestrel_shell || descriptor==srf::cargo_shell) {
-                        if(material==4 || material==3 || (descriptor==srf::cargo_shell && (material==19 || material==5)))out.finish=SurfaceFinish::paint;
+                    if(descriptor==srf::kestrel_shell || descriptor==srf::cargo_shell || srf::island_car_shell(descriptor)) {
+                        if(material==4 || material==3 || (srf::island_car_shell(descriptor) && (material==9 || material==11)) ||
+                           (descriptor==srf::cargo_shell && (material==19 || material==5)))out.finish=SurfaceFinish::paint;
                         else if(material==13)out.finish=SurfaceFinish::glass;
                     }
                     if(descriptor==srf::lunar_rover_shell) {
@@ -2826,6 +2937,20 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                         out.finish=SurfaceFinish::lamp_lens;
                     if(descriptor==srf::lunar_rocket && (material==9 || material==25))
                         out.finish=SurfaceFinish::rocket_exhaust;
+                    if(out.finish==SurfaceFinish::paint && (trim.paint || trim.livery)){
+                        constexpr std::array<std::array<float,3>,8> finishes{{
+                            {},{.95f,.16f,.08f},{.03f,.77f,.72f},{1.f,.67f,.06f},
+                            {.20f,.30f,.92f},{.96f,.96f,.93f},{.18f,.22f,.28f},{.86f,.21f,.66f}}};
+                        if(trim.paint){
+                            const auto& color=finishes[trim.paint];
+                            const float light=.61f+.39f*intensity;
+                            out.r=color[0]*light;out.g=color[1]*light;out.b=color[2]*light;
+                        }
+                        if(trim.livery){
+                            out.u=trim.livery==2?local.y+20.f:float(local.x);
+                            out.v=10.f+trim.livery;
+                        }
+                    }
                     if(illuminated_sign)out.finish=SurfaceFinish::illuminated_sign;
                     out.painter_depth=support_depth;
                     if(support_depth!=0)out.road_origin_bias={road_origin[0],road_origin[1],road_origin[2],road_bias};
@@ -3209,7 +3334,7 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                     auto p=vehicle.position;
                     for(unsigned a=0;a<3;++a) for(unsigned b=0;b<3;++b) p[a]+=local[b]*vehicle.orientation[b*3+a];
                     return p;
-                },0,0,0,false,std::nullopt,0,open_cockpit);
+                },0,0,0,false,std::nullopt,0,open_cockpit,{},vehicle.trim);
             });
         };
         const auto draw_car=[&](const RenderVehicle& vehicle,bool interior=false) {
@@ -3225,6 +3350,18 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
                 ++sprite_id;
             }
         };
+        if(island_landscape && island_cycle[2]>0){
+            headlamp={};
+            unsigned i=0;
+            for(const auto& car:vehicles){
+                if(car.parked)continue;
+                if(i==headlamp.size())break;
+                const auto p=normalize_world(car.position);
+                headlamp[i]={p[0],p[1],p[2],1};
+                beam_axis[i]={car.orientation[6],car.orientation[7],car.orientation[8],0};
+                ++i;
+            }
+        }
         const bool mesh_rivals=enhanced_scene && !n64_mode;
         const bool cockpit_mesh=rendered_camera()==RaceCamera::cockpit && (mesh_rivals || headset_output);
         const auto truck=[](const RenderVehicle& car){return car.descriptor==srf::rally_truck_shell;};
@@ -3281,7 +3418,10 @@ float4 resolve_dlss(float4 position:SV_Position,float2 uv:TEXCOORD):SV_Target {
         for(const auto& vehicle:vehicles)if(vehicle.source_model || (!rival_mesh(vehicle) && (!enhanced_scene || !vehicle.player))) {
             if(cockpit_mesh && vehicle.player && !vehicle.source_model)continue;
             if(vehicle.descriptor==srf::lunar_rover_shell)draw_car(vehicle);
-            else draw_car_sprites(vehicle,true);
+            else {
+                if(vehicle.trim.wheels)draw_car(vehicle);
+                draw_car_sprites(vehicle,!vehicle.trim.wheels);
+            }
         }
         if(!landscape.empty()) {
             upload_vertices(landscape,landscape_buffer);
@@ -3645,7 +3785,7 @@ private:
         Constants value{std::cos(controls.yaw),std::sin(controls.yaw),std::cos(controls.pitch),std::sin(controls.pitch),
             aspect,controls.zoom,controls.distance,0,controls.target_x,controls.target_y,controls.target_z,0};
         if(enhanced_scene) {value.shadow_origin=shadow_origin;value.shadow_axis=shadow_axis;value.sun=sun;}
-        if(island_landscape)value.shadow_phase=island_shadow_phase;
+        if(island_landscape){value.shadow_phase=island_shadow_phase;value.sun=sun;}
         if(fading_sky && modern_ui()){
             // A night course also changes the sun used by the procedural sky.
             // Interpolate along its orbit so opposite directions never cancel.
@@ -3821,6 +3961,22 @@ private:
             }
         }
         if(island_landscape){
+            surroundings.island_cycle=island_cycle;
+            if(island_cycle[2]>0){
+                surroundings.headlamp=headlamp;
+                surroundings.beam_axis=beam_axis;
+                // Only nearby fixtures cast pools. All lenses remain emissive.
+                std::array<float,8> ranges;
+                ranges.fill(125.f);
+                for(const auto& lamp:island_lamps){
+                    const float meters=std::hypot(lamp[0]-controls.target_x,lamp[2]-controls.target_z)*island_cycle[3];
+                    auto last=std::max_element(ranges.begin(),ranges.end());
+                    if(meters>=*last)continue;
+                    const float fade=std::min(1.f,(125.f-meters)/30.f);
+                    surroundings.streetlamp[last-ranges.begin()]={lamp[0],lamp[1],lamp[2],fade};
+                    *last=meters;
+                }
+            }
             surroundings.sky_tint=island_tint;
             surroundings.front={weather.clouds,weather.rain,weather.seconds,weather.wind};
             last_sky=surroundings;
@@ -3841,7 +3997,7 @@ private:
                     auto old=fading_sky->view;
                     old.left=surroundings.left;old.top=surroundings.top;
                     old.span_x=surroundings.span_x;old.span_y=surroundings.span_y;
-                    old.gradient_y=surroundings.gradient_y;old.front=surroundings.front;
+                    old.gradient_y=surroundings.gradient_y;old.front=surroundings.front;old.island_cycle=surroundings.island_cycle;
                     context->UpdateSubresource(backdrop_constants.Get(),0,nullptr,&old,0,0);
                     context->PSSetShaderResources(1,1,fading_sky->indices.GetAddressOf());
                     context->PSSetShaderResources(2,1,fading_sky->colors.GetAddressOf());

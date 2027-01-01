@@ -263,7 +263,8 @@ struct PauseMenu {
     }
 };
 bool game_result(GameHost& host,srf::GameResultPage page,
-                 const std::function<void(unsigned,srf::GameResultPage&)>& navigate={}){
+                 const std::function<void(unsigned,srf::GameResultPage&)>& navigate={},
+                 const std::function<bool()>& interrupted={}){
     if(navigate)navigate(0,page);
     ChoiceInput input;std::wstring caption=L"Stunt Race FX — "+page.heading;
     if(!navigate)caption+=L" — "+page.action;
@@ -277,10 +278,18 @@ bool game_result(GameHost& host,srf::GameResultPage page,
     };
     show_selection();
     bool accept=false;
-    while(!game_closing && !input.keys.quit){
-        MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)game_closing=true;TranslateMessage(&msg);DispatchMessageW(&msg);}
+    while(!game_closing && !input.keys.quit && !(interrupted && interrupted())){
+        unsigned taps=0;
+        MSG msg{};
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+            if(msg.message==WM_QUIT)game_closing=true;
+            const auto before=input.keys.held();
+            TranslateMessage(&msg);DispatchMessageW(&msg);
+            if(msg.hwnd==host.window && msg.message==WM_KEYDOWN && !(msg.lParam&(1L<<30)))
+                taps|=input.keys.held()&~before;
+        }
         bool focused=game_focused(host.window);
-        unsigned held=input.keys.held()|(pad?pad->poll_frontend(focused):0),edges=held&~held_before;held_before=held;
+        unsigned held=input.keys.held()|(pad?pad->poll_frontend(focused):0),edges=(held&~held_before)|taps;held_before=held;
         if(focused){
             if(input.keys.escape || (edges&0x4000))break;
             if(!navigate && (edges&0x0800))input.scroll-=24;

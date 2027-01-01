@@ -8,6 +8,17 @@
         return std::abs(runway.x)<2900 && std::abs(p.z-(jet.start.z+jet.finish.z)*.5)<32000;
     }
 
+    // The last crossing has barriers. The earlier ones have flashing crossbucks.
+    void crossing_signs(const auto& place){
+        const auto& rail=adv::train_course;
+        for(unsigned i=0;i+1<adv::rail_crossings.size();++i){
+            const auto p=island.gates[adv::train_dash][i]-rail.forward()*2600.;
+            for(int side:{-1,1}){
+                const auto foot=p+rail.right()*(side*1250.);
+                place(foot,rail.right()*-1.,island.ground(foot),i);
+            }
+        }
+    }
     void railway(){
         const auto& rail=adv::train_course;
         if(!visible(rail.start,135000))return;
@@ -32,31 +43,55 @@
             for(int side:{-1,1})
                 box(p+Point{0,side*661.},y,372,12,575,0x263542,0xffcb52,false);
         }
-        for(int side:{-1,1}){
-            const auto p=rail.finish+rail.right()*(side*1050.)-rail.forward()*600.;
-            const double y=island.ground(p);
-            box(p,y,24,24,660,0x454954,0xccccbd,false);
-            const auto mark=[&](int x,int h){return Corner{p+rail.right()*x,y-h};};
-            for(int k:{-1,1})quad(mark(-190,610-135*k),mark(190,610+135*k),
-                                   mark(190,670+135*k),mark(-190,670-135*k),0xfff5dc);
-            box(p,y-360,161,45,138,0x292f33,0x4e5053,false);
+        const auto sign=[&](Point foot,Point side,double y){
+            box(foot,y+75,79,79,395,0xe3aa38,0x35485d,false);
+            box(foot,y,28,28,830,0x454954,0xccccbd,false);
+            const auto mark=[&](int x,int h){return Corner{foot+side*x,y-h};};
+            for(int k:{-1,1})quad(mark(-190,700-135*k),mark(190,700+135*k),
+                                   mark(190,760+135*k),mark(-190,760-135*k),0xfff5dc);
+            box(foot,y-424,157,87,154,0x292f33,0x4e5053,false);
+        };
+        for(bool north:{false,true}){
+            const auto [p,side]=adv::crossing_gate(north);
+            sign(p+side*adv::rail_arm,side,island.ground(p));
         }
+        crossing_signs([&](Point foot,Point side,double y,unsigned){sign(foot,side,y);});
     }
 
-    void passenger_train(double ticks){
+    void passenger_train(adv::TrainPass pass){
         const auto& rail=adv::train_course;
-        const auto nose=rail.rival(ticks);
-        if(!visible(nose,90000))return;
-        for(int side:{-1,1}){
-            const auto p=rail.finish+rail.right()*(side*1050.)-rail.forward()*600.;
+        if(!visible(rail.finish,153000))return;
+        const auto lamps=[&](Point pivot,Point side,double y,bool warning){
+            const Point normal{side.z,-side.x};
             for(int k:{-1,1}){
-                const auto light=p+rail.right()*(k*76.)-rail.forward()*66.;
-                box(light,island.ground(p)-380,42,18,80,(int(ticks/4)%2)==(k>0)?0xff4430:0x822429,0xd03125);
+                const auto light=pivot+side*(k*78.)-normal*110.;
+                const bool flash=warning && (int(pass.clock/4)%2)==(k>0);
+                box(light,y-445,49,49,102,flash?0xff3932:0x552831,flash?0xff9862:0x441d29);
             }
+        };
+        crossing_signs([&](Point foot,Point side,double y,unsigned i){
+            const auto arrival=rail.duration*(adv::rail_crossings[i]-.1)/.9;
+            lamps(foot,side,y,std::abs(pass.clock-arrival)<45.);
+        });
+        if(visible(rail.finish,74000))for(bool north:{false,true}){
+            const auto [p,side]=adv::crossing_gate(north);
+            const auto pivot=p+side*adv::rail_arm;
+            const double y=island.ground(p);
+            lamps(pivot,side,y,pass.warning());
+            const double down=pass.closed();
+            const auto angle=1.48*(1.-down);
+            const auto arm=[&](int i,double h){
+                const auto length=i*(2.*adv::rail_arm/16.);
+                return Corner{pivot-side*(length*std::cos(angle)),y-195.-length*std::sin(angle)-h};
+            };
+            for(int j=0;j<16;++j)
+                quad(arm(j,0),arm(j+1,0),arm(j+1,62),arm(j,62),j%2?0xfef1cf:0xe63434);
+            const auto tip=arm(16,0);
+            box(tip.p,tip.y,32,32,64,pass.warning()?0xff462c:0xedb52e,0xffcf70);
         }
-        const double spacing=1600.*rail.duration/(adv::distance(rail.start,rail.finish)*.9);
-        for(int car=0;car<6;++car){
-            const auto a=rail.rival(ticks-spacing*car),b=rail.rival(ticks-spacing*(car+.96));
+        for(int car=0;car<adv::TrainPass::cars;++car){
+            Point a,b;
+            if(!pass.coach(car,a,b) || !visible(a,83000))continue;
             const auto v=(a-b)*(1./adv::distance(a,b));
             const Point side{v.z,-v.x};
             const double front=island.ground(a)-20,back=island.ground(b)-20;
@@ -87,10 +122,9 @@
         }
     }
 
-    void ferry_boat(double ticks){
-        const auto bow=adv::ferry_course.rival(ticks);
-        if(!visible(bow))return;
-        const auto hull=bow-Point{900,0};
+    void ferry_boat(adv::HarborBoat ferry){
+        const auto hull=ferry.p;
+        if(!visible(hull))return;
         box(hull,184,860,332,200,0x234d69,0xfdd790);
         box(hull,38,870,341,56,0xef5931,0xfab75a);
         box(hull,-16,542,282,254,0xe5eddf,0xece7cc);
@@ -101,22 +135,23 @@
         box(hull-Point{284,0},-655,144,135,75,0x303443,0x4b4c51);
         box(hull+Point{222,0},-414,28,30,421,0x405361,0xffdd66);
         box(hull+Point{111,0},-722,110,24,107,0xffba24,0xffce34);
+        if(std::abs(hull.x)>=11080.)return;
         for(int sign:{-1,1}){
-            const auto at=[&](double x,double z){return Corner{hull+Point{x,z*sign},126};};
+            const auto at=[&](double x,double z){return Corner{hull+Point{x*ferry.forward.x,z*sign},126};};
             tri(at(896,290),at(-1290,475),at(-1820,396),0xeffff5);
         }
     }
 
-    void airliner(double ticks){
-        const auto& jet=adv::jet_course;
-        const auto nose=jet.rival(ticks);
-        if(!visible(nose))return;
-        const double seconds=(ticks-jet.duration)/adv::hz;
-        const double pitch=std::clamp(.15*(seconds+1.),0.,.21);
-        const double lift=std::max(0.,seconds)*1450.;
-        const double y=island.ground(nose-Point{0,3050})-55;
+    void airliner(adv::Airliner jet){
+        if(!visible(jet.gear))return;
+        const Point right{jet.forward.z,-jet.forward.x};
+        const auto runway=adv::vendors[2].bay+Point{3460.,0.};
+        // Once airborne, fly relative to the runway, independent of the hills below.
+        const auto ground=island.ground(jet.gear);
+        const auto y=jet.lift>0?std::lerp(ground,island.ground(runway),std::min(1.,jet.lift/2900.)):ground;
+        const double bank=jet.lift>0?.29*std::abs(jet.forward.x):0.;
         const auto at=[&](double x,double z,double h){
-            return Corner{nose+Point{x,-z},y-480.-lift-pitch*(3050.-z)-h};
+            return Corner{jet.gear+right*x+jet.forward*(3050.-z),y-526.-jet.lift-jet.pitch*(3050.-z)-h+bank*x};
         };
         // Rounded cabin, dark belly, panoramic windshield and rows of port windows.
         const auto ring=[&](double z,double radius,int i){
@@ -149,19 +184,12 @@
                 quad(engine(i,1910),engine(i+1,1910),engine(i+1,2620),engine(i,2620),i<5?0x2581a7:0x17496c);
                 for(double d:{1910,2620})tri(engine(i,d),engine(i+1,d),wing(970,d,-239),0x242f3b);
             }
-            if(seconds<1.6){
+            if(jet.lift<2320.){
                 const auto gear=wing(388,3050,-480);
                 box(gear.p,gear.y,63,131,160,0x202735,0x202735);
                 box(gear.p,gear.y-145,29,55,225,0x95a6aa,0x545e62);
             }
         }
         const auto wheel=at(0,796,-480);
-        if(seconds<1.6)box(wheel.p,wheel.y,54,78,194,0x252731,0x596a76);
-    }
-
-    void ambient_rivals(unsigned bridge_clock){
-        // Keep the ferry in phase with the bridge after the results banner.
-        ferry_boat(double(bridge_clock)-12*adv::hz+adv::ferry_course.duration);
-        passenger_train(0);
-        airliner(0);
+        if(jet.lift<2320.)box(wheel.p,wheel.y,54,78,194,0x252731,0x596a76);
     }

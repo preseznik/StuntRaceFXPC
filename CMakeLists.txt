@@ -224,7 +224,17 @@ if(SRF_GENERATED_DATA)
             add_test(NAME adventure_party COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
                 --party --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
                 --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/party-runs")
-            set_tests_properties(adventure_party PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 120)
+            add_test(NAME adventure_finale_party COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --party --finale --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/finale-runs")
+            add_test(NAME adventure_showdown_party COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --party --showdown --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/showdown-runs")
+            add_test(NAME adventure_social_party COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
+                --party --social --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
+                --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/social-runs")
+            set_tests_properties(adventure_social_party PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 180)
+            set_tests_properties(adventure_party adventure_finale_party adventure_showdown_party PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 120)
             add_test(NAME adventure_dealers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/adventure_navigation.py"
                 --fleet --preview "$<TARGET_FILE:srf_navigation_preview>" --world "${SRF_GENERATED_DATA}/world.srfworld"
                 --private-desktop "$<TARGET_FILE:srf_private_desktop>" --output "${CMAKE_CURRENT_BINARY_DIR}/fleet-runs")

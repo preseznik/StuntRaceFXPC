@@ -67,7 +67,7 @@ unsigned tour(const Island& island,Drive& drive,const std::vector<Point>& route,
         const auto incoming=goal-previous,outgoing=n+1<route.size()?route[n+1]-goal:incoming;
         const bool corner=incoming.x*outgoing.x+incoming.z*outgoing.z < .88*distance(previous,goal)*std::hypot(outgoing.x,outgoing.z);
         unsigned leg=0;
-        while(distance(drive.position(),goal)>(session && session->sprint && n+1==route.size()?220.:1000.)) {
+        while(distance(drive.position(),goal)>(session && (session->sprint || session->pursuit) && n+1==route.size()?220.:1000.)) {
             // If the turn already put us at the next waypoint, don't double back.
             if(corner && n+1<route.size() && distance(drive.position(),route[n+1])<1000.)break;
             const auto v=goal-drive.position();
@@ -99,7 +99,7 @@ unsigned tour(const Island& island,Drive& drive,const std::vector<Point>& route,
             // Enhanced braking is stronger. Coast through the last few units of speed.
             drive.step(brake?(speed>desired+10?0x40:0):0x10,std::int16_t(std::clamp(error*95000.,-32767.,32767.)));
             if(session){
-                session->tick(drive.position());
+                session->tick(drive.position(),&drive);
                 if(!session->active)return tick+1;
             }
             ++tick;
@@ -464,6 +464,318 @@ void air_rescue(const srf::Rom& rom,const Island& island){
           p.xp==pa.xp+225 && b.profile.xp==pb.xp+225,"invasion payout");
     std::cout<<"Solar Tern: three solo tiers, shared slow/fast saucers and LAN rewards passed\n";
 }
+void social_party(const Island& island){
+    Party host,guest;
+    const auto port=open_loopback(host);
+    DriverState a{},b{};
+    a.level=b.level=1;
+    const auto place=[&](DriverState& d,int x,int z){d.x=x;d.z=z;d.y=int(island.ground(d.pose().p));};
+    place(a,0,-21000);place(b,550,-21000);
+    host.update(a);
+    check(host.start_social(SocialMode::hill) && guest.open(false,true,port),"solo party or guest open");
+    unsigned commands=0;
+    const auto exchange=[&](auto ready){
+        for(int i=0;i<400 && !ready();++i){
+            host.update(a);
+            if(auto cmd=guest.update(b)){
+                check(!cmd->destination || cmd->destination==Party::social_event,"wrong party command");
+                ++commands;
+            }
+            Sleep(4);
+        }
+        check(ready(),"social packet timeout");
+    };
+    exchange([&]{return guest.seat()==1 && host.size()==2;});
+    check(guest.start_social(SocialMode::hill) && host.start_social(SocialMode::race) &&
+          host.start_social(SocialMode::convoy,a.pose().p),"host or destination check");
+    const auto steps=[&](unsigned n){while(n--)host.advance_social(island,a);};
+    const auto sync=[&]{exchange([&]{return guest.social==host.social;});};
+    const auto start=[&](SocialMode mode,unsigned skill=0){
+        const auto n=commands;
+        check(!host.start_social(mode,Point{0,-10000},skill),"social start refused");
+        check(!host.start(ferry) && host.start_social(mode),"social event overlap");
+        sync();
+        check(commands==n+1 && guest.social.mode==mode,"social command missing");
+        steps(SocialFrame::countdown);
+    };
+    const auto result=[&](unsigned winners){
+        sync();
+        check(guest.social.result && guest.social.winners==winners,"social winner mismatch");
+        steps(5*hz);sync();check(!guest.social && !host.social,"stale round after results");
+    };
+    start(SocialMode::race);
+    place(b,0,-10000);
+    exchange([&]{return host.drivers[1].z==b.z;});
+    steps(1);result(2);
+    place(b,550,-21000);
+    exchange([&]{return host.drivers[1].z==b.z;});
+    start(SocialMode::convoy);
+    for(int i=1;i<=11;++i){
+        place(a,0,-21000+i*1000);place(b,550,a.z);
+        exchange([&]{return host.drivers[1].z==b.z;});
+        steps(1);
+    }
+    result(3);
+    start(SocialMode::photo);
+    b.speed=80;exchange([&]{return host.drivers[1].speed==80;});
+    steps(3*hz);check(!host.social.result,"moving guest triggered photo");
+    b.speed=0;exchange([&]{return !host.drivers[1].speed;});
+    steps(2*hz);result(3);
+    start(SocialMode::hill);
+    steps(25*hz);check(!host.social.scores[0],"contested hill scored");
+    place(b,0,-16000);exchange([&]{return host.drivers[1].z==b.z;});
+    steps(SocialFrame::hold);result(1);
+    start(SocialMode::infection);
+    place(b,310,a.z);b.y=a.y+500;
+    exchange([&]{return host.drivers[1].y==b.y;});
+    steps(1);check(!host.social.result,"infection through bridge");
+    b.y=a.y;exchange([&]{return host.drivers[1].y==b.y;});
+    steps(1);result(1);
+    start(SocialMode::pursuit);
+    const auto before=host.social.patrol;
+    steps(hz);sync();
+    check(guest.social.patrol!=before && guest.social.patrol[1],"police did not chase");
+    for(unsigned t=0;t<10*hz && !host.social.result;++t)steps(1);
+    result(0);
+    start(SocialMode::skill);
+    a.chain=320;a.banked=1;steps(1);
+    b.chain=510;b.banked=1;exchange([&]{return host.drivers[1].banked;});
+    steps(host.social.remaining());result(2);
+    start(SocialMode::crew);
+    steps(hz);check(!host.social.scores[1],"stale chain reused");
+    a.banked=b.banked=0;exchange([&]{return !host.drivers[1].banked;});
+    steps(1);a.chain=700;a.banked=1;steps(4*hz);
+    check(host.social.scores[0]==700 && !host.social.result,"duplicate contribution");
+    b.banked=1;exchange([&]{return host.drivers[1].banked;});steps(1);result(3);
+    start(SocialMode::skill,1);
+    a.challenge_id=1;a.score=223;steps(1);
+    check(!host.social.scores[0],"unfinished skill counted");
+    a.action=1;steps(host.social.remaining());result(1);
+    start(SocialMode::skill,1);
+    steps(1);check(!host.social.scores[0],"last camera score reused");
+    check(host.start(0),"cancel social");sync();
+
+    // Fill the party. A tag must spread only one link per tick, independent of seat order.
+    Party third,fourth;
+    DriverState c=a,d=a;
+    place(b,a.x+310,a.z);place(c,a.x+620,a.z);place(d,a.x+930,a.z);
+    b.y=c.y=d.y=a.y;
+    check(third.open(false,true,port) && fourth.open(false,true,port),"four player party");
+    exchange([&]{third.update(c);fourth.update(d);return host.size()==4 && third.seat() && fourth.seat();});
+    start(SocialMode::infection);
+    steps(1);check(host.social.marked==3,"multiple tags in a single tick");
+    steps(2);
+    exchange([&]{third.update(c);fourth.update(d);return third.social==host.social && fourth.social==host.social;});
+    check(third.social.members==15 && fourth.social.marked==15,"missing fourth player");
+    result(1);
+    third.leave();fourth.leave();
+    exchange([&]{return host.size()==2;});
+    start(SocialMode::crew);guest.leave();
+    exchange([&]{return !host.social && host.size()==1;});
+    std::cout<<"LAN social: eight activities, bank and camera, shared scores, winners, cancel and disconnect passed\n";
+}
+
+void living_island(const srf::Rom& rom,const Island& island){
+    std::array<unsigned,3> counts{};
+    std::array<bool,region_count> seen{};
+    for(const auto& site:island.activity){
+        check(!island.water(site.p) && island.road_clearance(site.p)>1800,"activity intrudes on water or road");
+        ++counts[site.kind];seen[site.district]=true;
+    }
+    std::cout<<"Island works "<<counts[0]<<" stalls "<<counts[1]<<" wildlife "<<counts[2]<<" regions "
+             <<std::ranges::count(seen,true)<<"\n";
+    check(*std::ranges::min_element(counts)>0 && std::ranges::all_of(seen,[](bool b){return b;}),"missing regional life");
+    for(unsigned dock:{1,4})for(unsigned route:{0,1})for(unsigned t=0;t<62*hz;++t){
+        const auto boat=fishing_boat(dock,route,t);
+        check(island.ocean(boat.p) && island.ocean(boat.p+boat.forward*570) &&
+              island.ocean(boat.p-boat.forward*478),"boat ran aground");
+    }
+    auto last=ferry_at(0);
+    for(unsigned t=1;t<=42*hz;++t){
+        const auto ferry=ferry_at(t);
+        check(island.water(ferry.p) && distance(last.p,ferry.p)<240,"ferry left river or jumped");
+        if(std::abs(ferry.p.x)<bridge_width+860)
+            check(t%(21*hz)>12*hz && t%(21*hz)<19*hz,"ferry hit closed bridge");
+        last=ferry;
+    }
+    check(distance(last.p,ferry_at(0).p)<1,"ferry never returned to berth");
+    Timetable time;
+    auto plane=time.plane();
+    for(unsigned t=1;t<=Timetable::flight_period;++t){
+        time.advance();
+        const auto next=time.plane();
+        check(distance(plane.gear,next.gear)<1250,"jet jumped during turnaround");
+        if(!next.lift)check(!island.water(next.gear),"jet landed on water");
+        if(t==jet_course.duration)
+            check(distance(next.gear+next.forward*3050,jet_course.rival(t))<1,"wrong departure track");
+        if(t==39*hz)check(!next.lift && plane.lift,"jet failed to land");
+        if(t==60*hz)check(!next.lift && next.forward.z<0,"missing taxi leg");
+        plane=next;
+    }
+    check(!time.flight && distance(plane.gear,Timetable{}.plane().gear)<1,"flight schedule did not loop");
+    time.advance(jet_dash,0);
+    check(distance(time.plane(-.75).gear,time.plane().gear)<1,"jet moved during countdown");
+    time.advance(train_dash,train_course.duration);
+    check(time.train().showdown && !time.train().blocks(),"Showdown finish obstructed");
+    const TrainPass train{double(train_course.duration)};
+    Point a,b;
+    check(train.coach(0,a,b) && distance(a,train_course.finish)<1 && train.blocks(),"crossing not protected");
+    check(TrainPass{80}.warning() && !TrainPass{80}.blocks(),"missing crossing warning");
+    check(!TrainPass{188}.warning() && !TrainPass{188}.blocks(),"barriers did not rise");
+    for(bool north:{false,true}){
+        const auto [p,side]=crossing_gate(north);
+        const Point f{side.z,-side.x};
+        const auto heading=std::uint16_t(int(-std::atan2(f.x,f.z)*65536./6.28318530718));
+        for(double lane:{-326.,326.}){
+            Profile profile;Drive car(rom,island,profile);
+            car.spawn(p-f*3200+side*lane,heading);
+            const auto progress=[&]{const auto q=car.position()-p;return q.x*f.x+q.z*f.z;};
+            double nearest=-3200.;
+            for(unsigned t=0;t<35;++t){
+                car.step(0x410,0,nullptr,nullptr,{},train);
+                nearest=std::max(nearest,progress());
+            }
+            check(nearest> -650 && nearest<75,"car passed through closed railway arm");
+            for(unsigned t=0;t<60 && progress()<1500.;++t)car.step(0x10,0,nullptr,nullptr,{},TrainPass{210});
+            check(progress()>1400.,"open railway arm still blocked the road");
+        }
+    }
+    // Hold the gates down long enough for both queues to form.
+    Traffic traffic;
+    const auto observer=train_course.finish+train_course.right()*6000.;
+    const auto players=std::span(&observer,1);
+    for(unsigned t=0;t<24*hz;++t)traffic.step_near(island,players,0,train);
+    std::array<unsigned,2> stopped{};
+    for(bool north:{false,true}){
+        const auto [p,side]=crossing_gate(north);
+        for(const auto& car:traffic.cars()){
+            const auto v=p-car.p;
+            const auto along=v.x*side.z-v.z*side.x;
+            if(car.speed<1. && along>0 && along<1050 && std::abs(v.x*side.x+v.z*side.z)<1050)
+                stopped[north]=car.id;
+        }
+    }
+    check(stopped[0] && stopped[1],"traffic ignored the crossing");
+    for(unsigned t=0;t<2*hz;++t)traffic.step_near(island,players,0,TrainPass{210});
+    for(auto id:stopped){
+        const auto lead=std::ranges::find(traffic.cars(),id,&Motorist::id);
+        check(lead!=traffic.cars().end() && lead->speed>30,"traffic did not restart");
+    }
+    std::cout<<"Ferry round trip, both fleets, runway loop and all four crossing approaches passed\n";
+}
+void road_skills(const srf::Rom& rom,const Island& island){
+    Session s{island,{}};
+    Drive d(rom,island,s.profile);
+    auto& k=s.skills;
+    auto& p=s.profile;
+    const auto reset=[&]{k={};p={};};
+    SkillFrame tick{{},{0,300}};
+    tick.drift=tick.draft=true;
+    for(unsigned i=0;i<2*hz;++i)k.update(tick,p);
+    check(k.points==725 && k.multiplier()==8,"drift, draft and speed chain");
+    k.update({{},{0,120},false,false,false,true,true},p);
+    check(k.points==925 && k.multiplier()==10,"close pass and prop multiplier cap");
+    const auto value=k.total();
+    for(unsigned i=1;i<3*hz;++i)check(!k.update({},p),"chain paid early");
+    check(k.update({},p) && p.xp==value/100 && p.credits==int(value/1000*10) && k.banked==value,"chain payout");
+    for(unsigned i=0;i<5*hz;++i)check(!k.update({},p),"repeat chain payout");
+    reset();k.update(tick,p);k.update({{},{0,120},false,false,false,true},p);
+    check(k.points && !k.update({{},{},false,false,false,false,false,true},p) && !k.points,"crash kept chain");
+    for(unsigned i=0;i<10;++i)k.update({{},{0,200},true},p);
+    check(!k.points && !k.update(tick,p) && k.points==200,"airtime must land");
+    k.update({{},{0,1800}},p);
+    check(!k.points,"teleport carried skills");
+
+    // Use real motion and synthetic traffic at wheel height to exercise the
+    // swept pass and slipstream checks separately from the point counters.
+    d.spawn({0,-28000},0);
+    for(unsigned i=0;i<20;++i)d.step(0x10,0);
+    std::array<Motorist,1> traffic{};
+    auto& car=traffic[0];car.forward={0,1};car.speed=128;
+    for(unsigned t=0;t<hz+srf::draft_required_ticks;++t){
+        const auto prev=d.position();d.step(0x10,0);
+        car.previous=prev+Point{0,1050};car.p=d.position()+Point{0,1050};
+        car.y=std::int16_t(d.vehicle().body.word(0x20))+70;
+        s.draft(d,nullptr,traffic);s.freestyle(d,prev,traffic);
+    }
+    check(d.drafting() && k.points>=100,"missing free-drive traffic draft");
+    const auto prev=d.position();d.step(0x10,0);
+    for(int height:{900,0}){
+        k={};
+        car.previous=prev+Point{285,130};car.p=prev+Point{285,200};
+        car.y=std::int16_t(d.vehicle().body.word(0x20))+70+height;
+        s.freestyle(d,prev,traffic);
+        check(k.points==(height?0u:150u),"near miss vertical or lateral clearance");
+    }
+    reset();
+    // First medal, all remaining medals, a repeat and an improvement within gold.
+    for(unsigned speed:{250,450,450,500}){
+        const auto gate=challenges[0].start;
+        k={};
+        const bool changed=k.update({gate-Point{0,30},gate+Point{0,double(speed)-30}},p);
+        check(changed==(k.earned>0 || speed==500) && p.records[0]==std::lround(speed*.56),"camera PB");
+        check(p.credits==(speed==250?50:150) && p.xp==(speed==250?25:75),"medal paid twice or skipped");
+    }
+    for(unsigned i=0;i<challenges.size();++i){
+        const auto& c=challenges[i];
+        reset();
+        auto v=c.forward();
+        if(c.kind==ChallengeKind::flight){
+            const auto yaw=std::uint16_t(int(-std::atan2(v.x,v.z)*65536./6.28318530718));
+            d.spawn(c.start-v*8000.,yaw);
+            for(unsigned t=0;t<200;++t){const auto prev=d.position();d.step(0x410,0);s.freestyle(d,prev,{});}
+            check(!p.records[i],"road car scored in the air corridor");
+            p.xp=3900;p.fleet|=1u<<tern;
+            d.spawn(c.start-v*8000.,yaw);
+            check(d.switch_to(tern),"air corridor aircraft");
+            for(unsigned t=0;t<300 && !k.result_ticks;++t){
+                const auto prev=d.position();d.step(0x410,0);s.freestyle(d,prev,{});
+            }
+            check(c.medals(p.records[i])>0,"Vale flyby");
+            d.switch_to(coupe);
+            continue;
+        }
+        if(c.kind==ChallengeKind::drift){
+            for(bool reverse:{false,true}){
+                const auto a=reverse?c.finish:c.start,b=reverse?c.start:c.finish;
+                const auto in=(c.bend-a)*(1./distance(a,c.bend)),out=(b-c.bend)*(1./distance(b,c.bend));
+                d.spawn(a-in*3000.,std::uint16_t(int(-std::atan2(in.x,in.z)*65536./6.28318530718)));
+                for(unsigned t=0;t<500 && !k.result_ticks;++t){
+                    const auto prev=d.position(),delta=prev-c.bend;
+                    const double along=delta.x*in.x+delta.z*in.z;
+                    const double ahead=(along>0?delta.x*out.x+delta.z*out.z:along)+2000.;
+                    const auto aim=c.bend+(ahead>0?out:in)*ahead-prev;
+                    const double error=std::remainder(std::atan2(aim.x,aim.z)+d.heading(),6.28318530718);
+                    const auto power=d.vehicle().body.word(0x4a)>140?0x40:0x10;
+                    d.step(power|(std::abs(along)<7500?srf::drift_button:0),
+                           std::int16_t(std::clamp(error*95000.,-32767.,32767.)));
+                    s.freestyle(d,prev,{});
+                }
+                std::cout<<c.name<<(reverse?" reverse ":" forward ")<<k.score<<" m\n";
+                check(k.result_ticks && k.reverse==reverse && c.medals(k.score)>0,"two-way drift gate");
+                k={};
+            }
+            continue;
+        }
+        // Drive the actual stock Coupe through both cameras, both average
+        // zones and the ramps including the landing, with no injected speed.
+        d.spawn(c.start-v*(c.kind==ChallengeKind::jump?11000.:6000.),
+                std::uint16_t(int(-std::atan2(v.x,v.z)*65536./6.28318530718)));
+        for(unsigned t=0;t<220 && !k.result_ticks;++t){
+            const auto prev=d.position();d.step(0x410,0);s.freestyle(d,prev,{});
+        }
+        if(!c.medals(k.score))std::cerr<<"No medal at "<<c.name<<" score "<<k.score<<"\n";
+        check(k.result_ticks && k.id==i+1 && k.record && c.medals(k.score)>0 && p.records[i]==k.score,"stock challenge");
+    }
+    reset();
+    auto gate=challenges[2].start;
+    k.update({gate-Point{0,50},gate+Point{0,120}},p);
+    check(k.id==3 && !k.result_ticks,"average zone did not start");
+    for(double x=300;x<2200;x+=300)k.update({gate+Point{x-300,120},gate+Point{x,120}},p);
+    check(!k.id && !p.records[2],"off-route average paid");
+    s.start(ferry_dash);check(!s.freestyle(d,d.position(),{}) && !k.points && !k.id,"event credited free drive");
+    std::cout<<"Free drive chains, medals, camera and speed runs, two-way drift gates and ramp landings passed\n";
+}
 void career(const Island& island) {
     const auto fixture=std::filesystem::temp_directory_path()/("upgrade-"+std::to_string(GetCurrentProcessId())+".sav");
     {
@@ -491,11 +803,66 @@ void career(const Island& island) {
     converted.save(fixture);
     auto v6=fixture;v6+=".v6.bak";
     check(Profile::load(v6)==converted && Profile::load(fixture)==converted,"version 6 backup or reload");
-    std::ofstream(fixture)<<"ADVENTURE10\n";
+    auto old=converted;old.best[jet_dash]=220;old.save(fixture);
+    auto upgraded=old;
+    for(unsigned i=0;i<9;++i)upgraded.records[i]=std::uint16_t(101+i);
+    upgraded.save(fixture);
+    check(Profile::load(fixture)==upgraded && Profile::load(fixture.string()+".v9.bak")==old,"roadside upgrade lost career");
+    std::filesystem::remove(fixture.string()+".v7.bak");
+    std::filesystem::remove(fixture.string()+".v9.bak");
+    auto regional=upgraded;
+    regional.best[snow_rally]=833;
+    regional.best[sound_sprint]=973;
+    regional.selected=classic_gt;
+    regional.records[10]=38;
+    regional.found|=1u<<15;
+    regional.save(fixture);
+    check(Profile::load(fixture)==regional && Profile::load(fixture.string()+".v10.bak")==upgraded,"v11 lost career or backup");
+    std::filesystem::remove(fixture.string()+".v10.bak");
+    auto customized=Profile::load(fixture);
+    customized.credits=5000;customized.xp=3900;
+    check(customized.purchase(comet) && customized.credits==4050 && customized.owns(boost_kit),"lost inherited boost kit");
+    check(customized.upgrade(engine) && customized.tier(engine)==1,"Comet engine");
+    customized.cars[comet].trim={street,6,1,2};
+    check(customized.purchase(coupe) && !customized.tier(engine) && customized.owns(boost_kit),"shared new engine");
+    for(auto barn:barns){
+        check(!customized.purchase(barn.car) && customized.find_barn(barn.door)==barn.car &&
+              !customized.find_barn(barn.door) && customized.owns(barn.car),"barn find ownership");
+    }
+    customized.save(fixture);
+    check(Profile::load(fixture)==customized && Profile::load(fixture.string()+".v11.bak")==regional,"v12 migration");
+    std::filesystem::remove(fixture.string()+".v11.bak");
+    auto explored=customized;
+    check(!unpack_pin(0) && !unpack_pin(0xffffffff) && !unpack_pin(1),"invalid map pins");
+    std::size_t public_roads=0;
+    for(const auto& road:island.roads){
+        if(road.venue>=0){check(!road.discovery_key,"venue counted as public road");continue;}
+        ++public_roads;
+        const auto p=(road.a+road.b)*.5;
+        check(distance(*unpack_pin(pack_pin(p)),p)<35,"LAN pin precision");
+        const auto y=island.deck(p,road,1);
+        if(public_roads==1){
+            check(!island.discover(explored.driven,p,y-5000,1),"airborne road discovery");
+            check(!island.road_percent_hundredths(explored.driven),"early road completion");
+        }
+        island.discover(explored.driven,p,y,1);
+        check(explored.driven.contains(road.discovery_key) && !island.discover(explored.driven,p,y,1),"road discovery or repeat");
+    }
+    check(explored.driven.size()==public_roads && island.road_percent_hundredths(explored.driven)==10000,"missing or duplicate roads");
+    explored.save(fixture);
+    check(Profile::load(fixture)==explored && Profile::load(fixture.string()+".v12.bak")==customized,"v13 road migration");
+    std::filesystem::remove(fixture.string()+".v12.bak");
+    auto expanded=explored;
+    expanded.best[delivery]=576;
+    expanded.save(fixture);
+    check(Profile::load(fixture)==expanded && Profile::load(fixture.string()+".v13.bak")==explored,"v14 career migration");
+    std::filesystem::remove(fixture.string()+".v13.bak");
+    std::cout<<"Mapped and reloaded "<<public_roads<<" roads, preserved previous career\n";
+    std::ofstream(fixture)<<"ADVENTURE15\n";
     bool protected_save=false;
     try{converted.save(fixture);}catch(const std::runtime_error&){protected_save=true;}
     std::string header;std::ifstream(fixture)>>header;
-    check(protected_save && header=="ADVENTURE10","newer save overwritten");
+    check(protected_save && header=="ADVENTURE15","newer save overwritten");
     std::filesystem::remove(fixture);std::filesystem::remove(v6);
     Session s{island,{},std::nullopt,0,0,{}};
     check(!s.start(star_run) && !s.start(downhill) && !s.start(island_run),"skill events open on a fresh save");
@@ -519,6 +886,32 @@ void career(const Island& island) {
     exploring.profile.xp=650;
     check(exploring.profile.unlocked(downhill) && !exploring.profile.unlocked(island_run),"XP alternate unlock or finale prerequisite failed");
     check(!s.start(island_run),"Island Run unlocked early");
+    {
+        Profile p;
+        p.xp=3900;
+        for(auto car:{classic_gt,dune_buggy,drift_rs})
+            check(!p.owns(car) && !p.purchase(car),"cup prize available early");
+        for(unsigned i=0;i<cup_count;++i){
+            const auto& cup=championships[i];
+            unsigned count=0;
+            for(auto r:cup.rounds){
+                if(island.district(r.start(island))!=cup.region)
+                    throw std::runtime_error("wrong cup region for "+std::string(cup.prize)+" round "+std::to_string(count));
+                check(!p.unlocked(grand_tour),"finale unlocked early");
+                if(r.kind==Round::circuit)p.finish_circuit(r.id,150,4);
+                else if(r.kind==Round::event)p.reward(Event(r.id),100);
+                else{
+                    p.records[r.id]=challenges[r.id].targets.front()-1;
+                    check(!p.completed(r),"below bronze counted");
+                    ++p.records[r.id];
+                }
+                check(p.rounds(Cup(i))==++count,"round not credited");
+            }
+        }
+        check(p.owns(classic_gt) && p.owns(dune_buggy) && p.owns(drift_rs) &&
+              p.next_race()==finale_start && p.reward(grand_tour,500)==2000 &&
+              p.reward(grand_tour,600)==400 && p.best[grand_tour]==500,"regional rewards");
+    }
     {
         Profile p;
         check(!p.unlocked(train_dash) && !p.unlocked(jet_dash),"early showdown");
@@ -561,7 +954,10 @@ void career(const Island& island) {
         try{ProfileLock other(path);}catch(const std::runtime_error&){blocked=true;}
         check(blocked,"two writable sessions");
         s.profile.save(path);check(Profile::load(path)==s.profile,"profile reload");
-        const auto v7=s.profile;
+        auto v7=s.profile;
+        v7.tiers[boost_power]=1;v7.cars={}; // Recreate a pre-collection workshop purchase.
+        v7.save(path);
+        std::filesystem::remove(path.string()+".v12.bak");
         auto railway=v7;
         railway.reward(train_dash,109);
         railway.save(path);
@@ -1093,11 +1489,16 @@ void opponent_pace(const srf::Rom& rom,const Island& island){
         Drive car(rom,island,session.profile);
         const bool circuit=track<circuit_count;
         if(circuit)check(session.grid_party(track,car),"pace test circuit locked");
-        else check(session.start(Event(sound_sprint+track-circuit_count)),"pace test sprint locked");
+        else{
+            if(sprint_events[track-circuit_count]==grand_tour){
+                session.profile.best.fill(1);session.profile.circuit_best.fill(1);session.profile.records.fill(350);
+            }
+            check(session.start(sprint_events[track-circuit_count]),"pace test sprint locked");
+        }
         const double length=circuit?2*island.circuits[track].length:island.sprints[track-circuit_count].length();
         while(session.countdown())session.advance_race(car,car.position());
         std::array<unsigned,3> times{};
-        for(unsigned t=1;t<=300*hz;++t){
+        for(unsigned t=1;t<=700*hz;++t){
             if(circuit)session.advance_race(car,car.position());
             else session.tick(car.position());
             for(unsigned i=0;i<times.size();++i){
@@ -1123,7 +1524,7 @@ void opponent_pace(const srf::Rom& rom,const Island& island){
         const auto pose=island.on_circuit(test_run,gap.chainage+d,lane,true);
         check(practice.pavement(pose.p,pose.y).has_value(),"Test Run rival left the road");
     }
-    for(unsigned track=0;track<circuit_count+island.sprints.size();++track){
+    for(unsigned track=0;track<circuit_count+sprint_count;++track){
         const auto experienced=finish(track,veteran),upgraded=finish(track,tuned);
         for(unsigned i=0;i<3;++i)check(upgraded[i]<experienced[i],"upgrades did not improve opponent pace");
         if(track==0){
@@ -1136,15 +1537,16 @@ void opponent_pace(const srf::Rom& rom,const Island& island){
             check(std::ranges::min(upgraded)>81*hz,"Kasumi leader beat the reference drive");
         }else if(track>=circuit_count){
             // Clean, fully upgraded Coupé runs in physics ticks, in sprint order.
-            constexpr unsigned clean[]{344,407,396};
+            constexpr unsigned clean[]{344,407,396,1615,3495};
             static_assert(std::size(clean)==sprint_count);
             check(std::ranges::min(upgraded)>clean[track-circuit_count],"sprint leader beat the reference drive");
         }
     }
     // Isolate each line so a faster engine cannot hide an ineffective tire or boost tier.
-    const auto measure=[](const Profile& p){
+    const auto measure=[](const Profile& p,Difficulty mode=Difficulty::standard){
         RivalDriver r;
-        const auto setup=p.rival_setup();
+        auto setup=p.rival_setup();
+        setup.difficulty=mode;
         const auto straight=[&](RivalDriver::Leg leg){return r.advance(setup,2,leg,0.,0.);};
         double peak=0;
         for(unsigned t=0;t<45*hz;++t)peak=std::max(peak,straight(RivalDriver::opening_lap));
@@ -1158,6 +1560,8 @@ void opponent_pace(const srf::Rom& rom,const Island& island){
         return std::array<double,upgrade_count>{double(total),peak,r.speed,cruise};
     };
     const auto base=measure(stock);
+    check(measure(stock,Difficulty::relaxed).back()<base.back() &&
+          measure(stock,Difficulty::expert).back()>base.back(),"difficulty did not affect rival speed");
     for(auto line:{engine,tires,boost_duration,boost_power}){
         auto p=stock;
         for(unsigned tier=1;tier<=3;++tier){
@@ -1176,7 +1580,38 @@ int wmain() try {
     const auto path=_wgetenv(L"SRF_ROM");
     if(!path)return 77;
     const auto rom=srf::Rom::load(path);
-    Island island(rom);air_rescue(rom,island);career(island);properties(rom,island);reversing(rom,island);fleet(rom,island);drive_banks(rom,island);circuits(rom,island);shoulders(rom,island);
+    Island island(rom);
+    for(auto e:missions){
+        Session run{island,{}};
+        run.profile.xp=3900;
+        Drive car(rom,island,run.profile);
+        const auto& route=island.sprints[sprint_index(e)];
+        const auto start=route.path.front();
+        check(island.nearest_site(start,1450)==ferry+unsigned(e) &&
+              !island.parking_at(start) && !island.arena_at(start),"mission start inaccessible");
+        const auto dest=ferry+unsigned(e),gold=island.gold_time(dest);
+        check(!run.medal(dest,0) && run.medal(dest,gold)==3 && run.medal(dest,gold+1)==2 &&
+              run.medal(dest,gold*5/4+1)==1,"medal thresholds");
+        run.difficulty=Difficulty::relaxed;
+        const auto slow=run.deadline(e);
+        run.difficulty=Difficulty::expert;
+        const auto fast=run.deadline(e);
+        run.difficulty=Difficulty::standard;
+        check(fast<run.deadline(e) && run.deadline(e)<slow,"mission difficulty limits");
+        check(run.start(e),"mission refused");
+        for(unsigned t=0;t<=run.deadline(e) && !run.pursuit_finished();++t)run.tick(start);
+        check(run.pursuit_finished() && !run.pursuit->won && !run.profile.best[e] && !run.profile.credits &&
+              (e!=avalanche && e!=eruption || run.elapsed<run.deadline(e)),"stationary driver escaped");
+        run.cancel();
+        check(run.start(e),"mission retry");
+        run.reset(car);
+        while(run.countdown())run.tick(car.position(),&car);
+        const auto ticks=tour(island,car,route.path,&run);
+        std::cout<<event_names[e]<<" stock "<<ticks<<" limit "<<run.deadline(e)<<" gate "<<run.gate<<" "<<run.notice<<"\n";
+        check(run.profile.best[e] && run.profile.credits==500,"stock mission not finished");
+    }
+    social_party(island);
+    living_island(rom,island);air_rescue(rom,island);career(island);road_skills(rom,island);properties(rom,island);reversing(rom,island);fleet(rom,island);drive_banks(rom,island);circuits(rom,island);shoulders(rom,island);
     driving_boost(rom,island);passing(rom,island);opponent_pace(rom,island);
     {
         const auto& easy=island.circuits[0];
@@ -1248,7 +1683,7 @@ int wmain() try {
         }
         const auto path=std::filesystem::temp_directory_path()/("collection-"+std::to_string(GetCurrentProcessId())+".sav");
         hunt.profile.save(path);
-        check(Profile::load(path)==hunt.profile && hunt.profile.credits==550 && hunt.profile.xp==260,"lost collection");
+        check(Profile::load(path)==hunt.profile && hunt.profile.credits==700 && hunt.profile.xp==300,"lost collection");
         hunt.profile.xp=250;hunt.profile.fleet=1u<<skimmer;
         const auto falls=pickups[10].p;
         car.spawn(falls-Point{0,1450},0);
@@ -1256,7 +1691,7 @@ int wmain() try {
         for(int t=0;t<45 && !hunt.profile.collected(10);++t){
             const auto p=car.position();car.step(0x10);hunt.collect(car,p);
         }
-        check(hunt.profile.collected(10) && hunt.profile.credits==600,"missed gem by waterfall");
+        check(hunt.profile.collected(10) && hunt.profile.credits==750,"missed gem by waterfall");
         Front f;f.advance(72*hz,{},0);
         check(f.haze>.9 && !f.rain,"missing haze before front");
         f.advance(145*hz,{},0);const auto anchor=f.center;
@@ -1273,10 +1708,14 @@ int wmain() try {
         check(guest.open(false,true,port) && second.open(false,true,port),"party loopback");
         Session a{island,{},std::nullopt,0,0,{}},b{island,{},std::nullopt,0,0,{}};
         Drive lead(rom,island,a.profile),follow(rom,island,b.profile);
-        lead.sync_bridge(15*hz);
+        lead.sync_bridge(36*hz);
         follow.spawn(island.sites[marina],0);
         SharedWorld weather,remote;
+        static_assert(island_hour(0)==9 && island_hour(180*hz)==12 && island_hour(540*hz)==18 &&
+                      island_hour(720*hz)==0 && island_hour(900*hz)==6 && island_hour(day_ticks)==9);
         weather.tick=145*hz;
+        weather.schedule.rail=train_course.duration;
+        weather.schedule.flight=60*hz;
         weather.front.advance(weather.tick,lead.position(),lead.heading());
         const Point inland=island.sites[quarry];
         const std::array players{lead.position(),follow.position(),inland};
@@ -1344,8 +1783,29 @@ int wmain() try {
         exchange([&]{return guest.size()==3 && second.size()==3;});
         check(guest.seat()!=second.seat() && guest.seat() && host.size()==3,"duplicate seats");
         check(distance(host.drivers[guest.seat()].pose().p,follow.position())<2,"missing free drive car");
+        const auto initial=weather.tick;
+        for(auto t:{540*hz,720*hz,900*hz,day_ticks,initial}){
+            weather.tick=t;
+            exchange([&]{return remote.tick==t && distant.tick==t;});
+            check(island_hour(weather.tick)==island_hour(remote.tick) && island_hour(distant.tick)==island_hour(t),
+                  "party clocks diverged");
+        }
+        host.shared_pin=pack_pin(homes[4].bay());
+        guest.shared_pin=pack_pin(island.sites[ember_view]);
+        second.shared_pin=pack_pin(homes[5].exit);
+        exchange([&]{return guest.drivers[0].pin==host.shared_pin &&
+            host.drivers[guest.seat()].pin==guest.shared_pin && second.drivers[guest.seat()].pin==guest.shared_pin &&
+            guest.drivers[second.seat()].pin==second.shared_pin;});
+        const auto private_goal=b.waypoint;
+        host.shared_pin=0;guest.shared_pin=pack_pin(inland);
+        exchange([&]{return !guest.drivers[0].pin && second.drivers[guest.seat()].pin==guest.shared_pin;});
+        check(b.waypoint==private_goal,"peer pin forced a detour");
+        guest.shared_pin=0;
         follow.sync_bridge(unsigned(guest.drivers[0].bridge));
         check(lead.bridge_position()==follow.bridge_position() && !follow.bridge_position(),"party bridge mismatch");
+        check(lead.ferry_clock()==follow.ferry_clock() && follow.ferry_clock()==36*hz,"return ferry direction lost");
+        check(weather.schedule==remote.schedule && remote.schedule==distant.schedule &&
+              remote.schedule.train().blocks() && distant.schedule.plane().forward.z<0,"late join lost active island routes");
         check(remote.tick==weather.tick && remote.front.funnel && remote.front.rain==weather.front.rain &&
               distance(remote.front.center,weather.front.center)<2,"storm phase or tornado diverged");
         check(!remote.traffic.cars().empty(),"guest has no traffic");
@@ -1360,8 +1820,10 @@ int wmain() try {
                   std::abs(match->speed-car.speed)<1 && (match->speed<40)==(car.speed<40),"LAN traffic mismatch");
         }
         weather.traffic.step_near(island,players,lead.bridge_clock());
+        weather.schedule.advance();
         weather.front.advance(++weather.tick,lead.position(),lead.heading());
-        exchange([&]{return remote.tick==weather.tick;});
+        exchange([&]{return remote.tick==weather.tick && distant.tick==weather.tick;});
+        check(remote.schedule==weather.schedule && distant.schedule==weather.schedule,"distant clocks diverged");
         check(std::ranges::any_of(remote.traffic.cars(),[](const auto& car){return distance(car.p,car.previous)>10;}),
               "network traffic froze");
         check(!guest.start(site_count) && !host.start(site_count+4),"guest started a race or unlocked a course");
@@ -1446,7 +1908,10 @@ int wmain() try {
         std::cout<<"LAN host and guest drafted, passed and handed off the field after the finish\n";
         a.cancel();b.cancel();
         check_wake_and_pass();
+        const auto seat=second.seat();
         second.leave();
+        exchange([&]{return !guest.drivers[seat].pin && !host.drivers[seat].pin;});
+        check(!second.shared_pin,"pin retained on disconnect");
         exchange([&]{return host.size()==2 && !host.drivers[guest.seat()].event && !host.drivers[0].event;});
         check(!host.start(jet_start),"low-level party admitted to runway");
         a.profile.xp=3900;
@@ -1466,18 +1931,194 @@ int wmain() try {
             exchange([&]{return guest.drivers[0].event==dest && guest.drivers[0].progress==5;});
             b.peers(guest);
             check(!b.countdown() && a.pursuit_ticks()==b.pursuit_ticks(),"LAN showdown clock");
+            weather.schedule.advance(e,a.showdown_clock());
+            ++weather.tick;
+            exchange([&]{return remote.tick==weather.tick;});
+            check(weather.schedule==remote.schedule &&
+                  (e!=train_dash || (remote.schedule.race_event==train_dash && remote.schedule.rail==a.showdown_clock())) &&
+                  (e!=jet_dash || remote.schedule.flight==a.showdown_clock()),"LAN showdown schedule");
             for(unsigned t=0;t<challenge(e).duration;++t){
                 lead.step(0x410,0);follow.step(0x410,0);
                 a.tick(lead.position(),&lead);b.tick(follow.position(),&follow);
+                weather.schedule.advance(e,a.showdown_clock());
+                ++weather.tick;
+                if(t==challenge(e).duration/2 || t+1==challenge(e).duration){
+                    exchange([&]{return remote.tick==weather.tick;});
+                    check(remote.schedule==weather.schedule && guest.drivers[0].bridge==int(lead.ferry_clock()),
+                          "moving LAN rival diverged");
+                    if(e==train_dash)check(remote.schedule.train().closed()==weather.schedule.train().closed(),
+                                           "guest saw different crossing arms");
+                }
             }
             std::cout<<"LAN "<<event_names[e]<<" host "<<a.notice<<" guest "<<b.notice<<" "<<a.elapsed<<" "<<b.elapsed
                      <<" progress "<<challenge(e).progress(lead.position())<<" "<<challenge(e).progress(follow.position())<<"\n";
             check(a.pursuit_finished() && b.pursuit_finished() && a.pursuit->won && b.pursuit->won &&
                   a.profile.credits==host_bux+300 && b.profile.credits==guest_bux+300,"LAN showdown prizes");
             for(unsigned t=0;t<CircuitRace::celebration;++t){a.tick(lead.position());b.tick(follow.position());}
+            weather.schedule.advance();++weather.tick;
+            exchange([&]{return remote.tick==weather.tick && host.drivers[guest.seat()].finished==dest && guest.drivers[0].finished==dest &&
+                !host.drivers[guest.seat()].event && !host.drivers[0].event;});
+            check(remote.schedule==weather.schedule && remote.schedule.race_event==event_count,"stale LAN race timing");
+        }
+        // Use the real start command, guest catch-up and result snapshots.
+        // Solo route tests drive the paths, here we feed gates to separate the finishes.
+        for(auto e:missions){
+            const auto dest=ferry+unsigned(e),serial=starts;
+            const auto cash=a.profile.credits,other=b.profile.credits;
+            check(host.start(dest,Difficulty::expert),"host could not book mission");
+            exchange([&]{return starts>serial;});
+            check(command==dest && a.start(e,&host) && b.start(e,&guest),"mission start command");
+            check(a.difficulty==Difficulty::expert && b.difficulty==a.difficulty,"guest difficulty");
+            a.reset(lead);b.reset(follow);
+            check(distance(lead.position(),follow.position())>250,"mission grid overlap");
+            while(a.countdown())a.tick(lead.position(),&lead);
+            for(unsigned i=0;i<5;++i)a.tick(lead.position(),&lead);
+            exchange([&]{return guest.drivers[0].event==dest && guest.drivers[0].progress==5;});
+            b.peers(guest);
+            check(!b.countdown() && a.pursuit_ticks()==b.pursuit_ticks() &&
+                  distance(a.challenger(),b.challenger())<1,"guest mission clock");
+            for(auto p:island.gates[e])a.tick(p,&lead);
+            exchange([&]{return guest.drivers[0].finished==dest;});
+            check(a.pursuit_finished() && a.pursuit->won && a.profile.credits==cash+700 &&
+                  b.profile.credits==other,"host Expert bonus or guest paid early");
+            if(e==delivery){
+                follow.crashed=true;
+                for(unsigned i=0;i<hz;++i)b.tick(follow.position(),&follow);
+                follow.crashed=false;
+                check(!b.pursuit->cargo && !b.pursuit->won && a.pursuit->cargo==100,"shared cargo damage");
+            }else{
+                for(auto p:island.gates[e])b.tick(p,&follow);
+                check(b.pursuit->won,"guest lost mission after host finished");
+            }
+            check(b.pursuit_finished(),"guest mission result missing");
+            for(unsigned i=0;i<CircuitRace::celebration;++i){a.tick(lead.position());b.tick(follow.position());}
+            exchange([&]{return !host.drivers[guest.seat()].event && !guest.drivers[0].event;});
+            check(a.profile.credits==cash+700 && b.profile.credits==other+(e==delivery?0:700),"mission double payout");
+        }
+        std::cout<<"LAN Expert missions shared clocks, independent finishes, cargo damage and payouts\n";
+        // Both machines independently pass the same camera at different
+        // speeds. Repeated snapshots must never grant the other driver's payout.
+        const auto pass=[&](Session& s,Drive& car,unsigned button){
+            car.spawn(challenges[0].start-Point{0,6000},0);
+            for(unsigned t=0;t<70 && !s.skills.result_ticks;++t){
+                const auto prev=car.position();car.step(button,0);s.freestyle(car,prev,{});
+            }
+            check(s.skills.result_ticks && s.skills.earned,"LAN camera run");
+            for(unsigned i=0;i<2*hz;++i)s.skills.update({{},{0,300}},s.profile);
+        };
+        const auto cash=a.profile.credits,guest_cash=b.profile.credits;
+        pass(a,lead,0x10);pass(b,follow,0x410);
+        exchange([&]{return guest.drivers[0].records==a.profile.records && host.drivers[guest.seat()].records==b.profile.records &&
+            guest.drivers[0].chain==a.skills.total() && host.drivers[guest.seat()].score==b.skills.score;});
+        check(a.skills.score!=b.skills.score && a.skills.points && b.skills.points,"LAN scores merged");
+        for(unsigned t=0;t<3*hz;++t){a.skills.update({},a.profile);b.skills.update({},b.profile);}
+        exchange([&]{return guest.drivers[0].banked && host.drivers[guest.seat()].banked;});
+        check(a.profile.credits==cash+int(a.skills.earned*50+a.skills.bux) &&
+              b.profile.credits==guest_cash+int(b.skills.earned*50+b.skills.bux),"LAN double payout");
+        std::cout<<"LAN host and guest exchanged independent records, active and banked skill scores\n";
+        // Drive up to both barns. Unlock and fit cars locally, without
+        // transferring the host's discovery, build or mechanic receipt.
+        for(auto barn:barns){
+            auto& driver=barn.car==pine_scout?lead:follow;
+            auto& player=barn.car==pine_scout?a:b;
+            auto& other=barn.car==pine_scout?b:a;
+            driver.spawn(barn.door-Point{3200,0},49152);
+            for(unsigned tick=0;tick<6*hz && !player.profile.owns(barn.car);++tick){
+                const auto before=driver.position();
+                driver.step(0x10);player.collect(driver,before);
+            }
+            check(!other.profile.owns(barn.car) && driver.switch_to(barn.car),"LAN barn approach or shared unlock");
+        }
+        a.profile.cars[pine_scout].trim={off_road,3,2,1};
+        b.profile.cars[dusk].trim={street,6,3,2};
+        a.profile.credits+=350;
+        check(a.profile.upgrade(engine),"host workshop purchase");
+        lead.apply_upgrades();
+        exchange([&]{return guest.drivers[0].model==pine_scout && host.drivers[guest.seat()].model==dusk;});
+        const auto& scout=guest.drivers[0];
+        const auto& wedge=host.drivers[guest.seat()];
+        check(Trim::unpack(scout.trim)==a.profile.trim() && Trim::unpack(wedge.trim)==b.profile.trim() &&
+            scout.bonus[engine]==10 && wedge.bonus[engine]==30,"LAN free roam customization");
+        check(lead.switch_to(coupe) && follow.switch_to(coupe),"return to Coupe");
+        a.profile.cars[coupe].trim={rally,2,3,1};
+        b.profile.cars[coupe].trim={drift,7,1,3};
+        exchange([&]{return guest.drivers[0].model==coupe && host.drivers[guest.seat()].model==coupe;});
+        check(scout.trim==a.profile.trim().pack() && wedge.trim==b.profile.trim().pack() &&
+              !scout.bonus[engine] && scout.trim!=wedge.trim,"same chassis shared trim or upgrades");
+        std::cout<<"LAN barn approaches, different and matching cars, personal trim and upgrades passed\n";
+        check(!a.fast_travel(lead,4) && !b.fast_travel(follow,5),"unowned travel");
+        a.profile.garages|=1u<<4;b.profile.garages|=1u<<5;
+        const auto wallet_a=a.profile,wallet_b=b.profile;
+        const auto waiting=follow.position();
+        check(a.fast_travel(lead,4) && !b.fast_travel(follow,4),"host travel ownership");
+        exchange([&]{return distance(guest.drivers[0].pose().p,homes[4].exit)<2;});
+        check(distance(follow.position(),waiting)<1 && b.fast_travel(follow,5),"pulled guest across island");
+        exchange([&]{return distance(host.drivers[guest.seat()].pose().p,homes[5].exit)<2;});
+        check(distance(lead.position(),homes[4].exit)<2 && a.profile==wallet_a && b.profile==wallet_b,"travel changed career");
+        check(a.start(ferry_dash) && !a.fast_travel(lead,0),"travel during event");a.cancel();
+        std::cout<<"LAN pins, relay, disconnect and independent garage travel passed\n";
+        // Bring two independent careers to the Whitecap start. Only the guest
+        // still needs an aviation medal after the rally.
+        for(auto* p:{&a.profile,&b.profile}){
+            p->circuit_best[0]=p->circuit_best[6]=100;
+            p->best[sound_sprint]=200;
+            for(unsigned i:{3,9,10,11,12,13})p->records[i]=350;
+        }
+        b.profile.records[13]=0;
+        a.profile.cars[classic_gt].trim={rally,2,1,2};
+        b.profile.cars[drift_rs].trim={drift,7,2,1};
+        check(lead.switch_to(classic_gt) && follow.switch_to(drift_rs),"cup prize selection");
+        for(auto e:{snow_rally,grand_tour}){
+            const auto dest=ferry+unsigned(e),serial=starts;
+            if(e==grand_tour){
+                exchange([&]{return (host.drivers[0].challenges&(1<<grand_tour)) &&
+                    !(host.drivers[guest.seat()].challenges&(1<<grand_tour));});
+                check(!host.start(dest) && !b.profile.all_cups(),"locked guest admitted to finale");
+                b.profile.fleet|=1u<<tern;
+                const auto& c=challenges[13];
+                const auto v=c.forward();
+                follow.spawn(c.start-v*8000.,std::uint16_t(int(-std::atan2(v.x,v.z)*65536./6.28318530718)));
+                check(follow.switch_to(tern),"guest aircraft");
+                for(unsigned t=0;t<300 && !b.skills.result_ticks;++t){
+                    const auto prev=follow.position();follow.step(0x410,0);b.freestyle(follow,prev,{});
+                    if(t%12==0){
+                        host.update(a.snapshot(lead),&weather,a.race_frame());
+                        guest.update(b.snapshot(follow),&remote,b.race_frame());
+                    }
+                }
+                check(b.profile.all_cups() && b.waypoint==finale_start && b.skills.earned,"guest finale unlock");
+                exchange([&]{const auto& peer=host.drivers[guest.seat()];
+                    return peer.records==b.profile.records && peer.model==tern && peer.trim==0 && peer.score==b.skills.score;});
+                check(follow.switch_to(drift_rs),"return to prize car");
+            }
+            exchange([&]{return (host.drivers[0].challenges & host.drivers[guest.seat()].challenges & (1<<e)) &&
+                host.drivers[guest.seat()].model==drift_rs && guest.drivers[0].model==classic_gt;});
+            const int cash_a=a.profile.credits,cash_b=b.profile.credits,prize=e==grand_tour?2000:300;
+            check(host.start(dest),"LAN championship refused");
+            exchange([&]{return starts>serial;});
+            check(command==dest && a.start(e,&host) && b.start(e,&guest),"LAN championship start");
+            a.reset(lead);b.reset(follow);
+            exchange([&]{return host.drivers[guest.seat()].event==dest && guest.drivers[0].event==dest;});
+            a.peers(host);b.peers(guest);
+            for(unsigned i=0;i<5*hz;++i){a.tick(lead.position(),&lead);b.tick(follow.position(),&follow);}
+            exchange([&]{return guest.field.event==dest && guest.field.cars[2].progress==a.race_frame().cars[2].progress;});
+            b.peers(guest);
+            check(b.sprint->remote && a.sprint->setup==b.sprint->setup,"LAN championship opponents");
+            check(a.sprint->guests[guest.seat()-1].trim==b.profile.trim().pack() &&
+                  b.sprint->guests[guest.seat()-1].trim==a.profile.trim().pack(),"LAN sprint trim");
+            for(auto p:island.gates[e])a.tick(p,&lead);
+            check(a.sprint->finished && b.profile.credits==cash_b,"guest paid for host finish");
+            exchange([&]{return guest.field.owner==guest.seat();});
+            b.peers(guest);
+            for(unsigned i=0;i<hz;++i)b.tick(follow.position(),&follow);
+            for(auto p:island.gates[e])b.tick(p,&follow);
+            for(unsigned i=0;i<=CircuitRace::celebration;++i){a.tick(lead.position());b.tick(follow.position());}
             exchange([&]{return host.drivers[guest.seat()].finished==dest && guest.drivers[0].finished==dest &&
                 !host.drivers[guest.seat()].event && !host.drivers[0].event;});
+            check(a.profile.credits==cash_a+prize+100 && b.profile.credits==cash_b+prize &&
+                  a.profile.best[e] && a.profile.best[e]<b.profile.best[e],"championship records or payout");
         }
+        std::cout<<"LAN Whitecap, locked guest, air medal, prize cars and staggered Grand Tour payouts passed\n";
         guest.leave();exchange([&]{return host.size()==1;});
         std::cout<<"LAN loopback: three drivers, near and distant traffic, storm and tornado, bridge, unlocks, grid, finish and leave passed\n";
     }
@@ -1741,6 +2382,12 @@ int wmain() try {
             return std::array{int(d.boost_left()),int(body.word(0x4a)),std::abs(int(std::int16_t(body.word(0x3a))))};
         };
         Profile stock;
+        auto street_car=stock,rally_car=stock,drift_car=stock;
+        street_car.cars[coupe].trim.build=street;
+        rally_car.cars[coupe].trim.build=rally;
+        drift_car.cars[coupe].trim.build=drift;
+        check(sample(street_car,0x10)[1]>sample(rally_car,0x10)[1] && sample(rally_car,0x10)[1]>sample(stock,0x10)[1] &&
+              sample(drift_car,0x11)[2]>sample(stock,0x11)[2],"build did not change live handling");
         for(auto line:{boost_duration,boost_power,engine,tires}){
             auto test=stock;test.tiers[line]=3;
             const int input=line==tires?0x11:line==engine?0x10:0x410;
@@ -1750,22 +2397,41 @@ int wmain() try {
             check(b[k]>a[k],"upgrade did not change the live vehicle");
         }
     }
-    for(auto e:{sound_sprint,orchard_sprint,cinder_sprint}){
+    for(auto e:sprint_events){
         Session run{island,{},std::nullopt,0,0,{}};
         Drive d(rom,island,run.profile);
         check(run.profile.unlocked(e)==(e==sound_sprint),"incorrect sprint lock");
         run.profile.xp=650;
+        if(e==grand_tour){
+            run.profile.records.fill(350);run.profile.circuit_best.fill(1);
+            run.profile.best[sound_sprint]=run.profile.best[snow_rally]=1;
+        }
         run.waypoint=ferry+unsigned(e);
         check(run.start(e),"sprint locked");
         run.reset(d);
-        const auto& road=island.sprints[e-sound_sprint];
-        check(road.length()>100000 && island.gates[e].size()==8,"short sprint or lost gates");
+        const auto& road=island.sprints[sprint_index(e)];
+        check(road.length()>100000 && island.gates[e].size()==(e==grand_tour?46:e==snow_rally?11:8),"short sprint or lost gates");
+        if(e==snow_rally || e==grand_tour){
+            const auto start=ferry+unsigned(e);
+            check(island.nearest_site(road.path.front(),1450)==start && !island.parking_at(road.path.front()) &&
+                  !island.arena_at(road.path.front()),"championship start inaccessible");
+            // Check every starting lane and every reset, including elevated roads.
+            for(unsigned gate=0;gate<island.gates[e].size();++gate)for(unsigned seat=0;seat<4;++seat){
+                run.sprint->seat=seat;run.gate=gate;
+                run.reset(d);
+                const auto grid=d.position();
+                check(!island.water(grid),"championship grid over water");
+                for(unsigned i=0;i<2*hz;++i)d.step(0x10,0);
+                check(!d.rescue() && !d.recovered && distance(d.position(),grid)>900,"championship launch");
+            }
+            run.sprint->seat=run.gate=0;run.reset(d);
+        }
         const auto rival=run.sprint_opponent(0).p;
         for(unsigned slot=0;slot<3;++slot)check(distance(d.position(),run.sprint_opponent(slot).p)>300,"sprint grid overlap");
         for(unsigned i=0;i<3*hz;++i)run.tick(d.position());
         tour(island,d,road.path,&run);
-        check(run.sprint && run.sprint->finished && run.profile.best[e] && run.profile.credits==300,"sprint did not finish");
-        check(run.waypoint==site_count,"stale sprint GPS");
+        check(run.sprint && run.sprint->finished && run.profile.best[e] && run.profile.credits==(e==grand_tour?2000:300)+(run.sprint->place==1?100:0),"sprint did not finish");
+        check(run.waypoint==run.profile.next_race(),"stale sprint GPS");
         check(distance(run.sprint_opponent(0).p,rival)>10000 && run.sprint->place<=4,"sprint opponents stalled");
         const auto paid=run.profile;
         for(unsigned i=0;i<CircuitRace::celebration;++i)run.tick(d.position());
@@ -1785,6 +2451,20 @@ int wmain() try {
         if(e==ferry_dash)check(rival.x==-bridge_width,"ferry missed pier");
         else if(e==train_dash)check(distance(rival,course.finish)<1,"train missed crossing");
         else check(std::abs(course.progress(rival)-1)<1e-6,"jet missed takeoff");
+        if(e==train_dash){
+            check(island.gates[e].size()==3,"train crossings missing");
+            for(auto gate:island.gates[e]){
+                const auto t=course.duration*(course.progress(gate)-.1)/.9;
+                check(distance(course.rival(t),gate)<1,"train misses crossing");
+            }
+        }
+        if(e==jet_dash){
+            check(run.start(e),"jet refused");
+            run.tick(course.finish-course.forward()*100.);
+            run.tick(course.finish+course.forward()*100.);
+            check(run.pursuit_finished() && !run.pursuit->won && !run.profile.credits,"jet paid without jumping");
+            run.cancel();
+        }
         check(run.start(e),"showdown locked");
         const auto offset=course.right()*990.,step=course.forward()*190.;
         run.tick(course.finish+offset-step);run.tick(course.finish+offset+step);

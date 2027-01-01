@@ -14,6 +14,7 @@ class IslandCourseView {
     unsigned last_tick_{};
 public:
     IslandCourseView(const srf::Rom& rom,const adv::Drive& drive):rom_(rom){
+        for(auto& car:srf::island_cars())empty_world_.models.push_back(std::move(car));
         for(unsigned i=0;i<3;++i){
             const auto v=drive.parked(i,drive.position());
             const auto address=0x48000+(v.body.word(0x66)&0x7fff);
@@ -30,6 +31,7 @@ public:
         falls_seen_=0;standing_sprites_.clear();
         const auto id=c && c->index<adv::main_circuit_count?std::optional(srf::CourseId(c->index)):std::nullopt;
         if(c)course_world_=prepared?std::move(*prepared):adv::circuit_world(rom_,c->index);
+        if(c)for(auto& car:srf::island_cars())course_world_.models.push_back(std::move(car));
         if(id){props_.emplace(rom_,*id);environment_.emplace(rom_,*id);}
         road_=presentation_surfaces(course_world_,id);bridge_surfaces_ready_=false;
         last_tick_=0;

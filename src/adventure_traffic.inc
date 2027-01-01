@@ -54,7 +54,7 @@ void Traffic::populate(const Island& island,Point player,bool initial,std::span<
 void Traffic::step(const Island& island,Point player,unsigned bridge_clock,bool enabled){
     step_near(island,std::span(&player,enabled?1:0),bridge_clock);
 }
-void Traffic::step_near(const Island& island,std::span<const Point> players,unsigned bridge_clock){
+void Traffic::step_near(const Island& island,std::span<const Point> players,unsigned bridge_clock,TrainPass train){
     if(players.empty()){cars_.clear();clock_=focus_count_=0;return;}
     std::erase_if(cars_,[&](const auto& c){
         return std::ranges::none_of(players,[&](Point p){return distance(c.p,p)<=76000;});
@@ -81,6 +81,17 @@ void Traffic::step_near(const Island& island,std::span<const Point> players,unsi
         if(s.road!=bridge){
             for(auto player:players)yield(player,185.);
             for(const auto& other:cars_)if(&other!=&car && distance(car.p,other.p)<2200)yield(other.p,other.length());
+            if(train.warning() && distance(car.p,train_course.finish)<15500){
+                for(bool north:{false,true}){
+                    const auto [p,side]=crossing_gate(north);
+                    const Point forward{side.z,-side.x};
+                    const auto q=p-car.p;
+                    const double along=q.x*forward.x+q.z*forward.z;
+                    if(along>0 && along<4000 && std::abs(q.x*side.x+q.z*side.z)<1500 &&
+                        car.forward.x*forward.x+car.forward.z*forward.z>.6)
+                        speed=std::min(speed,std::max(0.,(along-car.length()-300.)*.26));
+                }
+            }
             if(s.road==quay && bridge_clock>=9*hz && std::abs(car.p.x)<1200){
                 const double bank=car.forward.z>0?river_south:river_north;
                 if((bank-car.p.z)*car.forward.z>0 && std::abs(bank-car.p.z)<3200)

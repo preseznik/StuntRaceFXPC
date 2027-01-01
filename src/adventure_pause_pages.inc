@@ -6,7 +6,7 @@
     }
     void driver_card(IslandPauseArt& a,const adv::Profile& p,bool active) const {
         const auto level=p.level(),next=p.next_level_xp(),base=p.level_base_xp();
-        const auto vehicles=std::popcount(unsigned(p.owned))+std::popcount(p.fleet);
+        const auto vehicles=std::ranges::count_if(adv::road_cars,[&](auto id){return p.owns(id);})+std::popcount(p.fleet);
         a.card(7,26,79,170,active);
         a.label(L"PROFILE",12,39,68,16,a.paper,true);
         a.picture(a.car,10,50,73,73);
@@ -19,7 +19,7 @@
         a.bar(12,167,69,1,a.line);
         a.icon(L'\uE804',17,175,10,a.mint);
         a.label(L"Vehicles",24,175,36,9,a.paper);
-        a.label(number(vehicles)+L" / 8",60,175,21,9,a.paper,false,DT_RIGHT);
+        a.label(number(unsigned(vehicles))+L" / "+number(unsigned(adv::road_cars.size()+5)),60,175,21,9,a.paper,false,DT_RIGHT);
         a.icon(L'\uE80F',17,187,10,a.mint);
         a.label(L"Garages",24,187,36,9,a.paper);
         a.label(number(std::popcount(p.garages))+L" / "+number(adv::homes.size()),60,187,21,9,a.paper,false,DT_RIGHT);
@@ -70,10 +70,59 @@
     void draw_events(IslandPauseArt& a,const adv::Session& s) const {
         a.label(L"LB",12,36,20,10,a.paper,true,DT_CENTER);
         a.label(L"RB",224,36,20,10,a.paper,true,DT_CENTER);
-        a.card(34,26,99,20,false,history?a.ink:a.mint);
-        a.card(134,26,88,20,false,history?a.mint:a.ink);
-        a.label(L"Recommended next",37,36,93,12,history?a.paper:a.ink,true,DT_CENTER);
-        a.label(L"Completed  "+number(completed.size()),137,36,82,12,history?a.ink:a.paper,true,DT_CENTER);
+        const auto tab=[&](int x,int width,const std::wstring& label,bool on){
+            a.card(x,26,width,20,false,on?a.mint:a.ink);
+            a.label(label,x+2,36,width-4,11,on?a.ink:a.paper,true,DT_CENTER);
+        };
+        tab(32,71,L"Recommended",!history && !cups);
+        tab(104,67,L"Completed "+number(completed.size()),history);
+        tab(172,51,L"Cups",cups);
+        if(cups){
+            const auto& p=s.profile;
+            const auto& e=*selected();
+            const auto index=cursor/2;
+            unsigned won=0;
+            for(unsigned i=0;i<adv::cup_count;++i){
+                const auto n=p.rounds(adv::Cup(i));
+                won+=n==2;
+                const int y=53+24*i;
+                a.card(7,y,98,21,index==i);
+                a.label(adv::region_names[adv::championships[i].region],12,y+10,68,11,a.paper,true);
+                a.label(number(n)+L"/2",81,y+10,19,10,n==2?a.gold:a.mint,true,DT_RIGHT);
+            }
+            a.card(7,173,98,22,index==adv::cup_count);
+            a.label(L"Grand Tour",12,184,68,11,a.paper,true);
+            a.label(number(won)+L"/5",81,184,19,10,a.gold,true,DT_RIGHT);
+            a.card(108,53,141,142,false);
+            if(index==adv::cup_count){
+                a.picture(a.coast,111,56,135,58);
+                a.label(L"Island Grand Tour",115,126,126,14,a.paper,true);
+                a.label(L"Harbor Sound to Kasumi",115,140,126,10,a.mint);
+                a.label(e.locked?L"Win all five regional cups":number(s.island.gates[adv::grand_tour].size())+L" gates  /  3 rivals",115,155,126,10,a.paper);
+                a.label(number(e.prize.bux)+L" Bux   +"+number(e.prize.xp)+L" XP",115,178,126,12,a.gold,true);
+                return;
+            }
+            const auto& cup=adv::championships[index];
+            a.label(p.champion(adv::Cup(index))?L"PRIZE EARNED":L"CUP PRIZE",115,65,123,9,a.mint,true);
+            a.label(island_text(cup.prize),115,79,123,15,a.gold,true);
+            for(unsigned j=0;j<2;++j){
+                const unsigned k=index*2+j;
+                const auto& r=series[k];
+                const int y=93+j*40;
+                a.card(113,y,131,36,cursor==k);
+                a.label(r.name,119,y+11,94,12,a.paper,true);
+                a.label(r.cleared()?L"Done":number(j+1),214,y+11,25,10,r.cleared()?a.gold:a.mint,true,DT_RIGHT);
+                std::wstring goal=r.kind+L"   /   Finish";
+                if(r.skill()){
+                    const auto& c=adv::challenges[r.challenge()];
+                    goal=r.kind+L"   /   "+number(c.targets.front())+challenge_unit(c);
+                }
+                if(r.locked)goal=r.skill()?L"Own an aircraft at Vale Airport":L"Unlock at level 3";
+                a.label(goal,119,y+25,119,10,a.mint);
+            }
+            a.label(L"Up / Down   Choose a round",116,182,124,10,a.paper);
+            return;
+        }
         const auto* detail=selected();
         if(!detail){
             a.card(7,53,242,143,false);
@@ -99,7 +148,12 @@
         a.card(103,53,146,143,false);
         a.picture(a.coast,105,55,142,80);
         std::wstring place,description;
-        if(e.flight()){
+        if(e.skill()){
+            const auto& c=adv::challenges[e.challenge()];
+            place=adv::region_names[s.island.district(c.start)];
+            description=history?L"Best   "+number(e.record)+challenge_unit(c):
+                e.kind+L"   /   Bronze "+number(c.targets[0])+challenge_unit(c);
+        }else if(e.flight()){
             place=L"Vale Airport";
             description=e.kind+L"    /    Tier "+number(1+std::min(2u,e.record));
         }else if(e.circuit()){
@@ -111,10 +165,14 @@
             constexpr const wchar_t* goals[]{L"Cross the bridge before the ferry.",L"Collect the quarry stars.",
                 L"Follow the gates down Pine Ridge.",L"Race back to Harbor Motors.",L"Race along the coast to the finish.",
                 L"Race through the orchards.",L"Race across Basalt Ridge.",
-                L"Beat the train to the crossing.",L"Reach the line before takeoff."};
+                L"Beat the train to the crossing.",L"Reach the line before takeoff.",
+                L"Race over Whitecap Pass.",L"Cross the island to Kasumi.",
+                L"Outrun the avalanche.",L"Escape the lava flow.",L"Protect the cargo on delivery.",
+                L"Beat the Shore rival.",L"Beat the Bay rival."};
+            static_assert(std::size(goals)==adv::event_count);
             description=goals[e.destination-adv::ferry];
         }
-        if(history)description=e.flight()?L"Missions flown   "+number(e.record):L"Best   "+island_time(e.record)+(e.circuit()?L"   /   Win reward":L"");
+        if(history && !e.skill())description=e.flight()?L"Missions flown   "+number(e.record):L"Best   "+island_time(e.record)+(e.circuit()?L"   /   Win reward":L"");
         a.icon(L'\uE707',113,137,9,a.mint);
         a.label(place,119,137,92,10,a.mint,true);
         a.label(number(cursor+1)+L" / "+number(total),211,137,30,9,a.paper,false,DT_RIGHT);
@@ -126,8 +184,8 @@
         a.label(number(e.prize.xp)+L" XP",190,181,49,13,a.mint,true);
     }
     void draw(GameHost& host,const adv::Session& s,const adv::Drive& drive,const adv::Party& party) const {
-        const bool free_drive=!s.race && !s.active && !s.dispatch;
-        const bool busy=drive.rescue() || s.dispatch;
+        const bool free_drive=!s.race && !s.active && !s.dispatch && !party.social;
+        const bool busy=drive.rescue() || s.dispatch || party.social;
         if(page==settings){
             draw_settings(host,free_drive,busy,party.online());return;
         }
@@ -135,10 +193,14 @@
         a.label(L"ADVENTURE",8,11,56,14,a.paper,true,DT_RIGHT);
         a.label(L"TRAX //",65,11,38,14,a.mint,true);
         a.bar(104,6,1,11,a.paper);
-        a.label(page==events?L"EVENTS":page==home?L"PAUSED":L"PROFILE",110,11,50,11,a.paper,true);
+        a.label(page==activities?L"LAN PARTY":page==events?L"EVENTS":page==home?L"PAUSED":L"PROFILE",110,11,50,11,a.paper,true);
         a.label(adv::region_names[s.island.district(drive.position())],163,11,85,11,a.paper,true,DT_RIGHT);
         std::wstring action=L"Select";
         if(page==home)draw_home(a,s.profile);
+        if(page==activities){
+            draw_activities(a,party);
+            action=!activity?L"Leave":party.leader()?L"Start":L"";
+        }
         if(page==profile){draw_stats(a,s.profile);action=L"Completed";}
         if(page==events){
             draw_events(a,s);
@@ -149,7 +211,7 @@
                 action=drive.craft() && drive.craft()->item==model?
                     (party.online() && !party.leader()?L"Host starts":L"Start mission"):L"GPS to airport";
             }
-            if(!e || !free_drive || busy)action.clear();
+            if(!e || e->locked || !free_drive || busy)action.clear();
         }
         a.label(page==profile?L"":L"Arrows / D-pad",11,209,71,10,a.paper,false,DT_RIGHT);
         if(!action.empty()){
